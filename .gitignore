@@ -29,6 +29,10 @@ test_fixtures/
 dist/
 build/
 coverage/
+.venv/
+backend/python/.venv/
+__pycache__/
+*.pyc
 
 # Environment variables
 .env

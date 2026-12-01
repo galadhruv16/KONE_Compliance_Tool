@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added (`GAD-F3`: Dual Compiled PDF Upload, Inventory & Page Thumbnails)
+- Set up local Python PDF inspection worker environment (`backend/python/requirements.txt` with `pymupdf>=1.25.0,<1.27.0`; `.venv/` excluded via `.gitignore`) and added `backend/python/pdf_inventory.py` to inspect encryption/validity, producer metadata (`Acme CAD Converter`, `pdfplot`, scanners), per-page text/vector/annotation counts, page orientation/rotation, and generate `340px`-bounded PNG page thumbnails cleanly.
+- Extended GAD workspace types and services (`backend/src/types/gad.ts`, `backend/src/services/gads/pdfInventory.service.ts`, `backend/src/services/gads/workspace.store.ts`) with:
+  - Magic-byte `%PDF-` signature validation (tolerating leading UTF-8 BOM `\xEF\xBB\xBF` observed on real exports).
+  - Transactional PDF + thumbnail staging that preserves the prior valid file on failed replacements and clears stale downstream `mapping.json` / `crops/` / `results.json` artifacts only after replacement succeeds.
+  - Strict canonical thumbnail resolution guards (`resolveThumbnailPath`).
+- Added multipart PDF upload and thumbnail endpoints in `backend/src/controllers/gadWorkspaces.controller.ts` and `backend/src/routes/gadWorkspaces.routes.ts`:
+  - `POST /api/v1/gads/projects/:projectId/files` (`slPdf` and/or `approvedPdf`, 100 MB per-file ceiling, structured `gad.workspace.files_uploaded` & `pdf_validation_failed` correlation logs).
+  - `GET /api/v1/gads/projects/:projectId/files/:slotKey/pages/:pageNumber/thumbnail`.
+- Upgraded `frontend/src/services/gadApi.ts` and `frontend/src/pages/GadProjectDetailPage.tsx` with drag-and-drop & replace upload bays, page-count and encoding badges, scrollable page thumbnail grids (`90°` rotation pills), click-to-enlarge preview modal, and reload-persistent status bar.
+- Added automated upload, corruption, BOM magic-byte, replacement invalidation, and thumbnail guard tests in `backend/tests/gadWorkspaces.test.ts`.
+
+### Verified (`GAD-F3`)
+- Backend `tsc` build and `npm test` passed (**`20/20` tests across `7/7` suites**, including real PyMuPDF inspection on 91-page `test_fixtures/sample_ktoc.pdf`).
+- Frontend `tsc -b && vite build` passed (`dist/assets/index-DRxFFpgX.js`).
+- Verified live browser end-to-end flow on `http://localhost:3030/` (`test_sl.pdf` 2p VariPDM Vector Sheet + `test_approved.pdf` 3p with Page 2 `90°` badge -> thumbnails HTTP `200` -> modal lightbox -> hard reload persistence -> `"PDFs Uploaded"` badge -> clean deletion) with `50/50` successful network requests and `0` console errors.
+
 ### Added (`GAD-F2`: Individual GAD Project Workspaces)
 - Added isolated per-project local workspace types (`backend/src/types/gad.ts`) and atomic disk storage engine (`backend/src/services/gads/workspace.store.ts`) storing metadata (`workspace.json`) and subdirectories (`files/`, `pages/`, `crops/`, `reports/`) under gitignored `backend/workspaces/<projectId>/`.
 - Added GAD project workspace controller & router (`backend/src/controllers/gadWorkspaces.controller.ts`, `backend/src/routes/gadWorkspaces.routes.ts`) mounted at `/api/v1/gads`:

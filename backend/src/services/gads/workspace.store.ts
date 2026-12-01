@@ -1,7 +1,16 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { CreateGadProjectInput, GadProjectWorkspace } from '../../types/gad.js';
+import {
+  CreateGadProjectInput,
+  GadPdfSlot,
+  GadPdfSlotKey,
+  GadProjectWorkspace,
+} from '../../types/gad.js';
+import {
+  assertValidPdfBuffer,
+  PdfInventoryInspector,
+} from './pdfInventory.service.js';
 
 const PROJECT_ID_PATTERN = /^[a-z0-9][a-z0-9_-]{2,63}$/;
 const WORKSPACE_SUBDIRS = ['files', 'pages', 'crops', 'reports'] as const;
@@ -15,11 +24,19 @@ export class InvalidWorkspaceIdError extends Error {
   }
 }
 
+export class ProjectNotFoundError extends Error {
+  readonly code = 'PROJECT_NOT_FOUND';
+
+  constructor(message = 'Project workspace not found.') {
+    super(message);
+    this.name = 'ProjectNotFoundError';
+  }
+}
+
 function resolveDefaultWorkspacesDir(): string {
   if (process.env.GAD_WORKSPACES_DIR) {
     return path.resolve(process.env.GAD_WORKSPACES_DIR);
   }
-  // Anchor reliably to backend/workspaces regardless of process cwd
   return path.resolve(__dirname, '../../../workspaces');
 }
 
@@ -77,6 +94,19 @@ export class GadWorkspaceStore {
     const tempPath = `${metadataPath}.${crypto.randomBytes(4).toString('hex')}.tmp`;
     await fs.writeFile(tempPath, JSON.stringify(workspace, null, 2), 'utf8');
     await fs.rename(tempPath, metadataPath);
+  }
+
+  private async clearDownstreamArtifacts(projectDir: string): Promise<void> {
+    await Promise.all([
+      fs.rm(path.join(projectDir, 'mapping.json'), { force: true }),
+      fs.rm(path.join(projectDir, 'results.json'), { force: true }),
+      fs.rm(path.join(projectDir, 'crops'), { recursive: true, force: true }),
+      fs.rm(path.join(projectDir, 'reports'), { recursive: true, force: true }),
+    ]);
+    await Promise.all([
+      fs.mkdir(path.join(projectDir, 'crops'), { recursive: true }),
+      fs.mkdir(path.join(projectDir, 'reports'), { recursive: true }),
+    ]);
   }
 
   async createProject(input: CreateGadProjectInput): Promise<GadProjectWorkspace> {
@@ -150,6 +180,107 @@ export class GadWorkspaceStore {
 
     projects.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
     return projects;
+  }
+
+  async saveSlotPdf(
+    projectId: string,
+    slot: GadPdfSlot,
+    file: { originalName: string; buffer: Buffer },
+    inspector: PdfInventoryInspector
+  ): Promise<GadProjectWorkspace> {
+    const projectDir = this.resolveProjectDir(projectId);
+    const workspace = await this.getProject(projectId);
+    if (!workspace) {
+      throw new ProjectNotFoundError();
+    }
+
+    assertValidPdfBuffer(file.buffer);
+
+    const slotKey: GadPdfSlotKey = slot === 'slPdf' ? 'sl' : 'approved';
+    const storedFilename = slot === 'slPdf' ? 'sl.pdf' : 'approved.pdf';
+    const nonce = crypto.randomBytes(4).toString('hex');
+
+    const filesDir = path.join(projectDir, 'files');
+    const pagesDir = path.join(projectDir, 'pages');
+    await Promise.all([
+      fs.mkdir(filesDir, { recursive: true }),
+      fs.mkdir(pagesDir, { recursive: true }),
+    ]);
+
+    const tmpPdfPath = path.join(filesDir, `${slotKey}.${nonce}.tmp.pdf`);
+    const tmpThumbsDir = path.join(pagesDir, `${slotKey}.${nonce}.tmp`);
+    const targetPdfPath = path.join(filesDir, storedFilename);
+    const targetThumbsDir = path.join(pagesDir, slotKey);
+
+    try {
+      await fs.writeFile(tmpPdfPath, file.buffer);
+      const inspection = await inspector.inspectAndRender(tmpPdfPath, tmpThumbsDir);
+
+      // Promote staged PDF and page thumbnails atomically only after inspection passes
+      await fs.rename(tmpPdfPath, targetPdfPath);
+      await fs.rm(targetThumbsDir, { recursive: true, force: true });
+      await fs.rename(tmpThumbsDir, targetThumbsDir);
+
+      // Changing either compiled PDF invalidates stale downstream triage/mapping/results
+      await this.clearDownstreamArtifacts(projectDir);
+
+      const now = new Date().toISOString();
+      workspace.files[slot] = {
+        originalName: path.basename(file.originalName || storedFilename),
+        storedFilename,
+        sizeBytes: file.buffer.length,
+        pageCount: inspection.pageCount,
+        uploadedAt: now,
+        producer: inspection.producer,
+        creator: inspection.creator,
+        documentEncodingSummary: inspection.documentEncodingSummary,
+        pages: inspection.pages,
+      };
+
+      workspace.stage =
+        workspace.files.slPdf && workspace.files.approvedPdf ? 'FILES_UPLOADED' : 'CREATED';
+      workspace.ms2Verdict = 'PENDING';
+      workspace.findingCounts = {
+        supplyLineImpact: 0,
+        localConstructionOnly: 0,
+        requiresReview: 0,
+      };
+      workspace.updatedAt = now;
+
+      await this.writeWorkspaceJsonAtomic(projectDir, workspace);
+      return workspace;
+    } finally {
+      await Promise.all([
+        fs.rm(tmpPdfPath, { force: true }).catch(() => undefined),
+        fs.rm(tmpThumbsDir, { recursive: true, force: true }).catch(() => undefined),
+      ]);
+    }
+  }
+
+  async resolveThumbnailPath(
+    projectId: string,
+    slotKey: GadPdfSlotKey,
+    pageNumber: number
+  ): Promise<string | null> {
+    const projectDir = this.resolveProjectDir(projectId);
+    if (!Number.isInteger(pageNumber) || pageNumber < 1 || pageNumber > 5000) {
+      throw new InvalidWorkspaceIdError('Invalid page number for thumbnail.');
+    }
+
+    const slotThumbsDir = path.resolve(projectDir, 'pages', slotKey);
+    const thumbFile = `page_${String(pageNumber).padStart(4, '0')}.png`;
+    const resolvedThumb = path.resolve(slotThumbsDir, thumbFile);
+
+    if (!resolvedThumb.startsWith(`${slotThumbsDir}${path.sep}`)) {
+      throw new InvalidWorkspaceIdError('Thumbnail path escapes project directory.');
+    }
+
+    try {
+      await fs.access(resolvedThumb);
+      return resolvedThumb;
+    } catch {
+      return null;
+    }
   }
 
   async deleteProject(projectId: string): Promise<boolean> {

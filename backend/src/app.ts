@@ -5,15 +5,21 @@ import { errorHandler } from './middleware/errorHandler.js';
 import healthRoutes from './routes/health.routes.js';
 import { complianceRouter } from './routes/compliance.routes.js';
 import { createGadWorkspacesRouter } from './routes/gadWorkspaces.routes.js';
+import {
+  PdfInventoryInspector,
+  PythonPdfInventoryInspector,
+} from './services/gads/pdfInventory.service.js';
 import { GadWorkspaceStore } from './services/gads/workspace.store.js';
 
 export interface CreateAppOptions {
   gadWorkspaceStore?: GadWorkspaceStore;
+  gadPdfInspector?: PdfInventoryInspector;
 }
 
 export function createApp(options: CreateAppOptions = {}): Express {
   const app = express();
   const gadStore = options.gadWorkspaceStore ?? new GadWorkspaceStore();
+  const gadInspector = options.gadPdfInspector ?? new PythonPdfInventoryInspector();
 
   app.use(cors({ origin: true, credentials: true }));
   app.use(express.json());
@@ -22,7 +28,7 @@ export function createApp(options: CreateAppOptions = {}): Express {
   // Mount API v1 routes
   app.use('/api/v1', healthRoutes);
   app.use('/api/v1/compliance', complianceRouter);
-  app.use('/api/v1/gads', createGadWorkspacesRouter(gadStore));
+  app.use('/api/v1/gads', createGadWorkspacesRouter(gadStore, gadInspector));
 
   // Error handling middleware
   app.use(errorHandler);

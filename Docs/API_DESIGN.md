@@ -101,6 +101,8 @@ API versioning is included in the URL so future incompatible changes can be intr
 | `GET` | `/gads/projects` | Implemented (`GAD-F2`) | List isolated local GAD project workspaces (`DEC-012`) |
 | `POST` | `/gads/projects` | Implemented (`GAD-F2`) | Create an isolated GAD project workspace |
 | `GET` | `/gads/projects/:projectId` | Implemented (`GAD-F2`) | Fetch individual GAD workspace metadata |
+| `POST` | `/gads/projects/:projectId/files` | Implemented (`GAD-F3`) | Upload/replace compiled `slPdf` and/or `approvedPdf`, run PyMuPDF inventory, generate PNG thumbnails |
+| `GET` | `/gads/projects/:projectId/files/:slotKey/pages/:pageNumber/thumbnail` | Implemented (`GAD-F3`) | Serve generated PNG thumbnail for `sl` or `approved` page |
 | `DELETE` | `/gads/projects/:projectId` | Implemented (`GAD-F2`) | Delete an isolated GAD workspace and all files from disk |
 | `POST` | `/drawings/compare-revisions` | Proposed (Step B3–B6) | Compare Supply-Line Drawing PDF vs. Customer-Approved Drawing PDF + MS2 impact classification |
 | `POST` | `/drawings/verify-ktoc` | Proposed (Phase 9 / Branch C) | Compare KTOC PDF against Supply-Line AutoCAD Group Drawing PDFs |
