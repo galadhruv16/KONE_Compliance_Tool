@@ -1,12 +1,15 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { AppHeader } from '../components/AppHeader.js';
 import {
+  discoverGadSheets,
   GadDocumentSlotMetadata,
+  GadPageDiscovery,
   GadPageEncodingKind,
   GadPageTriageState,
   GadPdfSlot,
   GadPdfSlotKey,
   GadProjectWorkspace,
+  GadSheetCategory,
   getGadProject,
   getGadThumbnailUrl,
   runGadPageTriage,
@@ -23,7 +26,7 @@ interface GadProjectDetailPageProps {
 const WORKFLOW_STEPS = [
   { id: 1, title: '1. Upload Compiled PDFs', desc: 'Supply-Line VariPDM + Customer-Approved' },
   { id: 2, title: '2. Clean & Skip Admin Pages', desc: 'Fix scan rotation, separate SDS/emails' },
-  { id: 3, title: '3. Map Elevators & Sheets', desc: 'Confirm paired sheets & Similar To rules' },
+  { id: 3, title: '3. Discover & Map Elevators', desc: 'Sheet types, lifts & Similar To rules' },
   { id: 4, title: '4. Red-Pen Checklist & MS2', desc: 'Inspect crops and MS2 impacts' },
 ];
 
@@ -34,6 +37,15 @@ const ENCODING_LABELS: Record<GadPageEncodingKind, string> = {
   PURE_SCAN_NO_TEXT: 'Scanned Drawing',
   MIXED_OR_VECTOR_TEXT: 'Text / Vector PDF',
   UNKNOWN: 'PDF Document',
+};
+
+const SHEET_CATEGORY_LABELS: Record<GadSheetCategory, string> = {
+  G_SHEET: 'G-Sheet',
+  I_SHEET: 'I-Sheet',
+  LAYOUT_A_SHEET: 'A-Layout',
+  LAYOUT_B_SHEET: 'B-Layout',
+  FLOOR_CHART: 'Floor Chart',
+  UNKNOWN_NEEDS_REVIEW: 'Check Sheet',
 };
 
 function formatFileSize(bytes: number): string {
@@ -96,6 +108,14 @@ const CompiledPdfUploadBay: React.FC<UploadBayProps> = ({
       triageMap.set(item.pageNumber, item);
     }
   }
+
+  const discoveryMap = new Map<number, GadPageDiscovery>();
+  if (metadata?.discovery) {
+    for (const item of metadata.discovery) {
+      discoveryMap.set(item.pageNumber, item);
+    }
+  }
+
   const hasTriage = Boolean(metadata?.triage && metadata.triage.length > 0);
   const visiblePages = (metadata?.pages || []).filter((page) => {
     if (!hasTriage) return true;
@@ -191,6 +211,7 @@ const CompiledPdfUploadBay: React.FC<UploadBayProps> = ({
               <div style={styles.thumbGrid}>
                 {visiblePages.map((page) => {
                   const triage = triageMap.get(page.pageNumber);
+                  const disc = discoveryMap.get(page.pageNumber);
                   const thumbVariant = triage ? 'normalized' : 'raw';
                   const hasFix =
                     triage &&
@@ -237,6 +258,31 @@ const CompiledPdfUploadBay: React.FC<UploadBayProps> = ({
                           </span>
                         )}
                       </div>
+
+                      {disc && (
+                        <div style={styles.discMetaBox}>
+                          <span
+                            style={
+                              disc.sheetCategory === 'UNKNOWN_NEEDS_REVIEW'
+                                ? styles.sheetTagWarn
+                                : styles.sheetTagBlue
+                            }
+                          >
+                            {disc.sheetCode || SHEET_CATEGORY_LABELS[disc.sheetCategory]}
+                          </span>
+                          {disc.elevatorIds.length > 0 && (
+                            <span style={styles.liftTag} title={disc.elevatorIds.join(', ')}>
+                              {disc.elevatorIds.slice(0, 2).join(', ')}
+                              {disc.elevatorIds.length > 2
+                                ? ` +${disc.elevatorIds.length - 2}`
+                                : ''}
+                            </span>
+                          )}
+                          {disc.similarToRules.length > 0 && (
+                            <span style={styles.similarTag}>Similar Rule</span>
+                          )}
+                        </div>
+                      )}
 
                       {triage && (
                         <div style={styles.thumbActionsRow}>
@@ -321,6 +367,7 @@ export const GadProjectDetailPage: React.FC<GadProjectDetailPageProps> = ({
 
   const [uploadingSlot, setUploadingSlot] = useState<GadPdfSlot | null>(null);
   const [isTriaging, setIsTriaging] = useState(false);
+  const [isDiscovering, setIsDiscovering] = useState(false);
   const [isUpdatingPage, setIsUpdatingPage] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [showSkippedTray, setShowSkippedTray] = useState(true);
@@ -401,6 +448,21 @@ export const GadProjectDetailPage: React.FC<GadProjectDetailPageProps> = ({
     }
   };
 
+  const handleRunDiscovery = async () => {
+    setIsDiscovering(true);
+    setActionError(null);
+    try {
+      const updated = await discoverGadSheets(projectId);
+      setProject(updated);
+    } catch (err) {
+      setActionError(
+        err instanceof Error ? err.message : 'Sheet classification and elevator discovery failed.'
+      );
+    } finally {
+      setIsDiscovering(false);
+    }
+  };
+
   const handleToggleSkip = async (slot: GadPdfSlot, pageNumber: number, skip: boolean) => {
     setIsUpdatingPage(true);
     setActionError(null);
@@ -446,6 +508,7 @@ export const GadProjectDetailPage: React.FC<GadProjectDetailPageProps> = ({
 
   const bothUploaded = Boolean(project?.files.slPdf && project?.files.approvedPdf);
   const isTriaged = Boolean(project?.triageSummary);
+  const isDiscovered = Boolean(project?.discoverySummary);
   const cacheVersion = project?.updatedAt || '';
 
   const skippedEntries: Array<{
@@ -475,6 +538,30 @@ export const GadProjectDetailPage: React.FC<GadProjectDetailPageProps> = ({
           slotKey: 'approved',
           slotLabel: 'Customer-Approved PDF',
           triage: t,
+        });
+      }
+    }
+  }
+
+  const allSimilarRules: Array<{ slotLabel: string; pageNumber: number; rawText: string }> = [];
+  if (project?.files.slPdf?.discovery) {
+    for (const d of project.files.slPdf.discovery) {
+      for (const r of d.similarToRules) {
+        allSimilarRules.push({
+          slotLabel: 'Supply-Line',
+          pageNumber: d.pageNumber,
+          rawText: r.rawText,
+        });
+      }
+    }
+  }
+  if (project?.files.approvedPdf?.discovery) {
+    for (const d of project.files.approvedPdf.discovery) {
+      for (const r of d.similarToRules) {
+        allSimilarRules.push({
+          slotLabel: 'Customer-Approved',
+          pageNumber: d.pageNumber,
+          rawText: r.rawText,
         });
       }
     }
@@ -513,12 +600,16 @@ export const GadProjectDetailPage: React.FC<GadProjectDetailPageProps> = ({
                 {WORKFLOW_STEPS.map((step, idx) => {
                   const isStep1Done = bothUploaded;
                   const isStep2Done = isTriaged;
+                  const isStep3Done = isDiscovered;
                   const isCompleted =
-                    (idx === 0 && isStep1Done) || (idx === 1 && isStep2Done);
+                    (idx === 0 && isStep1Done) ||
+                    (idx === 1 && isStep2Done) ||
+                    (idx === 2 && isStep3Done);
                   const isActive =
                     (idx === 0 && !isStep1Done) ||
                     (idx === 1 && isStep1Done && !isStep2Done) ||
-                    (idx === 2 && isStep2Done);
+                    (idx === 2 && isStep2Done && !isStep3Done) ||
+                    (idx === 3 && isStep3Done);
 
                   return (
                     <div
@@ -584,7 +675,7 @@ export const GadProjectDetailPage: React.FC<GadProjectDetailPageProps> = ({
                     </button>
                     <button
                       type="button"
-                      disabled={isTriaging}
+                      disabled={isTriaging || isDiscovering}
                       style={styles.reRunBtn}
                       onClick={() => void handleRunTriage()}
                     >
@@ -592,6 +683,59 @@ export const GadProjectDetailPage: React.FC<GadProjectDetailPageProps> = ({
                     </button>
                   </div>
                 </div>
+              )}
+
+              {project.discoverySummary && (
+                <section style={styles.discoveryBanner}>
+                  <div style={styles.discoveryHeaderRow}>
+                    <div>
+                      <h3 style={styles.discoveryTitle}>
+                        Discovered Elevators & Sheet Structure
+                      </h3>
+                      <p style={styles.discoverySubtitle}>
+                        {project.discoverySummary.mergedElevators.length} elevators discovered across{' '}
+                        {project.files.slPdf?.discovery?.length ?? 0} SL sheets and{' '}
+                        {project.files.approvedPdf?.discovery?.length ?? 0} Customer-Approved sheets
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={isDiscovering}
+                      style={styles.reRunBtn}
+                      onClick={() => void handleRunDiscovery()}
+                    >
+                      {isDiscovering ? 'Scanning...' : 'Re-scan Sheets'}
+                    </button>
+                  </div>
+
+                  <div style={styles.liftChipsRow}>
+                    <span style={styles.liftChipsLabel}>Elevators:</span>
+                    {project.discoverySummary.mergedElevators.length > 0 ? (
+                      project.discoverySummary.mergedElevators.map((lift) => (
+                        <span key={lift} style={styles.liftChip}>
+                          {lift}
+                        </span>
+                      ))
+                    ) : (
+                      <span style={styles.emptyNoticeText}>
+                        No equipment IDs read automatically — assign manually in Mapping Gate (GAD-F6)
+                      </span>
+                    )}
+                  </div>
+
+                  {allSimilarRules.length > 0 && (
+                    <div style={styles.similarRulesBox}>
+                      <div style={styles.similarRulesTitle}>
+                        Detected Similarity / Mirror Notes ({allSimilarRules.length}):
+                      </div>
+                      {allSimilarRules.map((rule, i) => (
+                        <div key={i} style={styles.similarRuleLine}>
+                          • <strong>{rule.slotLabel} Page {rule.pageNumber}:</strong> {rule.rawText}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </section>
               )}
 
               <div style={styles.uploadSlotsGrid}>
@@ -605,7 +749,7 @@ export const GadProjectDetailPage: React.FC<GadProjectDetailPageProps> = ({
                   description="Compiled VariPDM drawing package (G-sheets, A/B layouts, I-sheets, Floor Charts)."
                   metadata={project.files.slPdf}
                   isUploading={uploadingSlot === 'slPdf'}
-                  isUpdatingPage={isUpdatingPage}
+                  isUpdatingPage={isUpdatingPage || isDiscovering}
                   errorText={slotErrors.slPdf}
                   onSelectFile={handleUploadSlotFile}
                   onPreviewPage={(slotKey, pageNumber, variant) =>
@@ -625,7 +769,7 @@ export const GadProjectDetailPage: React.FC<GadProjectDetailPageProps> = ({
                   description="Scanned or Adobe-annotated customer package containing written markups and requested changes."
                   metadata={project.files.approvedPdf}
                   isUploading={uploadingSlot === 'approvedPdf'}
-                  isUpdatingPage={isUpdatingPage}
+                  isUpdatingPage={isUpdatingPage || isDiscovering}
                   errorText={slotErrors.approvedPdf}
                   onSelectFile={handleUploadSlotFile}
                   onPreviewPage={(slotKey, pageNumber, variant) =>
@@ -712,10 +856,18 @@ export const GadProjectDetailPage: React.FC<GadProjectDetailPageProps> = ({
 
               <div style={styles.bottomBar}>
                 <div style={styles.bottomStatus}>
-                  {isTriaged ? (
+                  {isDiscovered ? (
                     <span style={styles.statusReadyText}>
                       <span style={styles.dotGreen} />
-                      {project.triageSummary?.activeDrawingPages} active drawing sheets normalized and ready for Elevator & Sheet Mapping
+                      Discovered {project.discoverySummary?.mergedElevators.length} elevators &{' '}
+                      {(project.files.slPdf?.discovery?.length ?? 0) +
+                        (project.files.approvedPdf?.discovery?.length ?? 0)}{' '}
+                      sheets — Ready to review and lock Elevator Mapping
+                    </span>
+                  ) : isTriaged ? (
+                    <span style={styles.statusReadyText}>
+                      <span style={styles.dotGreen} />
+                      {project.triageSummary?.activeDrawingPages} active drawing sheets cleaned — Ready to discover sheet types & elevators
                     </span>
                   ) : bothUploaded ? (
                     <span style={styles.statusReadyText}>
@@ -749,11 +901,27 @@ export const GadProjectDetailPage: React.FC<GadProjectDetailPageProps> = ({
                         ? 'Clean Scans & Filter Admin Pages →'
                         : 'Upload Both PDFs to Continue'}
                   </button>
+                ) : !isDiscovered ? (
+                  <button
+                    type="button"
+                    disabled={isDiscovering}
+                    onClick={() => void handleRunDiscovery()}
+                    style={{
+                      ...styles.nextStageBtn,
+                      backgroundColor: '#0055D4',
+                      color: '#FFFFFF',
+                      cursor: isDiscovering ? 'wait' : 'pointer',
+                    }}
+                  >
+                    {isDiscovering
+                      ? 'Reading Title Blocks & Elevators...'
+                      : 'Discover Sheets & Elevators →'}
+                  </button>
                 ) : (
                   <button
                     type="button"
                     disabled
-                    title="Next step: Feature GAD-F5 & GAD-F6 (Elevator & Document Mapping Gate)"
+                    title="Next step: Feature GAD-F6 (Interactive Elevator & Sheet Mapping Gate)"
                     style={{
                       ...styles.nextStageBtn,
                       backgroundColor: '#CBD5E1',
@@ -761,7 +929,7 @@ export const GadProjectDetailPage: React.FC<GadProjectDetailPageProps> = ({
                       cursor: 'not-allowed',
                     }}
                   >
-                    Ready for Elevator & Sheet Mapping (Next: GAD-F5 & GAD-F6)
+                    Open Interactive Mapping Gate (Next: GAD-F6)
                   </button>
                 )}
               </div>
@@ -900,7 +1068,7 @@ const styles: Record<string, React.CSSProperties> = {
     border: '1px solid #DBEAFE',
     borderRadius: '12px',
     padding: '14px 18px',
-    marginBottom: '18px',
+    marginBottom: '14px',
     display: 'flex',
     flexWrap: 'wrap',
     alignItems: 'center',
@@ -952,6 +1120,74 @@ const styles: Record<string, React.CSSProperties> = {
     padding: '6px 12px',
     borderRadius: '6px',
     cursor: 'pointer',
+  },
+  discoveryBanner: {
+    backgroundColor: '#FFFFFF',
+    border: '1px solid #A7F3D0',
+    borderRadius: '12px',
+    padding: '16px 20px',
+    marginBottom: '18px',
+  },
+  discoveryHeaderRow: {
+    display: 'flex',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: '12px',
+    marginBottom: '12px',
+  },
+  discoveryTitle: {
+    fontSize: '15px',
+    fontWeight: 700,
+    color: '#0F172A',
+    margin: '0 0 3px 0',
+  },
+  discoverySubtitle: {
+    fontSize: '12px',
+    color: '#475569',
+    margin: 0,
+  },
+  liftChipsRow: {
+    display: 'flex',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: '8px',
+  },
+  liftChipsLabel: {
+    fontSize: '12px',
+    fontWeight: 600,
+    color: '#334155',
+  },
+  liftChip: {
+    fontSize: '12px',
+    fontWeight: 700,
+    color: '#065F46',
+    backgroundColor: '#ECFDF5',
+    border: '1px solid #A7F3D0',
+    padding: '3px 10px',
+    borderRadius: '12px',
+  },
+  emptyNoticeText: {
+    fontSize: '12px',
+    color: '#B45309',
+  },
+  similarRulesBox: {
+    marginTop: '12px',
+    backgroundColor: '#EFF6FF',
+    border: '1px solid #DBEAFE',
+    borderRadius: '8px',
+    padding: '10px 14px',
+  },
+  similarRulesTitle: {
+    fontSize: '12px',
+    fontWeight: 700,
+    color: '#1E40AF',
+    marginBottom: '4px',
+  },
+  similarRuleLine: {
+    fontSize: '12px',
+    color: '#1E3A8A',
+    lineHeight: '1.4',
   },
   uploadSlotsGrid: {
     display: 'grid',
@@ -1099,9 +1335,9 @@ const styles: Record<string, React.CSSProperties> = {
   },
   thumbGrid: {
     display: 'grid',
-    gridTemplateColumns: 'repeat(auto-fill, minmax(122px, 1fr))',
+    gridTemplateColumns: 'repeat(auto-fill, minmax(134px, 1fr))',
     gap: '10px',
-    maxHeight: '320px',
+    maxHeight: '340px',
     overflowY: 'auto',
     padding: '2px',
   },
@@ -1112,7 +1348,7 @@ const styles: Record<string, React.CSSProperties> = {
     padding: '6px',
     display: 'flex',
     flexDirection: 'column',
-    gap: '6px',
+    gap: '5px',
   },
   thumbImgBtn: {
     border: 'none',
@@ -1162,6 +1398,52 @@ const styles: Record<string, React.CSSProperties> = {
     color: '#0055D4',
     backgroundColor: '#EFF6FF',
     border: '1px solid #DBEAFE',
+    padding: '1px 5px',
+    borderRadius: '4px',
+  },
+  discMetaBox: {
+    display: 'flex',
+    flexWrap: 'wrap',
+    gap: '4px',
+    alignItems: 'center',
+  },
+  sheetTagBlue: {
+    fontSize: '10px',
+    fontWeight: 700,
+    color: '#0055D4',
+    backgroundColor: '#EFF6FF',
+    border: '1px solid #DBEAFE',
+    padding: '1px 6px',
+    borderRadius: '4px',
+  },
+  sheetTagWarn: {
+    fontSize: '10px',
+    fontWeight: 700,
+    color: '#B45309',
+    backgroundColor: '#FFFBEB',
+    border: '1px solid #FDE68A',
+    padding: '1px 6px',
+    borderRadius: '4px',
+  },
+  liftTag: {
+    fontSize: '10px',
+    fontWeight: 600,
+    color: '#065F46',
+    backgroundColor: '#ECFDF5',
+    border: '1px solid #A7F3D0',
+    padding: '1px 5px',
+    borderRadius: '4px',
+    maxWidth: '100%',
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap',
+  },
+  similarTag: {
+    fontSize: '10px',
+    fontWeight: 700,
+    color: '#6D28D9',
+    backgroundColor: '#F5F3FF',
+    border: '1px solid #DDD6FE',
     padding: '1px 5px',
     borderRadius: '4px',
   },

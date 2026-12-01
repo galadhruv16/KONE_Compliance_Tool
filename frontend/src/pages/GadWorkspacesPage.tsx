@@ -18,6 +18,7 @@ const STAGE_LABELS: Record<GadProjectStage, string> = {
   CREATED: 'New Project',
   FILES_UPLOADED: 'PDFs Uploaded',
   TRIAGED: 'Pages Ready',
+  DISCOVERED: 'Sheets Discovered',
   MAPPED: 'Mapped',
   COMPARED: 'Compared',
 };

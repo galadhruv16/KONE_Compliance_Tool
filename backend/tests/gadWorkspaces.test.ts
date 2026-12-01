@@ -338,4 +338,116 @@ d2.save(sys.argv[2]); d2.close()
     assert.strictEqual(replaceRes.body.data.project.stage, 'FILES_UPLOADED');
     assert.strictEqual(replaceRes.body.data.project.triageSummary, undefined);
   });
+
+  it('classifies sheets, discovers lifts dynamically, and detects Similar To rules while skipping admin pages', async () => {
+    const app = createApp({ gadWorkspaceStore: store });
+    const created = await store.createProject({ projectName: 'Discovery Tower' });
+
+    const { execFile } = await import('node:child_process');
+    const { promisify } = await import('node:util');
+    const execFileAsync = promisify(execFile);
+    const { resolvePythonExecutable } = await import('../src/services/gads/pythonWorker.js');
+    const pyExe = await resolvePythonExecutable();
+
+    const slDiscPath = path.join(tempRoot, 'disc_sl.pdf');
+    const appDiscPath = path.join(tempRoot, 'disc_app.pdf');
+
+    await execFileAsync(pyExe, [
+      '-c',
+      `
+import fitz, sys
+
+def add_tb(pg, title, equip, drg_no, rev_page="R1 1 (3)"):
+    pg.draw_rect(fitz.Rect(20, 20, 1170, 822))
+    pg.insert_text((955, 750), f"Drawing title\\n{title}", fontsize=11)
+    pg.insert_text((955, 782), f"Equipment number(s)\\n{equip}", fontsize=11)
+    pg.insert_text((955, 810), f"Drg no {drg_no}  {rev_page}", fontsize=10)
+
+d1 = fitz.open()
+p1 = d1.new_page(width=1190, height=842)
+add_tb(p1, "GENERAL DRAWING", "PE01, PE02", "T-000123456-01-20-G-1")
+p2 = d1.new_page(width=1190, height=842)
+p2.insert_text((80, 70), "Service  Floor Mark  Floor Distance  LCS  HLI", fontsize=14)
+add_tb(p2, "LAYOUT FOR BUILDER", "PE01, PE02", "T-000123456-01-20-B-4")
+d1.save(sys.argv[1]); d1.close()
+
+d2 = fitz.open()
+# Page 1: Admin cover (must be skipped in discovery)
+pa = d2.new_page(width=595, height=841)
+pa.insert_text((60, 100), "SHOP DRAWING SUBMITTAL\\nDear Sir\\nSubject: Check", fontsize=14)
+# Page 2: G-1
+p2a = d2.new_page(width=1190, height=842)
+add_tb(p2a, "GENERAL DRAWING", "PE01, PE02", "T-000123456-01-20-G-1")
+# Page 3: A-1 with Similar To caption in top strip
+p3a = d2.new_page(width=1190, height=842)
+p3a.insert_text((100, 70), "PE02 is Similar Elevator OF PE01", fontsize=16)
+add_tb(p3a, "LAYOUT FOR AUTHORITY APPROVAL", "PE01, PE02", "T-000123456-01-20-A-1")
+d2.save(sys.argv[2]); d2.close()
+`,
+      slDiscPath,
+      appDiscPath,
+    ]);
+
+    const upRes = await request(app)
+      .post(`/api/v1/gads/projects/${created.projectId}/files`)
+      .attach('slPdf', slDiscPath)
+      .attach('approvedPdf', appDiscPath);
+    assert.strictEqual(upRes.status, 200);
+
+    // Discovery before triage must reject cleanly
+    const premature = await request(app).post(
+      `/api/v1/gads/projects/${created.projectId}/discover`
+    );
+    assert.strictEqual(premature.status, 400);
+    assert.strictEqual(premature.body.error.code, 'TRIAGE_NOT_RUN');
+
+    const triageRes = await request(app).post(
+      `/api/v1/gads/projects/${created.projectId}/triage`
+    );
+    assert.strictEqual(triageRes.status, 200);
+
+    const discRes = await request(app).post(
+      `/api/v1/gads/projects/${created.projectId}/discover`
+    );
+    assert.strictEqual(discRes.status, 200);
+
+    const project = discRes.body.data.project;
+    assert.strictEqual(project.stage, 'DISCOVERED');
+    assert.ok(project.discoverySummary);
+    assert.deepStrictEqual(project.discoverySummary.mergedElevators, ['PE01', 'PE02']);
+
+    const slDisc = project.files.slPdf.discovery;
+    assert.strictEqual(slDisc.length, 2);
+    assert.strictEqual(slDisc[0].sheetCategory, 'G_SHEET');
+    assert.strictEqual(slDisc[0].sheetCode, 'G-1');
+    assert.strictEqual(slDisc[1].sheetCategory, 'FLOOR_CHART');
+    assert.ok(slDisc[1].sheetCode.includes('B-4'));
+
+    // Skipped admin Page 1 must be excluded from discovery
+    const appDisc = project.files.approvedPdf.discovery;
+    assert.strictEqual(appDisc.length, 2);
+    assert.strictEqual(appDisc[0].pageNumber, 2);
+    assert.strictEqual(appDisc[0].sheetCategory, 'G_SHEET');
+    assert.strictEqual(appDisc[1].pageNumber, 3);
+    assert.strictEqual(appDisc[1].sheetCategory, 'LAYOUT_A_SHEET');
+    assert.strictEqual(appDisc[1].sheetCode, 'A-1');
+    assert.strictEqual(appDisc[1].similarToRules.length, 1);
+    assert.strictEqual(project.discoverySummary.similarToRuleCount, 1);
+    assert.ok(
+      appDisc[1].similarToRules.some(
+        (r: any) =>
+          r.ruleType === 'SIMILAR_TO' &&
+          r.primaryLiftId === 'PE01' &&
+          r.coveredLiftIds.includes('PE02')
+      )
+    );
+
+    // Changing triage overrides clears stale discovery cleanly
+    const revertRes = await request(app)
+      .patch(`/api/v1/gads/projects/${created.projectId}/triage`)
+      .send({ slot: 'approvedPdf', pageNumber: 1, manualOverride: 'INCLUDE' });
+    assert.strictEqual(revertRes.status, 200);
+    assert.strictEqual(revertRes.body.data.project.stage, 'TRIAGED');
+    assert.strictEqual(revertRes.body.data.project.discoverySummary, undefined);
+  });
 });

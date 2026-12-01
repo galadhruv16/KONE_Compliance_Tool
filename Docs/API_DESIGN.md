@@ -105,6 +105,7 @@ API versioning is included in the URL so future incompatible changes can be intr
 | `GET` | `/gads/projects/:projectId/files/:slotKey/pages/:pageNumber/thumbnail` | Implemented (`GAD-F3`/`F4`) | Serve PNG thumbnail (`?variant=raw` or `normalized`) for `sl` or `approved` page |
 | `POST` | `/gads/projects/:projectId/triage` | Implemented (`GAD-F4`) | Normalize page rotation/skew and classify/filter non-drawing admin pages |
 | `PATCH` | `/gads/projects/:projectId/triage` | Implemented (`GAD-F4`) | Apply manual `INCLUDE`/`SKIP` or `rotationDeg` override on a single page |
+| `POST` | `/gads/projects/:projectId/discover` | Implemented (`GAD-F5`) | Classify active sheets (`G`/`I`/`A`/`B`/`Floor Chart`), discover lifts, and detect `Similar To` rules |
 | `DELETE` | `/gads/projects/:projectId` | Implemented (`GAD-F2`) | Delete an isolated GAD workspace and all files from disk |
 | `POST` | `/drawings/compare-revisions` | Proposed (Step B3–B6) | Compare Supply-Line Drawing PDF vs. Customer-Approved Drawing PDF + MS2 impact classification |
 | `POST` | `/drawings/verify-ktoc` | Proposed (Phase 9 / Branch C) | Compare KTOC PDF against Supply-Line AutoCAD Group Drawing PDFs |

@@ -8,6 +8,7 @@ import {
   PdfInventoryInspector,
   PdfValidationError,
 } from '../services/gads/pdfInventory.service.js';
+import { SheetDiscoveryWorker } from '../services/gads/sheetDiscovery.service.js';
 import {
   GadWorkspaceStore,
   InvalidWorkspaceIdError,
@@ -101,7 +102,8 @@ function handleKnownWorkspaceError(
 export function createGadWorkspacesController(
   store: GadWorkspaceStore,
   inspector: PdfInventoryInspector,
-  triageWorker: PageTriageWorker
+  triageWorker: PageTriageWorker,
+  discoveryWorker: SheetDiscoveryWorker
 ) {
   return {
     listProjects: async (req: Request, res: Response, next: NextFunction): Promise<void> => {
@@ -316,6 +318,36 @@ export function createGadWorkspacesController(
           pageNumber: parsed.data.pageNumber,
           manualOverride: parsed.data.manualOverride ?? null,
           rotationDeg: parsed.data.rotationDeg ?? null,
+          durationMs: Date.now() - startedAt,
+        });
+
+        res.status(200).json({
+          success: true,
+          data: { project },
+        });
+      } catch (err) {
+        if (handleKnownWorkspaceError(err, req, res)) return;
+        next(err);
+      }
+    },
+
+    discoverSheets: async (
+      req: Request,
+      res: Response,
+      next: NextFunction
+    ): Promise<void> => {
+      const startedAt = Date.now();
+      try {
+        const project = await store.runSheetDiscovery(req.params.projectId, discoveryWorker);
+        logger.info('Completed GAD sheet classification and elevator discovery', {
+          event: 'gad.workspace.sheets_discovered',
+          correlationId: req.correlationId,
+          projectId: project.projectId,
+          slSheetCount: project.files.slPdf?.discovery?.length ?? 0,
+          approvedSheetCount: project.files.approvedPdf?.discovery?.length ?? 0,
+          mergedElevatorCount: project.discoverySummary?.mergedElevators.length ?? 0,
+          similarToRuleCount: project.discoverySummary?.similarToRuleCount ?? 0,
+          unknownSheetCount: project.discoverySummary?.unknownSheetCount ?? 0,
           durationMs: Date.now() - startedAt,
         });
 

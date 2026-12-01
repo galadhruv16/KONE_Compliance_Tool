@@ -13,12 +13,17 @@ import {
   PdfInventoryInspector,
   PythonPdfInventoryInspector,
 } from './services/gads/pdfInventory.service.js';
+import {
+  PythonSheetDiscoveryWorker,
+  SheetDiscoveryWorker,
+} from './services/gads/sheetDiscovery.service.js';
 import { GadWorkspaceStore } from './services/gads/workspace.store.js';
 
 export interface CreateAppOptions {
   gadWorkspaceStore?: GadWorkspaceStore;
   gadPdfInspector?: PdfInventoryInspector;
   gadPageTriageWorker?: PageTriageWorker;
+  gadSheetDiscoveryWorker?: SheetDiscoveryWorker;
 }
 
 export function createApp(options: CreateAppOptions = {}): Express {
@@ -26,6 +31,7 @@ export function createApp(options: CreateAppOptions = {}): Express {
   const gadStore = options.gadWorkspaceStore ?? new GadWorkspaceStore();
   const gadInspector = options.gadPdfInspector ?? new PythonPdfInventoryInspector();
   const gadTriageWorker = options.gadPageTriageWorker ?? new PythonPageTriageWorker();
+  const gadDiscoveryWorker = options.gadSheetDiscoveryWorker ?? new PythonSheetDiscoveryWorker();
 
   app.use(cors({ origin: true, credentials: true }));
   app.use(express.json());
@@ -34,7 +40,10 @@ export function createApp(options: CreateAppOptions = {}): Express {
   // Mount API v1 routes
   app.use('/api/v1', healthRoutes);
   app.use('/api/v1/compliance', complianceRouter);
-  app.use('/api/v1/gads', createGadWorkspacesRouter(gadStore, gadInspector, gadTriageWorker));
+  app.use(
+    '/api/v1/gads',
+    createGadWorkspacesRouter(gadStore, gadInspector, gadTriageWorker, gadDiscoveryWorker)
+  );
 
   // Error handling middleware
   app.use(errorHandler);

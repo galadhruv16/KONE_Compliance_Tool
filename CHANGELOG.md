@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added (`GAD-F5`: Dynamic Sheet Classification & Elevator / Group Discovery)
+- Installed CPU-based `rapidocr>=3.4.0,<4.0.0` (`3.10.0`) and `onnxruntime>=1.20.0,<1.35.0` (`1.32.0`) in `backend/python/requirements.txt` (`.venv/` gitignored) and added `backend/python/sheet_discovery.py`:
+  - Uses native PDF text + `AutoCAD SHX Text` annotations instantaneously (`~2s` across 4 sheets) when present, and falls back seamlessly to `RapidOCR` on normalized zoomed KONE title-block crops `(0.79..0.99, 0.87..0.99)` (plus conditional mid-bottom bar `(0.48..0.83, 0.84..0.99)`) and top header strips `(0.03..0.96, 0.02..0.17)` for VariPDM stroke sheets and `PURE_SCAN_NO_TEXT` scans.
+  - Dynamically classifies every active non-skipped page into `G_SHEET`, `I_SHEET`, `LAYOUT_A_SHEET`, `LAYOUT_B_SHEET`, `FLOOR_CHART`, or `UNKNOWN_NEEDS_REVIEW`, normalizing `Sheet Code`, `Drawing Number`, `Revision` (ignoring `CAMOS R25.2`), `Page` labels, dynamic tower/group tags, and ranges (`PE1-PE6`, `TB-GL5~GL8`, `TE1 to TE6`) without hardcoded lift prefixes.
+  - Extracts and deduplicates `"Similar To"`, `"MIRROR"`, `"All Elevators"`, and `"Typical"` captions alongside inline per-lift exception notes ahead of the `GAD-F6` Mapping Gate.
+- Added `backend/src/services/gads/sheetDiscovery.service.ts` (`PythonSheetDiscoveryWorker`), updated `backend/src/types/gad.ts` (`DISCOVERED` stage, `GadPageDiscovery`, `GadDiscoverySummary`), `backend/src/services/gads/workspace.store.ts`, `backend/src/controllers/gadWorkspaces.controller.ts`, `backend/src/routes/gadWorkspaces.routes.ts`, and `backend/src/app.ts` to expose `POST /api/v1/gads/projects/:projectId/discover` with structured `gad.workspace.sheets_discovered` correlation logs.
+- Upgraded `frontend/src/services/gadApi.ts`, `frontend/src/pages/GadWorkspacesPage.tsx`, and `frontend/src/pages/GadProjectDetailPage.tsx` with the **Discover Sheets & Elevators →** action, discovered elevator chip strip, detected `"Similar To"` / `"MIRROR"` callout box, per-thumbnail sheet/lift/similarity badges, and `"Sheets Discovered"` stage label.
+- Added automated sheet classification, dynamic lift discovery, Floor Chart detection, `Similar To` deduplication, skipped-admin isolation, and triage-override invalidation tests in `backend/tests/gadWorkspaces.test.ts`.
+
+### Verified (`GAD-F5`)
+- Benchmarked `sheet_discovery.py` against real VariPDM (`Juhu_SL_G1`), Customer Scan (`Juhu_App_4554`), and `AutoCAD SHX` (`Godrej_FE01`) sheets cleanly.
+- Backend `tsc` build and `npm test` passed (**`22/22` tests across `7/7` suites** including `similarToRuleCount === 1` dedupe check).
+- Frontend `tsc -b && vite build` passed (`dist/assets/index-CDybtQrg.js`).
+- Verified live browser end-to-end flow on `http://localhost:3030/` (`disc_sl.pdf` + `disc_app.pdf` -> triage `4 Active / 1 Skipped` -> `Discover Sheets & Elevators →` -> `PE01`, `PE02` chips, `G-1`, `B-4 (Floor Chart)`, `A-1`, `Similar Rule` badges -> reload persistence -> `"Sheets Discovered"` hub badge -> clean delete) with `0` console errors and `0` HTTP `>= 400` responses.
+
 ### Added (`GAD-F4`: Page Pre-Processing, Orientation Fix & Admin-Page Filtering)
 - Installed `opencv-python-headless>=4.10.0,<4.13.0` and `numpy>=2.0.0,<2.4.0` in `backend/python/requirements.txt` (`.venv/` gitignored) and added `backend/python/page_triage.py`:
   - Detects sideways scan/CAD orientations (`0°`/`90°`/`180°`/`270°`) using elongated glyph-chain span scoring (`>= 2.5x` aspect ratio) so tall vertical CAD shaft elevations do not trigger false flips, plus weighted-median `HoughLinesP` scanner skew measurement & affine deskew.

@@ -9,6 +9,10 @@ import {
   PdfInventoryInspector,
   PythonPdfInventoryInspector,
 } from '../services/gads/pdfInventory.service.js';
+import {
+  PythonSheetDiscoveryWorker,
+  SheetDiscoveryWorker,
+} from '../services/gads/sheetDiscovery.service.js';
 import { GadWorkspaceStore } from '../services/gads/workspace.store.js';
 
 const MAX_GAD_PDF_BYTES = 100 * 1024 * 1024; // 100MB compiled PDF ceiling
@@ -55,10 +59,16 @@ function handleMulterUploadError(
 export function createGadWorkspacesRouter(
   store: GadWorkspaceStore,
   inspector: PdfInventoryInspector = new PythonPdfInventoryInspector(),
-  triageWorker: PageTriageWorker = new PythonPageTriageWorker()
+  triageWorker: PageTriageWorker = new PythonPageTriageWorker(),
+  discoveryWorker: SheetDiscoveryWorker = new PythonSheetDiscoveryWorker()
 ): Router {
   const router = Router();
-  const controller = createGadWorkspacesController(store, inspector, triageWorker);
+  const controller = createGadWorkspacesController(
+    store,
+    inspector,
+    triageWorker,
+    discoveryWorker
+  );
 
   router.get('/projects', controller.listProjects);
   router.post('/projects', controller.createProject);
@@ -74,6 +84,7 @@ export function createGadWorkspacesRouter(
   );
   router.post('/projects/:projectId/triage', controller.runTriage);
   router.patch('/projects/:projectId/triage', controller.updateTriageOverride);
+  router.post('/projects/:projectId/discover', controller.discoverSheets);
   router.get(
     '/projects/:projectId/files/:slotKey/pages/:pageNumber/thumbnail',
     controller.getPageThumbnail

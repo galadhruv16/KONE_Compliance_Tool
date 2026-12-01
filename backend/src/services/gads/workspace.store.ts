@@ -3,10 +3,13 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import {
   CreateGadProjectInput,
+  GadDiscoverySummary,
+  GadPageDiscovery,
   GadPageTriageState,
   GadPdfSlot,
   GadPdfSlotKey,
   GadProjectWorkspace,
+  GadSheetCategory,
   GadTriageSummary,
 } from '../../types/gad.js';
 import { PageTriageWorker } from './pageTriage.service.js';
@@ -15,6 +18,7 @@ import {
   PdfInventoryInspector,
   PdfValidationError,
 } from './pdfInventory.service.js';
+import { SheetDiscoveryWorker } from './sheetDiscovery.service.js';
 
 const PROJECT_ID_PATTERN = /^[a-z0-9][a-z0-9_-]{2,63}$/;
 const WORKSPACE_SUBDIRS = ['files', 'pages', 'crops', 'reports'] as const;
@@ -83,6 +87,63 @@ function computeTriageSummary(
     skippedAdminPages,
     rotatedPagesAdjusted,
     completedAt,
+  };
+}
+
+function emptySheetCategoryCounts(): Record<GadSheetCategory, number> {
+  return {
+    G_SHEET: 0,
+    I_SHEET: 0,
+    LAYOUT_A_SHEET: 0,
+    LAYOUT_B_SHEET: 0,
+    FLOOR_CHART: 0,
+    UNKNOWN_NEEDS_REVIEW: 0,
+  };
+}
+
+function computeDiscoverySummary(
+  slDiscovery: GadPageDiscovery[] | undefined,
+  approvedDiscovery: GadPageDiscovery[] | undefined,
+  completedAt: string
+): GadDiscoverySummary {
+  const slList = slDiscovery ?? [];
+  const appList = approvedDiscovery ?? [];
+
+  const slSheetCounts = emptySheetCategoryCounts();
+  const approvedSheetCounts = emptySheetCategoryCounts();
+
+  const slElevSet = new Set<string>();
+  const appElevSet = new Set<string>();
+  let similarToRuleCount = 0;
+  let unknownSheetCount = 0;
+
+  for (const pg of slList) {
+    slSheetCounts[pg.sheetCategory] = (slSheetCounts[pg.sheetCategory] ?? 0) + 1;
+    if (pg.sheetCategory === 'UNKNOWN_NEEDS_REVIEW') unknownSheetCount += 1;
+    similarToRuleCount += pg.similarToRules.length;
+    for (const lift of pg.elevatorIds) slElevSet.add(lift);
+  }
+
+  for (const pg of appList) {
+    approvedSheetCounts[pg.sheetCategory] = (approvedSheetCounts[pg.sheetCategory] ?? 0) + 1;
+    if (pg.sheetCategory === 'UNKNOWN_NEEDS_REVIEW') unknownSheetCount += 1;
+    similarToRuleCount += pg.similarToRules.length;
+    for (const lift of pg.elevatorIds) appElevSet.add(lift);
+  }
+
+  const slDiscoveredElevators = Array.from(slElevSet).sort();
+  const approvedDiscoveredElevators = Array.from(appElevSet).sort();
+  const mergedElevators = Array.from(new Set([...slDiscoveredElevators, ...approvedDiscoveredElevators])).sort();
+
+  return {
+    completedAt,
+    slDiscoveredElevators,
+    approvedDiscoveredElevators,
+    mergedElevators,
+    slSheetCounts,
+    approvedSheetCounts,
+    similarToRuleCount,
+    unknownSheetCount,
   };
 }
 
@@ -275,14 +336,17 @@ export class GadWorkspaceStore {
         pages: inspection.pages,
       };
 
-      // Reset triage on sibling slot as well since combined triage snapshot invalidated
+      // Reset triage & discovery across both slots when source PDFs change
       if (slot === 'slPdf' && workspace.files.approvedPdf) {
         delete workspace.files.approvedPdf.triage;
+        delete workspace.files.approvedPdf.discovery;
       }
       if (slot === 'approvedPdf' && workspace.files.slPdf) {
         delete workspace.files.slPdf.triage;
+        delete workspace.files.slPdf.discovery;
       }
       delete workspace.triageSummary;
+      delete workspace.discoverySummary;
 
       workspace.stage =
         workspace.files.slPdf && workspace.files.approvedPdf ? 'FILES_UPLOADED' : 'CREATED';
@@ -346,6 +410,9 @@ export class GadWorkspaceStore {
       const now = new Date().toISOString();
       workspace.files.slPdf.triage = slTriage;
       workspace.files.approvedPdf.triage = approvedTriage;
+      delete workspace.files.slPdf.discovery;
+      delete workspace.files.approvedPdf.discovery;
+      delete workspace.discoverySummary;
       workspace.triageSummary = computeTriageSummary(slTriage, approvedTriage, now);
       workspace.stage = 'TRIAGED';
       workspace.ms2Verdict = 'PENDING';
@@ -443,11 +510,90 @@ export class GadWorkspaceStore {
       now
     );
 
-    if (workspace.stage === 'MAPPED' || workspace.stage === 'COMPARED') {
+    if (
+      workspace.stage === 'DISCOVERED' ||
+      workspace.stage === 'MAPPED' ||
+      workspace.stage === 'COMPARED'
+    ) {
       await this.clearDownstreamMappingAndResults(projectDir);
+      if (workspace.files.slPdf) delete workspace.files.slPdf.discovery;
+      if (workspace.files.approvedPdf) delete workspace.files.approvedPdf.discovery;
+      delete workspace.discoverySummary;
       workspace.stage = 'TRIAGED';
     }
     workspace.ms2Verdict = 'PENDING';
+    workspace.updatedAt = now;
+
+    await this.writeWorkspaceJsonAtomic(projectDir, workspace);
+    return workspace;
+  }
+
+  async runSheetDiscovery(
+    projectId: string,
+    discoveryWorker: SheetDiscoveryWorker
+  ): Promise<GadProjectWorkspace> {
+    const projectDir = this.resolveProjectDir(projectId);
+    const workspace = await this.getProject(projectId);
+    if (!workspace) {
+      throw new ProjectNotFoundError();
+    }
+
+    if (!workspace.files.slPdf || !workspace.files.approvedPdf) {
+      throw new PdfValidationError(
+        'MISSING_PDF_FILES',
+        'Both Supply-Line and Customer-Approved PDFs must be uploaded before sheet discovery.',
+        400
+      );
+    }
+
+    if (!workspace.files.slPdf.triage || !workspace.files.approvedPdf.triage) {
+      throw new PdfValidationError(
+        'TRIAGE_NOT_RUN',
+        'Run page cleanup & admin filter before discovering sheets and elevators.',
+        400
+      );
+    }
+
+    const filesDir = path.join(projectDir, 'files');
+    const slActivePages = workspace.files.slPdf.triage
+      .filter((t) => !t.effectiveSkipped)
+      .map((t) => ({
+        pageNumber: t.pageNumber,
+        rotationDeg: t.effectiveRotationDeg,
+        skewDeg: t.skewDeg,
+      }));
+    const approvedActivePages = workspace.files.approvedPdf.triage
+      .filter((t) => !t.effectiveSkipped)
+      .map((t) => ({
+        pageNumber: t.pageNumber,
+        rotationDeg: t.effectiveRotationDeg,
+        skewDeg: t.skewDeg,
+      }));
+
+    const slDiscovery = await discoveryWorker.discoverPages({
+      pdfPath: path.join(filesDir, workspace.files.slPdf.storedFilename),
+      originalName: workspace.files.slPdf.originalName,
+      pages: slActivePages,
+    });
+    const approvedDiscovery = await discoveryWorker.discoverPages({
+      pdfPath: path.join(filesDir, workspace.files.approvedPdf.storedFilename),
+      originalName: workspace.files.approvedPdf.originalName,
+      pages: approvedActivePages,
+    });
+
+    await this.clearDownstreamMappingAndResults(projectDir);
+
+    const now = new Date().toISOString();
+    workspace.files.slPdf.discovery = slDiscovery;
+    workspace.files.approvedPdf.discovery = approvedDiscovery;
+    workspace.discoverySummary = computeDiscoverySummary(slDiscovery, approvedDiscovery, now);
+    workspace.stage = 'DISCOVERED';
+    workspace.ms2Verdict = 'PENDING';
+    workspace.findingCounts = {
+      supplyLineImpact: 0,
+      localConstructionOnly: 0,
+      requiresReview: 0,
+    };
     workspace.updatedAt = now;
 
     await this.writeWorkspaceJsonAtomic(projectDir, workspace);
