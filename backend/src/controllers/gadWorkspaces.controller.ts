@@ -49,6 +49,52 @@ const TriageOverrideSchema = z
     { message: 'Provide manualOverride and/or rotationDeg to update page triage.' }
   );
 
+const ElevatorMappingEntrySchema = z.object({
+  elevatorId: z.string().trim().min(1).max(32),
+  inSl: z.boolean(),
+  inApproved: z.boolean(),
+  status: z.enum(['MATCHED', 'SL_ONLY', 'APPROVED_ONLY']),
+  similarToElevatorId: z.string().trim().max(32).nullable(),
+  notes: z.string().max(400).optional().default(''),
+});
+
+const SheetPairMappingSchema = z.object({
+  pairId: z.string().trim().min(1).max(80),
+  pairKind: z.enum([
+    'EXACT_MATCH',
+    'SIMILAR_TO_LINK',
+    'FLOOR_CHART_LINK',
+    'UNMATCHED_SL_SHEET',
+    'UNMATCHED_APPROVED_SHEET',
+    'MANUAL_LINK',
+  ]),
+  sheetCategory: z.enum([
+    'G_SHEET',
+    'I_SHEET',
+    'LAYOUT_A_SHEET',
+    'LAYOUT_B_SHEET',
+    'FLOOR_CHART',
+    'UNKNOWN_NEEDS_REVIEW',
+  ]),
+  label: z.string().trim().max(160),
+  slPageNumbers: z.array(z.number().int().min(1).max(5000)).max(200),
+  approvedPageNumbers: z.array(z.number().int().min(1).max(5000)).max(200),
+  coveredElevators: z.array(z.string().trim().min(1).max(32)).max(64),
+  resolutionStatus: z.enum([
+    'PROPOSED',
+    'CONFIRMED',
+    'INTENTIONALLY_OMITTED',
+    'FLAGGED_MISSING',
+  ]),
+  notes: z.string().max(600).optional().default(''),
+});
+
+const SaveMappingSchema = z.object({
+  elevators: z.array(ElevatorMappingEntrySchema).max(100),
+  sheetPairs: z.array(SheetPairMappingSchema).max(500),
+  lock: z.boolean().optional().default(false),
+});
+
 function handleKnownWorkspaceError(
   err: unknown,
   req: Request,
@@ -354,6 +400,119 @@ export function createGadWorkspacesController(
         res.status(200).json({
           success: true,
           data: { project },
+        });
+      } catch (err) {
+        if (handleKnownWorkspaceError(err, req, res)) return;
+        next(err);
+      }
+    },
+
+    proposeMapping: async (
+      req: Request,
+      res: Response,
+      next: NextFunction
+    ): Promise<void> => {
+      const startedAt = Date.now();
+      try {
+        const { project, mapping } = await store.proposeProjectMappingFile(
+          req.params.projectId
+        );
+        logger.info('Proposed dynamic GAD elevator and sheet mapping', {
+          event: 'gad.workspace.mapping_proposed',
+          correlationId: req.correlationId,
+          projectId: project.projectId,
+          pairedCount: project.mappingSummary?.pairedCount ?? 0,
+          unmatchedSlCount: project.mappingSummary?.unmatchedSlCount ?? 0,
+          unmatchedApprovedCount: project.mappingSummary?.unmatchedApprovedCount ?? 0,
+          floorChartLinkCount: project.mappingSummary?.floorChartLinkCount ?? 0,
+          similarToLinkCount: project.mappingSummary?.similarToLinkCount ?? 0,
+          durationMs: Date.now() - startedAt,
+        });
+
+        res.status(200).json({
+          success: true,
+          data: { project, mapping },
+        });
+      } catch (err) {
+        if (handleKnownWorkspaceError(err, req, res)) return;
+        next(err);
+      }
+    },
+
+    getMapping: async (
+      req: Request,
+      res: Response,
+      next: NextFunction
+    ): Promise<void> => {
+      try {
+        const mapping = await store.getProjectMapping(req.params.projectId);
+        if (!mapping) {
+          const payload: ApiResponse = {
+            success: false,
+            error: {
+              code: 'MAPPING_NOT_FOUND',
+              message: 'Mapping has not been generated yet for this project.',
+            },
+          };
+          res.status(404).json(payload);
+          return;
+        }
+
+        res.status(200).json({
+          success: true,
+          data: { mapping },
+        });
+      } catch (err) {
+        if (handleKnownWorkspaceError(err, req, res)) return;
+        next(err);
+      }
+    },
+
+    saveMapping: async (
+      req: Request,
+      res: Response,
+      next: NextFunction
+    ): Promise<void> => {
+      const startedAt = Date.now();
+      try {
+        const parsed = SaveMappingSchema.safeParse(req.body);
+        if (!parsed.success) {
+          const payload: ApiResponse = {
+            success: false,
+            error: {
+              code: 'INVALID_MAPPING_INPUT',
+              message: parsed.error.issues[0]?.message ?? 'Invalid mapping payload.',
+            },
+          };
+          res.status(400).json(payload);
+          return;
+        }
+
+        const { project, mapping } = await store.saveProjectMapping(
+          req.params.projectId,
+          parsed.data
+        );
+
+        logger.info(
+          mapping.locked
+            ? 'Locked GAD elevator and sheet mapping gate'
+            : 'Saved draft GAD elevator and sheet mapping',
+          {
+            event: mapping.locked
+              ? 'gad.workspace.mapping_locked'
+              : 'gad.workspace.mapping_saved',
+            correlationId: req.correlationId,
+            projectId: project.projectId,
+            locked: mapping.locked,
+            pairedCount: project.mappingSummary?.pairedCount ?? 0,
+            unmatchedSlCount: project.mappingSummary?.unmatchedSlCount ?? 0,
+            durationMs: Date.now() - startedAt,
+          }
+        );
+
+        res.status(200).json({
+          success: true,
+          data: { project, mapping },
         });
       } catch (err) {
         if (handleKnownWorkspaceError(err, req, res)) return;

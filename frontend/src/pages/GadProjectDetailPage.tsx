@@ -1,18 +1,25 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { AppHeader } from '../components/AppHeader.js';
+import { GadMappingWorkbench } from '../components/GadMappingWorkbench.js';
 import {
   discoverGadSheets,
   GadDocumentSlotMetadata,
+  GadElevatorMappingEntry,
   GadPageDiscovery,
   GadPageEncodingKind,
   GadPageTriageState,
   GadPdfSlot,
   GadPdfSlotKey,
+  GadProjectMapping,
   GadProjectWorkspace,
   GadSheetCategory,
+  GadSheetPairMapping,
+  getGadMapping,
   getGadProject,
   getGadThumbnailUrl,
+  proposeGadMapping,
   runGadPageTriage,
+  saveGadMapping,
   updateGadPageTriageOverride,
   uploadGadProjectFiles,
 } from '../services/gadApi.js';
@@ -369,6 +376,9 @@ export const GadProjectDetailPage: React.FC<GadProjectDetailPageProps> = ({
   const [isTriaging, setIsTriaging] = useState(false);
   const [isDiscovering, setIsDiscovering] = useState(false);
   const [isUpdatingPage, setIsUpdatingPage] = useState(false);
+  const [mapping, setMapping] = useState<GadProjectMapping | null>(null);
+  const [isProposingMapping, setIsProposingMapping] = useState(false);
+  const [isSavingMapping, setIsSavingMapping] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [showSkippedTray, setShowSkippedTray] = useState(true);
 
@@ -390,7 +400,14 @@ export const GadProjectDetailPage: React.FC<GadProjectDetailPageProps> = ({
       setPageError(null);
       try {
         const fetched = await getGadProject(projectId);
-        if (active) setProject(fetched);
+        let fetchedMapping: GadProjectMapping | null = null;
+        if (fetched.discoverySummary) {
+          fetchedMapping = await getGadMapping(projectId);
+        }
+        if (active) {
+          setProject(fetched);
+          setMapping(fetchedMapping);
+        }
       } catch (err) {
         if (active) {
           setPageError(err instanceof Error ? err.message : 'Unable to load project workspace.');
@@ -424,6 +441,7 @@ export const GadProjectDetailPage: React.FC<GadProjectDetailPageProps> = ({
         slot === 'slPdf' ? { slPdf: file } : { approvedPdf: file }
       );
       setProject(updated);
+      setMapping(null);
     } catch (err) {
       setSlotErrors((prev) => ({
         ...prev,
@@ -440,6 +458,7 @@ export const GadProjectDetailPage: React.FC<GadProjectDetailPageProps> = ({
     try {
       const updated = await runGadPageTriage(projectId);
       setProject(updated);
+      setMapping(null);
       setShowSkippedTray(true);
     } catch (err) {
       setActionError(err instanceof Error ? err.message : 'Page cleanup and triage failed.');
@@ -454,12 +473,47 @@ export const GadProjectDetailPage: React.FC<GadProjectDetailPageProps> = ({
     try {
       const updated = await discoverGadSheets(projectId);
       setProject(updated);
+      setMapping(null);
     } catch (err) {
       setActionError(
         err instanceof Error ? err.message : 'Sheet classification and elevator discovery failed.'
       );
     } finally {
       setIsDiscovering(false);
+    }
+  };
+
+  const handleProposeMapping = async () => {
+    setIsProposingMapping(true);
+    setActionError(null);
+    try {
+      const res = await proposeGadMapping(projectId);
+      setProject(res.project);
+      setMapping(res.mapping);
+    } catch (err) {
+      setActionError(
+        err instanceof Error ? err.message : 'Failed to generate elevator and sheet mapping.'
+      );
+    } finally {
+      setIsProposingMapping(false);
+    }
+  };
+
+  const handleSaveMapping = async (
+    elevators: GadElevatorMappingEntry[],
+    sheetPairs: GadSheetPairMapping[],
+    lock: boolean
+  ) => {
+    setIsSavingMapping(true);
+    setActionError(null);
+    try {
+      const res = await saveGadMapping(projectId, { elevators, sheetPairs, lock });
+      setProject(res.project);
+      setMapping(res.mapping);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Failed to save mapping edits.');
+    } finally {
+      setIsSavingMapping(false);
     }
   };
 
@@ -473,6 +527,9 @@ export const GadProjectDetailPage: React.FC<GadProjectDetailPageProps> = ({
         manualOverride: skip ? 'SKIP' : 'INCLUDE',
       });
       setProject(updated);
+      if (!updated.discoverySummary) {
+        setMapping(null);
+      }
     } catch (err) {
       setActionError(err instanceof Error ? err.message : 'Could not update page filter.');
     } finally {
@@ -509,6 +566,7 @@ export const GadProjectDetailPage: React.FC<GadProjectDetailPageProps> = ({
   const bothUploaded = Boolean(project?.files.slPdf && project?.files.approvedPdf);
   const isTriaged = Boolean(project?.triageSummary);
   const isDiscovered = Boolean(project?.discoverySummary);
+  const isMapped = project?.stage === 'MAPPED' || project?.stage === 'COMPARED';
   const cacheVersion = project?.updatedAt || '';
 
   const skippedEntries: Array<{
@@ -600,7 +658,7 @@ export const GadProjectDetailPage: React.FC<GadProjectDetailPageProps> = ({
                 {WORKFLOW_STEPS.map((step, idx) => {
                   const isStep1Done = bothUploaded;
                   const isStep2Done = isTriaged;
-                  const isStep3Done = isDiscovered;
+                  const isStep3Done = isMapped;
                   const isCompleted =
                     (idx === 0 && isStep1Done) ||
                     (idx === 1 && isStep2Done) ||
@@ -738,6 +796,25 @@ export const GadProjectDetailPage: React.FC<GadProjectDetailPageProps> = ({
                 </section>
               )}
 
+              {project.discoverySummary && mapping && (
+                <div id="gad-mapping-gate">
+                  <GadMappingWorkbench
+                    project={project}
+                    mapping={mapping}
+                    cacheVersion={cacheVersion}
+                    isSaving={isSavingMapping}
+                    isProposing={isProposingMapping}
+                    onPreviewPage={(slotKey, pageNumber, variant) =>
+                      setPreviewModal({ slotKey, pageNumber, variant })
+                    }
+                    onPropose={() => void handleProposeMapping()}
+                    onSave={(elevators, sheetPairs, lock) =>
+                      void handleSaveMapping(elevators, sheetPairs, lock)
+                    }
+                  />
+                </div>
+              )}
+
               <div style={styles.uploadSlotsGrid}>
                 <CompiledPdfUploadBay
                   projectId={project.projectId}
@@ -856,13 +933,28 @@ export const GadProjectDetailPage: React.FC<GadProjectDetailPageProps> = ({
 
               <div style={styles.bottomBar}>
                 <div style={styles.bottomStatus}>
-                  {isDiscovered ? (
+                  {isMapped ? (
                     <span style={styles.statusReadyText}>
                       <span style={styles.dotGreen} />
-                      Discovered {project.discoverySummary?.mergedElevators.length} elevators &{' '}
+                      Mapping Locked ({project.mappingSummary?.pairedCount ?? 0} paired sheets,{' '}
+                      {project.mappingSummary?.matchedElevators ?? 0}/
+                      {project.mappingSummary?.totalElevators ?? 0} elevators matched) — Ready for
+                      detailed comparison
+                    </span>
+                  ) : isDiscovered && mapping ? (
+                    <span style={styles.statusPendingText}>
+                      <span style={styles.dotAmber} />
+                      Mapping proposed ({project.mappingSummary?.pairedCount ?? 0} pairs,{' '}
+                      {project.mappingSummary?.unmatchedSlCount ?? 0} unmatched SL) — Review &amp;
+                      confirm &quot;Confirm &amp; Lock Mapping&quot; above
+                    </span>
+                  ) : isDiscovered ? (
+                    <span style={styles.statusReadyText}>
+                      <span style={styles.dotGreen} />
+                      Discovered {project.discoverySummary?.mergedElevators.length} elevators &amp;{' '}
                       {(project.files.slPdf?.discovery?.length ?? 0) +
                         (project.files.approvedPdf?.discovery?.length ?? 0)}{' '}
-                      sheets — Ready to review and lock Elevator Mapping
+                      sheets — Ready to propose &amp; lock Elevator Mapping
                     </span>
                   ) : isTriaged ? (
                     <span style={styles.statusReadyText}>
@@ -917,11 +1009,44 @@ export const GadProjectDetailPage: React.FC<GadProjectDetailPageProps> = ({
                       ? 'Reading Title Blocks & Elevators...'
                       : 'Discover Sheets & Elevators →'}
                   </button>
+                ) : !mapping ? (
+                  <button
+                    type="button"
+                    disabled={isProposingMapping}
+                    onClick={() => void handleProposeMapping()}
+                    style={{
+                      ...styles.nextStageBtn,
+                      backgroundColor: '#0055D4',
+                      color: '#FFFFFF',
+                      cursor: isProposingMapping ? 'wait' : 'pointer',
+                    }}
+                  >
+                    {isProposingMapping
+                      ? 'Building Elevator & Sheet Proposal...'
+                      : 'Propose & Open Mapping Gate →'}
+                  </button>
+                ) : !isMapped ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      document
+                        .getElementById('gad-mapping-gate')
+                        ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                    }}
+                    style={{
+                      ...styles.nextStageBtn,
+                      backgroundColor: '#0055D4',
+                      color: '#FFFFFF',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    Review &amp; Lock in Mapping Gate ↑
+                  </button>
                 ) : (
                   <button
                     type="button"
                     disabled
-                    title="Next step: Feature GAD-F6 (Interactive Elevator & Sheet Mapping Gate)"
+                    title="Next step: Feature GAD-F7 (Vector/Raster Overlay & Visual Diff)"
                     style={{
                       ...styles.nextStageBtn,
                       backgroundColor: '#CBD5E1',
@@ -929,7 +1054,7 @@ export const GadProjectDetailPage: React.FC<GadProjectDetailPageProps> = ({
                       cursor: 'not-allowed',
                     }}
                   >
-                    Open Interactive Mapping Gate (Next: GAD-F6)
+                    Start Detailed Sheet Comparison (Next: GAD-F7)
                   </button>
                 )}
               </div>

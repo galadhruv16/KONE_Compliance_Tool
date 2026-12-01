@@ -135,6 +135,65 @@ export interface GadFindingCounts {
   requiresReview: number;
 }
 
+export type GadElevatorMatchStatus = 'MATCHED' | 'SL_ONLY' | 'APPROVED_ONLY';
+
+export interface GadElevatorMappingEntry {
+  elevatorId: string;
+  inSl: boolean;
+  inApproved: boolean;
+  status: GadElevatorMatchStatus;
+  similarToElevatorId: string | null;
+  notes: string;
+}
+
+export type GadSheetPairKind =
+  | 'EXACT_MATCH'
+  | 'SIMILAR_TO_LINK'
+  | 'FLOOR_CHART_LINK'
+  | 'UNMATCHED_SL_SHEET'
+  | 'UNMATCHED_APPROVED_SHEET'
+  | 'MANUAL_LINK';
+
+export type GadPairResolutionStatus =
+  | 'PROPOSED'
+  | 'CONFIRMED'
+  | 'INTENTIONALLY_OMITTED'
+  | 'FLAGGED_MISSING';
+
+export interface GadSheetPairMapping {
+  pairId: string;
+  pairKind: GadSheetPairKind;
+  sheetCategory: GadSheetCategory;
+  label: string;
+  slPageNumbers: number[];
+  approvedPageNumbers: number[];
+  coveredElevators: string[];
+  resolutionStatus: GadPairResolutionStatus;
+  notes: string;
+}
+
+export interface GadProjectMapping {
+  version: number;
+  locked: boolean;
+  generatedAt: string;
+  lockedAt: string | null;
+  elevators: GadElevatorMappingEntry[];
+  sheetPairs: GadSheetPairMapping[];
+}
+
+export interface GadMappingSummary {
+  locked: boolean;
+  totalElevators: number;
+  matchedElevators: number;
+  totalSheetPairs: number;
+  pairedCount: number;
+  unmatchedSlCount: number;
+  unmatchedApprovedCount: number;
+  floorChartLinkCount: number;
+  similarToLinkCount: number;
+  updatedAt: string;
+}
+
 export interface GadProjectWorkspace {
   projectId: string;
   projectName: string;
@@ -149,6 +208,7 @@ export interface GadProjectWorkspace {
   };
   triageSummary?: GadTriageSummary;
   discoverySummary?: GadDiscoverySummary;
+  mappingSummary?: GadMappingSummary;
   ms2Verdict: GadMs2Verdict;
   findingCounts: GadFindingCounts;
 }
@@ -257,6 +317,46 @@ export async function discoverGadSheets(projectId: string): Promise<GadProjectWo
   );
   const data = await parseApiJson<{ project: GadProjectWorkspace }>(res);
   return data.project;
+}
+
+export async function proposeGadMapping(
+  projectId: string
+): Promise<{ project: GadProjectWorkspace; mapping: GadProjectMapping }> {
+  const res = await fetch(
+    `${API_BASE_URL}/gads/projects/${encodeURIComponent(projectId)}/mapping/propose`,
+    { method: 'POST' }
+  );
+  return parseApiJson<{ project: GadProjectWorkspace; mapping: GadProjectMapping }>(res);
+}
+
+export async function getGadMapping(projectId: string): Promise<GadProjectMapping | null> {
+  const res = await fetch(
+    `${API_BASE_URL}/gads/projects/${encodeURIComponent(projectId)}/mapping`
+  );
+  if (res.status === 404) {
+    return null;
+  }
+  const data = await parseApiJson<{ mapping: GadProjectMapping }>(res);
+  return data.mapping;
+}
+
+export async function saveGadMapping(
+  projectId: string,
+  input: {
+    elevators: GadElevatorMappingEntry[];
+    sheetPairs: GadSheetPairMapping[];
+    lock: boolean;
+  }
+): Promise<{ project: GadProjectWorkspace; mapping: GadProjectMapping }> {
+  const res = await fetch(
+    `${API_BASE_URL}/gads/projects/${encodeURIComponent(projectId)}/mapping`,
+    {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(input),
+    }
+  );
+  return parseApiJson<{ project: GadProjectWorkspace; mapping: GadProjectMapping }>(res);
 }
 
 export function getGadThumbnailUrl(

@@ -4,14 +4,22 @@ import crypto from 'node:crypto';
 import {
   CreateGadProjectInput,
   GadDiscoverySummary,
+  GadElevatorMappingEntry,
+  GadMappingSummary,
   GadPageDiscovery,
   GadPageTriageState,
   GadPdfSlot,
   GadPdfSlotKey,
+  GadProjectMapping,
   GadProjectWorkspace,
   GadSheetCategory,
+  GadSheetPairMapping,
   GadTriageSummary,
 } from '../../types/gad.js';
+import {
+  computeMappingSummary,
+  proposeProjectMapping,
+} from './mappingProposal.service.js';
 import { PageTriageWorker } from './pageTriage.service.js';
 import {
   assertValidPdfBuffer,
@@ -177,23 +185,29 @@ export class GadWorkspaceStore {
     return path.join(projectDir, 'workspace.json');
   }
 
+  private getMappingPath(projectDir: string): string {
+    return path.join(projectDir, 'mapping.json');
+  }
+
   private async ensureBaseDir(): Promise<void> {
     await fs.mkdir(this.baseDir, { recursive: true });
+  }
+
+  private async writeJsonAtomic(filePath: string, payload: unknown): Promise<void> {
+    const tempPath = `${filePath}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+    await fs.writeFile(tempPath, JSON.stringify(payload, null, 2), 'utf8');
+    await fs.rename(tempPath, filePath);
   }
 
   private async writeWorkspaceJsonAtomic(
     projectDir: string,
     workspace: GadProjectWorkspace
   ): Promise<void> {
-    const metadataPath = this.getMetadataPath(projectDir);
-    const tempPath = `${metadataPath}.${crypto.randomBytes(4).toString('hex')}.tmp`;
-    await fs.writeFile(tempPath, JSON.stringify(workspace, null, 2), 'utf8');
-    await fs.rename(tempPath, metadataPath);
+    await this.writeJsonAtomic(this.getMetadataPath(projectDir), workspace);
   }
 
-  private async clearDownstreamMappingAndResults(projectDir: string): Promise<void> {
+  private async clearDownstreamResultsOnly(projectDir: string): Promise<void> {
     await Promise.all([
-      fs.rm(path.join(projectDir, 'mapping.json'), { force: true }),
       fs.rm(path.join(projectDir, 'results.json'), { force: true }),
       fs.rm(path.join(projectDir, 'crops'), { recursive: true, force: true }),
       fs.rm(path.join(projectDir, 'reports'), { recursive: true, force: true }),
@@ -201,6 +215,13 @@ export class GadWorkspaceStore {
     await Promise.all([
       fs.mkdir(path.join(projectDir, 'crops'), { recursive: true }),
       fs.mkdir(path.join(projectDir, 'reports'), { recursive: true }),
+    ]);
+  }
+
+  private async clearDownstreamMappingAndResults(projectDir: string): Promise<void> {
+    await Promise.all([
+      fs.rm(this.getMappingPath(projectDir), { force: true }),
+      this.clearDownstreamResultsOnly(projectDir),
     ]);
   }
 
@@ -347,6 +368,7 @@ export class GadWorkspaceStore {
       }
       delete workspace.triageSummary;
       delete workspace.discoverySummary;
+      delete workspace.mappingSummary;
 
       workspace.stage =
         workspace.files.slPdf && workspace.files.approvedPdf ? 'FILES_UPLOADED' : 'CREATED';
@@ -413,6 +435,7 @@ export class GadWorkspaceStore {
       delete workspace.files.slPdf.discovery;
       delete workspace.files.approvedPdf.discovery;
       delete workspace.discoverySummary;
+      delete workspace.mappingSummary;
       workspace.triageSummary = computeTriageSummary(slTriage, approvedTriage, now);
       workspace.stage = 'TRIAGED';
       workspace.ms2Verdict = 'PENDING';
@@ -519,6 +542,7 @@ export class GadWorkspaceStore {
       if (workspace.files.slPdf) delete workspace.files.slPdf.discovery;
       if (workspace.files.approvedPdf) delete workspace.files.approvedPdf.discovery;
       delete workspace.discoverySummary;
+      delete workspace.mappingSummary;
       workspace.stage = 'TRIAGED';
     }
     workspace.ms2Verdict = 'PENDING';
@@ -587,6 +611,7 @@ export class GadWorkspaceStore {
     workspace.files.slPdf.discovery = slDiscovery;
     workspace.files.approvedPdf.discovery = approvedDiscovery;
     workspace.discoverySummary = computeDiscoverySummary(slDiscovery, approvedDiscovery, now);
+    delete workspace.mappingSummary;
     workspace.stage = 'DISCOVERED';
     workspace.ms2Verdict = 'PENDING';
     workspace.findingCounts = {
@@ -598,6 +623,243 @@ export class GadWorkspaceStore {
 
     await this.writeWorkspaceJsonAtomic(projectDir, workspace);
     return workspace;
+  }
+
+  private assertPageRangeValid(
+    pages: number[],
+    maxPageCount: number,
+    label: string
+  ): number[] {
+    const deduped: number[] = [];
+    const seen = new Set<number>();
+    for (const page of pages) {
+      if (!Number.isInteger(page) || page < 1 || page > maxPageCount) {
+        throw new PdfValidationError(
+          'INVALID_MAPPING_PAGES',
+          `Referenced ${label} page ${page} is out of bounds (valid range: 1–${maxPageCount}).`,
+          400
+        );
+      }
+      if (!seen.has(page)) {
+        seen.add(page);
+        deduped.push(page);
+      }
+    }
+    return deduped;
+  }
+
+  async proposeProjectMappingFile(projectId: string): Promise<{
+    project: GadProjectWorkspace;
+    mapping: GadProjectMapping;
+  }> {
+    const projectDir = this.resolveProjectDir(projectId);
+    const workspace = await this.getProject(projectId);
+    if (!workspace) {
+      throw new ProjectNotFoundError();
+    }
+
+    const slDiscovery = workspace.files.slPdf?.discovery;
+    const approvedDiscovery = workspace.files.approvedPdf?.discovery;
+    if (!slDiscovery || !approvedDiscovery) {
+      throw new PdfValidationError(
+        'DISCOVERY_NOT_RUN',
+        'Sheet classification and elevator discovery must be completed before proposing a mapping.',
+        400
+      );
+    }
+
+    const existing = await this.getProjectMapping(projectId);
+    const mapping = proposeProjectMapping(slDiscovery, approvedDiscovery);
+    if (existing) {
+      mapping.version = existing.version + 1;
+    }
+
+    await this.clearDownstreamResultsOnly(projectDir);
+
+    const now = new Date().toISOString();
+    await this.writeJsonAtomic(this.getMappingPath(projectDir), mapping);
+
+    workspace.mappingSummary = computeMappingSummary(mapping, now);
+    workspace.stage = 'DISCOVERED';
+    workspace.ms2Verdict = 'PENDING';
+    workspace.findingCounts = {
+      supplyLineImpact: 0,
+      localConstructionOnly: 0,
+      requiresReview: 0,
+    };
+    workspace.updatedAt = now;
+
+    await this.writeWorkspaceJsonAtomic(projectDir, workspace);
+    return { project: workspace, mapping };
+  }
+
+  async getProjectMapping(projectId: string): Promise<GadProjectMapping | null> {
+    const projectDir = this.resolveProjectDir(projectId);
+    const workspace = await this.getProject(projectId);
+    if (!workspace) {
+      throw new ProjectNotFoundError();
+    }
+
+    try {
+      const raw = await fs.readFile(this.getMappingPath(projectDir), 'utf8');
+      return JSON.parse(raw) as GadProjectMapping;
+    } catch (err) {
+      const nodeErr = err as NodeJS.ErrnoException;
+      if (nodeErr?.code === 'ENOENT') {
+        return null;
+      }
+      throw err;
+    }
+  }
+
+  async saveProjectMapping(
+    projectId: string,
+    input: {
+      elevators: GadElevatorMappingEntry[];
+      sheetPairs: GadSheetPairMapping[];
+      lock: boolean;
+    }
+  ): Promise<{
+    project: GadProjectWorkspace;
+    mapping: GadProjectMapping;
+  }> {
+    const projectDir = this.resolveProjectDir(projectId);
+    const workspace = await this.getProject(projectId);
+    if (!workspace) {
+      throw new ProjectNotFoundError();
+    }
+
+    const slFile = workspace.files.slPdf;
+    const appFile = workspace.files.approvedPdf;
+    if (!slFile?.discovery || !appFile?.discovery) {
+      throw new PdfValidationError(
+        'DISCOVERY_NOT_RUN',
+        'Sheet classification and elevator discovery must be completed before saving a mapping.',
+        400
+      );
+    }
+
+    const slMaxPage = slFile.pageCount ?? slFile.pages?.length ?? 0;
+    const appMaxPage = appFile.pageCount ?? appFile.pages?.length ?? 0;
+
+    const seenElevators = new Set<string>();
+    const sanitizedElevators: GadElevatorMappingEntry[] = input.elevators.map((entry) => {
+      const elevatorId = entry.elevatorId.trim().toUpperCase();
+      if (!elevatorId || seenElevators.has(elevatorId)) {
+        throw new PdfValidationError(
+          'INVALID_MAPPING_INPUT',
+          `Duplicate or empty elevator ID "${entry.elevatorId}" in mapping payload.`,
+          400
+        );
+      }
+      seenElevators.add(elevatorId);
+
+      const similarTo = entry.similarToElevatorId
+        ? entry.similarToElevatorId.trim().toUpperCase()
+        : null;
+      if (similarTo && similarTo === elevatorId) {
+        throw new PdfValidationError(
+          'INVALID_MAPPING_INPUT',
+          `Elevator ${elevatorId} cannot reference itself in "Similar To".`,
+          400
+        );
+      }
+
+      return {
+        elevatorId,
+        inSl: Boolean(entry.inSl),
+        inApproved: Boolean(entry.inApproved),
+        status: entry.status,
+        similarToElevatorId: similarTo || null,
+        notes: (entry.notes ?? '').trim(),
+      };
+    });
+
+    const seenPairIds = new Set<string>();
+    const sanitizedPairs: GadSheetPairMapping[] = input.sheetPairs.map((pair) => {
+      const pairId = pair.pairId.trim();
+      if (!pairId || seenPairIds.has(pairId)) {
+        throw new PdfValidationError(
+          'INVALID_MAPPING_INPUT',
+          `Duplicate or empty pairId "${pair.pairId}" in mapping payload.`,
+          400
+        );
+      }
+      seenPairIds.add(pairId);
+
+      const slPageNumbers = this.assertPageRangeValid(
+        pair.slPageNumbers,
+        slMaxPage,
+        'Supply-Line'
+      );
+      const approvedPageNumbers = this.assertPageRangeValid(
+        pair.approvedPageNumbers,
+        appMaxPage,
+        'Customer-Approved'
+      );
+
+      if (slPageNumbers.length === 0 && approvedPageNumbers.length === 0) {
+        throw new PdfValidationError(
+          'INVALID_MAPPING_PAGES',
+          `Sheet pair "${pair.label || pairId}" must reference at least one Supply-Line or Customer-Approved page.`,
+          400
+        );
+      }
+
+      let resolutionStatus = pair.resolutionStatus;
+      if (input.lock) {
+        if (slPageNumbers.length > 0 && approvedPageNumbers.length > 0) {
+          if (resolutionStatus === 'PROPOSED') {
+            resolutionStatus = 'CONFIRMED';
+          }
+        } else if (slPageNumbers.length > 0 && resolutionStatus === 'PROPOSED') {
+          resolutionStatus = 'FLAGGED_MISSING';
+        }
+      }
+
+      const coveredElevators = Array.from(
+        new Set(pair.coveredElevators.map((id) => id.trim().toUpperCase()).filter(Boolean))
+      );
+
+      return {
+        pairId,
+        pairKind: pair.pairKind,
+        sheetCategory: pair.sheetCategory,
+        label: pair.label.trim() || `Pair ${pairId}`,
+        slPageNumbers,
+        approvedPageNumbers,
+        coveredElevators,
+        resolutionStatus,
+        notes: (pair.notes ?? '').trim(),
+      };
+    });
+
+    const existing = await this.getProjectMapping(projectId);
+    const now = new Date().toISOString();
+    const mapping: GadProjectMapping = {
+      version: (existing?.version ?? 0) + 1,
+      locked: input.lock,
+      generatedAt: existing?.generatedAt ?? now,
+      lockedAt: input.lock ? now : null,
+      elevators: sanitizedElevators,
+      sheetPairs: sanitizedPairs,
+    };
+
+    await this.clearDownstreamResultsOnly(projectDir);
+    await this.writeJsonAtomic(this.getMappingPath(projectDir), mapping);
+
+    workspace.mappingSummary = computeMappingSummary(mapping, now);
+    workspace.stage = input.lock ? 'MAPPED' : 'DISCOVERED';
+    workspace.ms2Verdict = 'PENDING';
+    workspace.findingCounts = {
+      supplyLineImpact: 0,
+      localConstructionOnly: 0,
+      requiresReview: 0,
+    };
+    workspace.updatedAt = now;
+
+    await this.writeWorkspaceJsonAtomic(projectDir, workspace);
+    return { project: workspace, mapping };
   }
 
   async resolveThumbnailPath(

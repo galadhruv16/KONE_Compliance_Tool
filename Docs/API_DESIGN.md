@@ -106,6 +106,9 @@ API versioning is included in the URL so future incompatible changes can be intr
 | `POST` | `/gads/projects/:projectId/triage` | Implemented (`GAD-F4`) | Normalize page rotation/skew and classify/filter non-drawing admin pages |
 | `PATCH` | `/gads/projects/:projectId/triage` | Implemented (`GAD-F4`) | Apply manual `INCLUDE`/`SKIP` or `rotationDeg` override on a single page |
 | `POST` | `/gads/projects/:projectId/discover` | Implemented (`GAD-F5`) | Classify active sheets (`G`/`I`/`A`/`B`/`Floor Chart`), discover lifts, and detect `Similar To` rules |
+| `POST` | `/gads/projects/:projectId/mapping/propose` | Implemented (`GAD-F6`) | Dynamically propose Supply-Line ↔ Approved elevator & sheet pairing (`mapping.json`) |
+| `GET` | `/gads/projects/:projectId/mapping` | Implemented (`GAD-F6`) | Retrieve persisted `mapping.json` (404 `MAPPING_NOT_FOUND` before proposal) |
+| `PUT` | `/gads/projects/:projectId/mapping` | Implemented (`GAD-F6`) | Validate, save draft (`lock: false`), or lock (`lock: true`, sets stage `MAPPED`) elevator & sheet pairs |
 | `DELETE` | `/gads/projects/:projectId` | Implemented (`GAD-F2`) | Delete an isolated GAD workspace and all files from disk |
 | `POST` | `/drawings/compare-revisions` | Proposed (Step B3–B6) | Compare Supply-Line Drawing PDF vs. Customer-Approved Drawing PDF + MS2 impact classification |
 | `POST` | `/drawings/verify-ktoc` | Proposed (Phase 9 / Branch C) | Compare KTOC PDF against Supply-Line AutoCAD Group Drawing PDFs |

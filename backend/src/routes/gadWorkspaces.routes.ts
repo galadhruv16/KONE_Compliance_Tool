@@ -85,6 +85,9 @@ export function createGadWorkspacesRouter(
   router.post('/projects/:projectId/triage', controller.runTriage);
   router.patch('/projects/:projectId/triage', controller.updateTriageOverride);
   router.post('/projects/:projectId/discover', controller.discoverSheets);
+  router.post('/projects/:projectId/mapping/propose', controller.proposeMapping);
+  router.get('/projects/:projectId/mapping', controller.getMapping);
+  router.put('/projects/:projectId/mapping', controller.saveMapping);
   router.get(
     '/projects/:projectId/files/:slotKey/pages/:pageNumber/thumbnail',
     controller.getPageThumbnail

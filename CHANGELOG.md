@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added (`GAD-F6`: Interactive Elevator & Document Mapping Gate)
+- Added dynamic project alignment proposal service `backend/src/services/gads/mappingProposal.service.ts` (`proposeProjectMapping`, `computeMappingSummary`) and mapping types (`GadElevatorMappingEntry`, `GadSheetPairMapping`, `GadProjectMapping`, `GadMappingSummary`) in `backend/src/types/gad.ts`:
+  - Pairs matching sheets across Supply-Line and Customer-Approved sets (`EXACT_MATCH`), resolves `"Similar To"` / `"MIRROR"` / `"All Elevators"` 1-to-many rules (`SIMILAR_TO_LINK`), and pairs combined vs. individually split Floor Charts across multiple lifts (`FLOOR_CHART_LINK`).
+  - Defaults any Supply-Line sheet lacking Customer-Approved coverage to `FLAGGED_MISSING` (`DEC-011` fail-loudly safeguard) rather than guessing matches across unequal PDFs.
+- Extended `backend/src/services/gads/workspace.store.ts` (shared `writeJsonAtomic` helper, `clearDownstreamResultsOnly`, `proposeProjectMappingFile`, `getProjectMapping`, `saveProjectMapping`, plus automatic `mappingSummary` / `mapping.json` invalidation across upload, triage, override, and discovery resets), `backend/src/controllers/gadWorkspaces.controller.ts` (Zod validation + `gad.workspace.mapping_proposed` / `gad.workspace.mapping_saved` / `gad.workspace.mapping_locked` structured correlation logs), and `backend/src/routes/gadWorkspaces.routes.ts` exposing:
+  - `POST /api/v1/gads/projects/:projectId/mapping/propose`
+  - `GET /api/v1/gads/projects/:projectId/mapping`
+  - `PUT /api/v1/gads/projects/:projectId/mapping`
+- Added pure unit + Supertest REST API integration tests in `backend/tests/gadMappingProposal.test.ts` verifying exact pairing, 1-to-many `SIMILAR_TO_LINK`, combined ↔ split `FLOOR_CHART_LINK`, out-of-bounds page & self-referential validation errors, draft vs. locked `MAPPED` persistence, and invalidation on re-discovery.
+- Extended `frontend/src/services/gadApi.ts` and created `frontend/src/components/GadMappingWorkbench.tsx` integrated into `frontend/src/pages/GadProjectDetailPage.tsx` with the Elevator Inventory & `"Similar To"` Matrix, filterable Sheet-to-Sheet Pairing Matrix, clickable normalized thumbnails on both sides, missing-coverage warning & one-click omission controls, custom manual pair creation, and `Confirm & Lock Mapping →` / `Unlock Mapping to Edit` gate controls.
+
+### Verified (`GAD-F6`)
+- Backend `tsc` build and `npm test` passed (**`24/24` tests across `9/9` suites**, `0` failures, `0` skipped).
+- Frontend `tsc -b && vite build` passed (`dist/assets/index-BtmIFA43.js`).
+- Verified live browser end-to-end flow on `http://localhost:3030/` (`sl_mapping_e2e.pdf` + `approved_mapping_e2e.pdf` -> triage `7 Active / 1 Skipped` -> `Discover Sheets & Elevators →` -> `Propose & Open Mapping Gate →` -> `3 Paired`, `2 Similar-To / Floor Charts`, `1 Flagged Missing` -> `Mark Intentionally Omitted` -> `0 Flagged Missing` -> `Confirm & Lock Mapping →` -> `LOCKED v2` + disabled inputs -> reload persistence -> `"Mapped"` hub stage badge -> clean workspace delete) with `0` console errors and `0` HTTP `>= 400` responses.
+
 ### Added (`GAD-F5`: Dynamic Sheet Classification & Elevator / Group Discovery)
 - Installed CPU-based `rapidocr>=3.4.0,<4.0.0` (`3.10.0`) and `onnxruntime>=1.20.0,<1.35.0` (`1.32.0`) in `backend/python/requirements.txt` (`.venv/` gitignored) and added `backend/python/sheet_discovery.py`:
   - Uses native PDF text + `AutoCAD SHX Text` annotations instantaneously (`~2s` across 4 sheets) when present, and falls back seamlessly to `RapidOCR` on normalized zoomed KONE title-block crops `(0.79..0.99, 0.87..0.99)` (plus conditional mid-bottom bar `(0.48..0.83, 0.84..0.99)`) and top header strips `(0.03..0.96, 0.02..0.17)` for VariPDM stroke sheets and `PURE_SCAN_NO_TEXT` scans.
