@@ -3,13 +3,17 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import {
   CreateGadProjectInput,
+  GadPageTriageState,
   GadPdfSlot,
   GadPdfSlotKey,
   GadProjectWorkspace,
+  GadTriageSummary,
 } from '../../types/gad.js';
+import { PageTriageWorker } from './pageTriage.service.js';
 import {
   assertValidPdfBuffer,
   PdfInventoryInspector,
+  PdfValidationError,
 } from './pdfInventory.service.js';
 
 const PROJECT_ID_PATTERN = /^[a-z0-9][a-z0-9_-]{2,63}$/;
@@ -50,6 +54,36 @@ function buildProjectSlug(projectName: string): string {
   const prefix = cleaned.length >= 2 ? cleaned : 'gad-project';
   const suffix = crypto.randomBytes(4).toString('hex');
   return `${prefix}-${suffix}`;
+}
+
+function computeTriageSummary(
+  slTriage: GadPageTriageState[] | undefined,
+  approvedTriage: GadPageTriageState[] | undefined,
+  completedAt: string
+): GadTriageSummary {
+  const combined = [...(slTriage ?? []), ...(approvedTriage ?? [])];
+  let activeDrawingPages = 0;
+  let skippedAdminPages = 0;
+  let rotatedPagesAdjusted = 0;
+
+  for (const item of combined) {
+    if (item.effectiveSkipped) {
+      skippedAdminPages += 1;
+    } else {
+      activeDrawingPages += 1;
+    }
+    if (item.effectiveRotationDeg !== 0 || Math.abs(item.skewDeg) >= 0.45) {
+      rotatedPagesAdjusted += 1;
+    }
+  }
+
+  return {
+    totalPages: combined.length,
+    activeDrawingPages,
+    skippedAdminPages,
+    rotatedPagesAdjusted,
+    completedAt,
+  };
 }
 
 export class GadWorkspaceStore {
@@ -96,7 +130,7 @@ export class GadWorkspaceStore {
     await fs.rename(tempPath, metadataPath);
   }
 
-  private async clearDownstreamArtifacts(projectDir: string): Promise<void> {
+  private async clearDownstreamMappingAndResults(projectDir: string): Promise<void> {
     await Promise.all([
       fs.rm(path.join(projectDir, 'mapping.json'), { force: true }),
       fs.rm(path.join(projectDir, 'results.json'), { force: true }),
@@ -221,8 +255,12 @@ export class GadWorkspaceStore {
       await fs.rm(targetThumbsDir, { recursive: true, force: true });
       await fs.rename(tmpThumbsDir, targetThumbsDir);
 
-      // Changing either compiled PDF invalidates stale downstream triage/mapping/results
-      await this.clearDownstreamArtifacts(projectDir);
+      // Clear prior normalized triage thumbnails when source PDFs change
+      await Promise.all([
+        fs.rm(path.join(pagesDir, 'sl_norm'), { recursive: true, force: true }),
+        fs.rm(path.join(pagesDir, 'approved_norm'), { recursive: true, force: true }),
+        this.clearDownstreamMappingAndResults(projectDir),
+      ]);
 
       const now = new Date().toISOString();
       workspace.files[slot] = {
@@ -236,6 +274,15 @@ export class GadWorkspaceStore {
         documentEncodingSummary: inspection.documentEncodingSummary,
         pages: inspection.pages,
       };
+
+      // Reset triage on sibling slot as well since combined triage snapshot invalidated
+      if (slot === 'slPdf' && workspace.files.approvedPdf) {
+        delete workspace.files.approvedPdf.triage;
+      }
+      if (slot === 'approvedPdf' && workspace.files.slPdf) {
+        delete workspace.files.slPdf.triage;
+      }
+      delete workspace.triageSummary;
 
       workspace.stage =
         workspace.files.slPdf && workspace.files.approvedPdf ? 'FILES_UPLOADED' : 'CREATED';
@@ -257,17 +304,169 @@ export class GadWorkspaceStore {
     }
   }
 
+  async runPageTriage(
+    projectId: string,
+    triageWorker: PageTriageWorker
+  ): Promise<GadProjectWorkspace> {
+    const projectDir = this.resolveProjectDir(projectId);
+    const workspace = await this.getProject(projectId);
+    if (!workspace) {
+      throw new ProjectNotFoundError();
+    }
+    if (!workspace.files.slPdf || !workspace.files.approvedPdf) {
+      throw new PdfValidationError(
+        'MISSING_PDF_FILES',
+        'Both Supply-Line and Customer-Approved PDFs must be uploaded before page triage.',
+        400
+      );
+    }
+
+    const filesDir = path.join(projectDir, 'files');
+    const pagesDir = path.join(projectDir, 'pages');
+    const slPdfPath = path.join(filesDir, workspace.files.slPdf.storedFilename);
+    const approvedPdfPath = path.join(filesDir, workspace.files.approvedPdf.storedFilename);
+
+    const nonce = crypto.randomBytes(4).toString('hex');
+    const slTmpDir = path.join(pagesDir, `sl_norm.${nonce}.tmp`);
+    const approvedTmpDir = path.join(pagesDir, `approved_norm.${nonce}.tmp`);
+    const slTargetDir = path.join(pagesDir, 'sl_norm');
+    const approvedTargetDir = path.join(pagesDir, 'approved_norm');
+
+    try {
+      const slTriage = await triageWorker.triagePdf(slPdfPath, slTmpDir);
+      const approvedTriage = await triageWorker.triagePdf(approvedPdfPath, approvedTmpDir);
+
+      await fs.rm(slTargetDir, { recursive: true, force: true });
+      await fs.rename(slTmpDir, slTargetDir);
+      await fs.rm(approvedTargetDir, { recursive: true, force: true });
+      await fs.rename(approvedTmpDir, approvedTargetDir);
+
+      await this.clearDownstreamMappingAndResults(projectDir);
+
+      const now = new Date().toISOString();
+      workspace.files.slPdf.triage = slTriage;
+      workspace.files.approvedPdf.triage = approvedTriage;
+      workspace.triageSummary = computeTriageSummary(slTriage, approvedTriage, now);
+      workspace.stage = 'TRIAGED';
+      workspace.ms2Verdict = 'PENDING';
+      workspace.findingCounts = {
+        supplyLineImpact: 0,
+        localConstructionOnly: 0,
+        requiresReview: 0,
+      };
+      workspace.updatedAt = now;
+
+      await this.writeWorkspaceJsonAtomic(projectDir, workspace);
+      return workspace;
+    } finally {
+      await Promise.all([
+        fs.rm(slTmpDir, { recursive: true, force: true }).catch(() => undefined),
+        fs.rm(approvedTmpDir, { recursive: true, force: true }).catch(() => undefined),
+      ]);
+    }
+  }
+
+  async updatePageTriageOverride(
+    projectId: string,
+    input: {
+      slot: GadPdfSlot;
+      pageNumber: number;
+      manualOverride?: 'INCLUDE' | 'SKIP' | null;
+      rotationDeg?: 0 | 90 | 180 | 270;
+    },
+    triageWorker: PageTriageWorker
+  ): Promise<GadProjectWorkspace> {
+    const projectDir = this.resolveProjectDir(projectId);
+    const workspace = await this.getProject(projectId);
+    if (!workspace) {
+      throw new ProjectNotFoundError();
+    }
+
+    const slotMeta = workspace.files[input.slot];
+    if (!slotMeta || !slotMeta.triage) {
+      throw new PdfValidationError(
+        'TRIAGE_NOT_RUN',
+        'Run page cleanup & admin filter before adjusting page triage overrides.',
+        400
+      );
+    }
+
+    const targetPage = slotMeta.triage.find((p) => p.pageNumber === input.pageNumber);
+    if (!targetPage) {
+      throw new PdfValidationError(
+        'INVALID_PAGE_NUMBER',
+        `Page ${input.pageNumber} does not exist in selected PDF.`,
+        404
+      );
+    }
+
+    if (input.manualOverride !== undefined) {
+      targetPage.manualOverride = input.manualOverride;
+      targetPage.effectiveSkipped =
+        input.manualOverride === 'SKIP'
+          ? true
+          : input.manualOverride === 'INCLUDE'
+            ? false
+            : targetPage.autoSkipped;
+    }
+
+    if (input.rotationDeg !== undefined && input.rotationDeg !== targetPage.effectiveRotationDeg) {
+      const slotKey: GadPdfSlotKey = input.slot === 'slPdf' ? 'sl' : 'approved';
+      const pdfPath = path.join(projectDir, 'files', slotMeta.storedFilename);
+      const normDir = path.join(projectDir, 'pages', `${slotKey}_norm`);
+      await fs.mkdir(normDir, { recursive: true });
+      const outPngPath = path.join(normDir, targetPage.normThumbFilename);
+      const tmpPngPath = path.join(
+        normDir,
+        `${targetPage.normThumbFilename}.${crypto.randomBytes(3).toString('hex')}.tmp.png`
+      );
+
+      try {
+        await triageWorker.renderSingleNormalizedThumb(
+          pdfPath,
+          targetPage.pageNumber,
+          tmpPngPath,
+          input.rotationDeg,
+          targetPage.skewDeg
+        );
+        await fs.rename(tmpPngPath, outPngPath);
+        targetPage.effectiveRotationDeg = input.rotationDeg;
+      } finally {
+        await fs.rm(tmpPngPath, { force: true }).catch(() => undefined);
+      }
+    }
+
+    const now = new Date().toISOString();
+    workspace.triageSummary = computeTriageSummary(
+      workspace.files.slPdf?.triage,
+      workspace.files.approvedPdf?.triage,
+      now
+    );
+
+    if (workspace.stage === 'MAPPED' || workspace.stage === 'COMPARED') {
+      await this.clearDownstreamMappingAndResults(projectDir);
+      workspace.stage = 'TRIAGED';
+    }
+    workspace.ms2Verdict = 'PENDING';
+    workspace.updatedAt = now;
+
+    await this.writeWorkspaceJsonAtomic(projectDir, workspace);
+    return workspace;
+  }
+
   async resolveThumbnailPath(
     projectId: string,
     slotKey: GadPdfSlotKey,
-    pageNumber: number
+    pageNumber: number,
+    variant: 'raw' | 'normalized' = 'raw'
   ): Promise<string | null> {
     const projectDir = this.resolveProjectDir(projectId);
     if (!Number.isInteger(pageNumber) || pageNumber < 1 || pageNumber > 5000) {
       throw new InvalidWorkspaceIdError('Invalid page number for thumbnail.');
     }
 
-    const slotThumbsDir = path.resolve(projectDir, 'pages', slotKey);
+    const subdirName = variant === 'normalized' ? `${slotKey}_norm` : slotKey;
+    const slotThumbsDir = path.resolve(projectDir, 'pages', subdirName);
     const thumbFile = `page_${String(pageNumber).padStart(4, '0')}.png`;
     const resolvedThumb = path.resolve(slotThumbsDir, thumbFile);
 

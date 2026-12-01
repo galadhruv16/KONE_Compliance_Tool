@@ -1,0 +1,96 @@
+import path from 'node:path';
+import { GadPageTriageState } from '../../types/gad.js';
+import { PdfValidationError } from './pdfInventory.service.js';
+import { PythonWorkerError, runPythonWorkerJson } from './pythonWorker.js';
+
+export interface PageTriageWorker {
+  triagePdf(pdfPath: string, normThumbsDir: string): Promise<GadPageTriageState[]>;
+  renderSingleNormalizedThumb(
+    pdfPath: string,
+    pageNumber: number,
+    outPngPath: string,
+    rotationDeg: 0 | 90 | 180 | 270,
+    skewDeg: number
+  ): Promise<void>;
+}
+
+interface TriageRawOutput {
+  ok: boolean;
+  code?: string;
+  message?: string;
+  pages?: GadPageTriageState[];
+}
+
+interface RenderSingleRawOutput {
+  ok: boolean;
+  code?: string;
+  message?: string;
+  thumbFilename?: string;
+}
+
+export class PythonPageTriageWorker implements PageTriageWorker {
+  private readonly scriptPath: string;
+
+  constructor(scriptPath = path.resolve(__dirname, '../../../python/page_triage.py')) {
+    this.scriptPath = scriptPath;
+  }
+
+  async triagePdf(pdfPath: string, normThumbsDir: string): Promise<GadPageTriageState[]> {
+    let parsed: TriageRawOutput;
+    try {
+      parsed = await runPythonWorkerJson<TriageRawOutput>(
+        this.scriptPath,
+        [pdfPath, normThumbsDir],
+        180_000
+      );
+    } catch (err) {
+      if (err instanceof PythonWorkerError) {
+        throw new PdfValidationError(err.code, err.message, err.httpStatus);
+      }
+      throw err;
+    }
+
+    if (!parsed.ok || !Array.isArray(parsed.pages)) {
+      throw new PdfValidationError(
+        parsed.code || 'TRIAGE_FAILED',
+        parsed.message || 'Page cleanup and classification failed.',
+        500
+      );
+    }
+
+    return parsed.pages;
+  }
+
+  async renderSingleNormalizedThumb(
+    pdfPath: string,
+    pageNumber: number,
+    outPngPath: string,
+    rotationDeg: 0 | 90 | 180 | 270,
+    skewDeg: number
+  ): Promise<void> {
+    let parsed: RenderSingleRawOutput;
+    try {
+      parsed = await runPythonWorkerJson<RenderSingleRawOutput>(this.scriptPath, [
+        '--render-single',
+        pdfPath,
+        String(pageNumber),
+        outPngPath,
+        String(rotationDeg),
+        String(skewDeg),
+      ]);
+    } catch (err) {
+      if (err instanceof PythonWorkerError) {
+        throw new PdfValidationError(err.code, err.message, err.httpStatus);
+      }
+      throw err;
+    }
+
+    if (!parsed.ok) {
+      throw new PdfValidationError(
+        parsed.code || 'ROTATE_THUMB_FAILED',
+        parsed.message || 'Could not update rotated page thumbnail.',
+        500
+      );
+    }
+  }
+}

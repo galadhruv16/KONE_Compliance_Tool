@@ -227,5 +227,115 @@ describe('GAD Project Workspaces & Dual PDF Upload API (/api/v1/gads/projects)',
     );
     assert.strictEqual(missingPage.status, 404);
     assert.strictEqual(missingPage.body.error.code, 'THUMBNAIL_NOT_FOUND');
+
+    const badVariant = await request(app).get(
+      `/api/v1/gads/projects/${created.projectId}/files/sl/pages/1/thumbnail?variant=other`
+    );
+    assert.strictEqual(badVariant.status, 400);
+    assert.strictEqual(badVariant.body.error.code, 'INVALID_THUMB_VARIANT');
+  });
+
+  it('runs page orientation normalization and admin-page triage with manual overrides', async () => {
+    const app = createApp({ gadWorkspaceStore: store });
+    const created = await store.createProject({ projectName: 'Triage Workflow Tower' });
+
+    // Triage requires both PDFs uploaded first
+    const prematureTriage = await request(app).post(
+      `/api/v1/gads/projects/${created.projectId}/triage`
+    );
+    assert.strictEqual(prematureTriage.status, 400);
+    assert.strictEqual(prematureTriage.body.error.code, 'MISSING_PDF_FILES');
+
+    // Generate two compact synthetic PDFs via Python worker env:
+    // 1) SL PDF: 1 clean CAD landscape sheet
+    // 2) Approved PDF: p1 Shop Drawing Submittal admin cover + p2 90°-rotated CAD sheet
+    const { execFile } = await import('node:child_process');
+    const { promisify } = await import('node:util');
+    const execFileAsync = promisify(execFile);
+    const { resolvePythonExecutable } = await import('../src/services/gads/pythonWorker.js');
+    const pyExe = await resolvePythonExecutable();
+
+    const slSynthPath = path.join(tempRoot, 'synth_sl.pdf');
+    const appSynthPath = path.join(tempRoot, 'synth_app.pdf');
+    await execFileAsync(pyExe, [
+      '-c',
+      `
+import fitz, sys
+d1 = fitz.open()
+p = d1.new_page(width=1190, height=842)
+p.insert_text((80, 90), "GENERAL ARRANGEMENT DRAWING - G-1", fontsize=18)
+p.draw_rect(fitz.Rect(30, 30, 1160, 812))
+d1.save(sys.argv[1]); d1.close()
+
+d2 = fitz.open()
+p1 = d2.new_page(width=595, height=841)
+p1.insert_text((60, 90), "SHOP DRAWING SUBMITTAL\\nDear Sir, From: Builder\\nSubject: Review", fontsize=14)
+p2 = d2.new_page(width=1190, height=842)
+for i in range(6):
+    p2.insert_text((100, 100 + i*60), "GENERAL ARRANGEMENT DRAWING SH 6775 PH 1600", fontsize=16)
+p2.draw_rect(fitz.Rect(30, 30, 1160, 812))
+p2.set_rotation(90)
+d2.save(sys.argv[2]); d2.close()
+`,
+      slSynthPath,
+      appSynthPath,
+    ]);
+
+    const upRes = await request(app)
+      .post(`/api/v1/gads/projects/${created.projectId}/files`)
+      .attach('slPdf', slSynthPath)
+      .attach('approvedPdf', appSynthPath);
+    assert.strictEqual(upRes.status, 200);
+
+    const triageRes = await request(app).post(
+      `/api/v1/gads/projects/${created.projectId}/triage`
+    );
+    assert.strictEqual(triageRes.status, 200);
+    const triaged = triageRes.body.data.project;
+    assert.strictEqual(triaged.stage, 'TRIAGED');
+    assert.strictEqual(triaged.triageSummary.totalPages, 3);
+    assert.strictEqual(triaged.triageSummary.activeDrawingPages, 2);
+    assert.strictEqual(triaged.triageSummary.skippedAdminPages, 1);
+
+    const appP1 = triaged.files.approvedPdf.triage[0];
+    const appP2 = triaged.files.approvedPdf.triage[1];
+    assert.strictEqual(appP1.pageClass, 'ADMIN_NON_DRAWING');
+    assert.strictEqual(appP1.effectiveSkipped, true);
+    assert.strictEqual(appP2.pageClass, 'CAD_DRAWING');
+    assert.strictEqual(appP2.effectiveSkipped, false);
+    assert.strictEqual(appP2.detectedRotationFixDeg, 270);
+
+    // Fetch normalized upright thumbnail
+    const normThumbRes = await request(app).get(
+      `/api/v1/gads/projects/${created.projectId}/files/approved/pages/2/thumbnail?variant=normalized`
+    );
+    assert.strictEqual(normThumbRes.status, 200);
+    assert.strictEqual(normThumbRes.headers['content-type'], 'image/png');
+    assert.strictEqual(normThumbRes.body.subarray(0, 4).toString('hex'), '89504e47');
+
+    // Manual override: restore skipped admin page + manually rotate Page 2
+    const overrideRes = await request(app)
+      .patch(`/api/v1/gads/projects/${created.projectId}/triage`)
+      .send({ slot: 'approvedPdf', pageNumber: 1, manualOverride: 'INCLUDE' });
+    assert.strictEqual(overrideRes.status, 200);
+    assert.strictEqual(overrideRes.body.data.project.triageSummary.skippedAdminPages, 0);
+    assert.strictEqual(overrideRes.body.data.project.triageSummary.activeDrawingPages, 3);
+
+    const rotateRes = await request(app)
+      .patch(`/api/v1/gads/projects/${created.projectId}/triage`)
+      .send({ slot: 'approvedPdf', pageNumber: 2, rotationDeg: 90 });
+    assert.strictEqual(rotateRes.status, 200);
+    assert.strictEqual(
+      rotateRes.body.data.project.files.approvedPdf.triage[1].effectiveRotationDeg,
+      90
+    );
+
+    // Replacing SL PDF clears prior triage state cleanly
+    const replaceRes = await request(app)
+      .post(`/api/v1/gads/projects/${created.projectId}/files`)
+      .attach('slPdf', slSynthPath);
+    assert.strictEqual(replaceRes.status, 200);
+    assert.strictEqual(replaceRes.body.data.project.stage, 'FILES_UPLOADED');
+    assert.strictEqual(replaceRes.body.data.project.triageSummary, undefined);
   });
 });

@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added (`GAD-F4`: Page Pre-Processing, Orientation Fix & Admin-Page Filtering)
+- Installed `opencv-python-headless>=4.10.0,<4.13.0` and `numpy>=2.0.0,<2.4.0` in `backend/python/requirements.txt` (`.venv/` gitignored) and added `backend/python/page_triage.py`:
+  - Detects sideways scan/CAD orientations (`0°`/`90°`/`180°`/`270°`) using elongated glyph-chain span scoring (`>= 2.5x` aspect ratio) so tall vertical CAD shaft elevations do not trigger false flips, plus weighted-median `HoughLinesP` scanner skew measurement & affine deskew.
+  - Classifies each page into `CAD_DRAWING`, `ADMIN_NON_DRAWING` (Shop Drawing Submittal cover forms, scanned email printouts, blank separator sheets), or `FINISHES_OR_SUPPLEMENTAL` and generates normalized upright preview PNGs (`pages/<slot>_norm/`) plus single-page `--render-single` updates without mutating uploaded PDF binaries.
+- Extracted shared Python subprocess helper `backend/src/services/gads/pythonWorker.ts` reused across `pdfInventory.service.ts` and new `backend/src/services/gads/pageTriage.service.ts`.
+- Extended `backend/src/types/gad.ts`, `backend/src/services/gads/workspace.store.ts`, `backend/src/controllers/gadWorkspaces.controller.ts`, and `backend/src/routes/gadWorkspaces.routes.ts` with:
+  - `POST /api/v1/gads/projects/:projectId/triage` (runs cleanup + admin filtering across both uploaded PDFs, transitions stage to `TRIAGED`, emits `gad.workspace.triage_completed` structured correlation logs).
+  - `PATCH /api/v1/gads/projects/:projectId/triage` (manual `INCLUDE`/`SKIP` toggle and `0/90/180/270` thumbnail re-render, emits `gad.workspace.triage_overridden`).
+  - `GET /api/v1/gads/projects/:projectId/files/:slotKey/pages/:pageNumber/thumbnail?variant=normalized` (`raw` vs `normalized` query validation).
+- Upgraded `frontend/src/services/gadApi.ts` and `frontend/src/pages/GadProjectDetailPage.tsx` with the triage action CTA, active/skipped/fixed summary banner, `↻ 90°` & `Skip` per-page thumbnail controls, expandable **Skipped Non-Drawing & Admin Pages** review drawer with 1-click **Include as Drawing** restore, and normalized lightbox previews.
+- Added automated triage classification, rotation, normalized thumbnail, manual override, and upload-replacement invalidation tests in `backend/tests/gadWorkspaces.test.ts`.
+
+### Verified (`GAD-F4`)
+- Empirically benchmarked `page_triage.py` on real KONE PDF shapes (A4 sideways `SDS` cover forms, scanned emails, A3 customer returns, VariPDM `G-1` vectors, `Godrej` rotated floor charts).
+- Backend `tsc` build and `npm test` passed (**`21/21` tests across `7/7` suites**).
+- Frontend `tsc -b && vite build` passed (`dist/assets/index-DqShHBsJ.js`).
+- Verified live browser end-to-end flow on `http://localhost:3030/` (create project -> upload `triage_sl.pdf` + `triage_approved.pdf` -> `Clean Scans & Filter Admin Pages →` -> `4 Active / 1 Skipped / 1 Orientation Fixed` -> `↻ 90°` manual rotations -> `Include as Drawing` + re-`Skip` -> hard reload persistence -> `"Pages Ready"` stage badge -> clean deletion) with `0` failed requests and `0` console errors.
+
 ### Added (`GAD-F3`: Dual Compiled PDF Upload, Inventory & Page Thumbnails)
 - Set up local Python PDF inspection worker environment (`backend/python/requirements.txt` with `pymupdf>=1.25.0,<1.27.0`; `.venv/` excluded via `.gitignore`) and added `backend/python/pdf_inventory.py` to inspect encryption/validity, producer metadata (`Acme CAD Converter`, `pdfplot`, scanners), per-page text/vector/annotation counts, page orientation/rotation, and generate `340px`-bounded PNG page thumbnails cleanly.
 - Extended GAD workspace types and services (`backend/src/types/gad.ts`, `backend/src/services/gads/pdfInventory.service.ts`, `backend/src/services/gads/workspace.store.ts`) with:

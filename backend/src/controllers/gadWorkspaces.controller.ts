@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { logger } from '../logging/logger.js';
 import { ApiResponse } from '../types/api.js';
 import { GadPdfSlot, GadPdfSlotKey } from '../types/gad.js';
+import { PageTriageWorker } from '../services/gads/pageTriage.service.js';
 import {
   PdfInventoryInspector,
   PdfValidationError,
@@ -32,6 +33,20 @@ const CreateProjectSchema = z.object({
     .optional()
     .default(''),
 });
+
+const TriageOverrideSchema = z
+  .object({
+    slot: z.enum(['slPdf', 'approvedPdf']),
+    pageNumber: z.number().int().min(1).max(5000),
+    manualOverride: z.enum(['INCLUDE', 'SKIP']).nullable().optional(),
+    rotationDeg: z
+      .union([z.literal(0), z.literal(90), z.literal(180), z.literal(270)])
+      .optional(),
+  })
+  .refine(
+    (data) => data.manualOverride !== undefined || data.rotationDeg !== undefined,
+    { message: 'Provide manualOverride and/or rotationDeg to update page triage.' }
+  );
 
 function handleKnownWorkspaceError(
   err: unknown,
@@ -66,7 +81,7 @@ function handleKnownWorkspaceError(
   }
 
   if (err instanceof PdfValidationError) {
-    logger.warn('GAD PDF upload validation or inspection failed', {
+    logger.warn('GAD PDF upload or triage error', {
       event: 'gad.workspace.pdf_validation_failed',
       correlationId: req.correlationId,
       projectId: req.params.projectId,
@@ -85,7 +100,8 @@ function handleKnownWorkspaceError(
 
 export function createGadWorkspacesController(
   store: GadWorkspaceStore,
-  inspector: PdfInventoryInspector
+  inspector: PdfInventoryInspector,
+  triageWorker: PageTriageWorker
 ) {
   return {
     listProjects: async (req: Request, res: Response, next: NextFunction): Promise<void> => {
@@ -243,6 +259,76 @@ export function createGadWorkspacesController(
       }
     },
 
+    runTriage: async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+      const startedAt = Date.now();
+      try {
+        const project = await store.runPageTriage(req.params.projectId, triageWorker);
+        logger.info('Completed GAD page orientation and admin-page triage', {
+          event: 'gad.workspace.triage_completed',
+          correlationId: req.correlationId,
+          projectId: project.projectId,
+          activeDrawingPages: project.triageSummary?.activeDrawingPages ?? 0,
+          skippedAdminPages: project.triageSummary?.skippedAdminPages ?? 0,
+          rotatedPagesAdjusted: project.triageSummary?.rotatedPagesAdjusted ?? 0,
+          durationMs: Date.now() - startedAt,
+        });
+
+        res.status(200).json({
+          success: true,
+          data: { project },
+        });
+      } catch (err) {
+        if (handleKnownWorkspaceError(err, req, res)) return;
+        next(err);
+      }
+    },
+
+    updateTriageOverride: async (
+      req: Request,
+      res: Response,
+      next: NextFunction
+    ): Promise<void> => {
+      const startedAt = Date.now();
+      try {
+        const parsed = TriageOverrideSchema.safeParse(req.body);
+        if (!parsed.success) {
+          res.status(400).json({
+            success: false,
+            error: {
+              code: 'INVALID_TRIAGE_OVERRIDE',
+              message: parsed.error.issues[0]?.message || 'Invalid triage override input.',
+            },
+          });
+          return;
+        }
+
+        const project = await store.updatePageTriageOverride(
+          req.params.projectId,
+          parsed.data,
+          triageWorker
+        );
+
+        logger.info('Updated GAD page triage override', {
+          event: 'gad.workspace.triage_overridden',
+          correlationId: req.correlationId,
+          projectId: project.projectId,
+          slot: parsed.data.slot,
+          pageNumber: parsed.data.pageNumber,
+          manualOverride: parsed.data.manualOverride ?? null,
+          rotationDeg: parsed.data.rotationDeg ?? null,
+          durationMs: Date.now() - startedAt,
+        });
+
+        res.status(200).json({
+          success: true,
+          data: { project },
+        });
+      } catch (err) {
+        if (handleKnownWorkspaceError(err, req, res)) return;
+        next(err);
+      }
+    },
+
     getPageThumbnail: async (
       req: Request,
       res: Response,
@@ -261,11 +347,25 @@ export function createGadWorkspacesController(
           return;
         }
 
+        const variantParam = req.query.variant;
+        const variant = variantParam === undefined ? 'raw' : String(variantParam);
+        if (variant !== 'raw' && variant !== 'normalized') {
+          res.status(400).json({
+            success: false,
+            error: {
+              code: 'INVALID_THUMB_VARIANT',
+              message: 'Thumbnail variant must be "raw" or "normalized".',
+            },
+          });
+          return;
+        }
+
         const pageNumber = Number(req.params.pageNumber);
         const thumbPath = await store.resolveThumbnailPath(
           req.params.projectId,
           rawSlot as GadPdfSlotKey,
-          pageNumber
+          pageNumber,
+          variant
         );
         if (!thumbPath) {
           res.status(404).json({

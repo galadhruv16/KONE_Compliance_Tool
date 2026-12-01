@@ -22,6 +22,33 @@ export type GadPageEncodingKind =
   | 'MIXED_OR_VECTOR_TEXT'
   | 'UNKNOWN';
 
+export type GadTriagePageClass =
+  | 'CAD_DRAWING'
+  | 'ADMIN_NON_DRAWING'
+  | 'FINISHES_OR_SUPPLEMENTAL';
+
+export interface GadPageTriageState {
+  pageNumber: number;
+  pageClass: GadTriagePageClass;
+  autoSkipped: boolean;
+  effectiveSkipped: boolean;
+  manualOverride: 'INCLUDE' | 'SKIP' | null;
+  detectedRotationFixDeg: 0 | 90 | 180 | 270;
+  effectiveRotationDeg: 0 | 90 | 180 | 270;
+  skewDeg: number;
+  confidence: number;
+  reasons: string[];
+  normThumbFilename: string;
+}
+
+export interface GadTriageSummary {
+  totalPages: number;
+  activeDrawingPages: number;
+  skippedAdminPages: number;
+  rotatedPagesAdjusted: number;
+  completedAt: string;
+}
+
 export interface GadPageInventoryItem {
   pageNumber: number;
   widthPt: number;
@@ -48,6 +75,7 @@ export interface GadDocumentSlotMetadata {
   creator?: string;
   documentEncodingSummary?: GadPageEncodingKind;
   pages?: GadPageInventoryItem[];
+  triage?: GadPageTriageState[];
 }
 
 export interface GadFindingCounts {
@@ -68,6 +96,7 @@ export interface GadProjectWorkspace {
     slPdf: GadDocumentSlotMetadata | null;
     approvedPdf: GadDocumentSlotMetadata | null;
   };
+  triageSummary?: GadTriageSummary;
   ms2Verdict: GadMs2Verdict;
   findingCounts: GadFindingCounts;
 }
@@ -139,16 +168,51 @@ export async function uploadGadProjectFiles(
   return data.project;
 }
 
+export async function runGadPageTriage(projectId: string): Promise<GadProjectWorkspace> {
+  const res = await fetch(
+    `${API_BASE_URL}/gads/projects/${encodeURIComponent(projectId)}/triage`,
+    { method: 'POST' }
+  );
+  const data = await parseApiJson<{ project: GadProjectWorkspace }>(res);
+  return data.project;
+}
+
+export async function updateGadPageTriageOverride(
+  projectId: string,
+  input: {
+    slot: GadPdfSlot;
+    pageNumber: number;
+    manualOverride?: 'INCLUDE' | 'SKIP' | null;
+    rotationDeg?: 0 | 90 | 180 | 270;
+  }
+): Promise<GadProjectWorkspace> {
+  const res = await fetch(
+    `${API_BASE_URL}/gads/projects/${encodeURIComponent(projectId)}/triage`,
+    {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(input),
+    }
+  );
+  const data = await parseApiJson<{ project: GadProjectWorkspace }>(res);
+  return data.project;
+}
+
 export function getGadThumbnailUrl(
   projectId: string,
   slotKey: GadPdfSlotKey,
   pageNumber: number,
-  cacheVersion?: string
+  cacheVersion?: string,
+  variant: 'raw' | 'normalized' = 'raw'
 ): string {
   const base = `${API_BASE_URL}/gads/projects/${encodeURIComponent(
     projectId
   )}/files/${slotKey}/pages/${pageNumber}/thumbnail`;
-  return cacheVersion ? `${base}?v=${encodeURIComponent(cacheVersion)}` : base;
+  const params = new URLSearchParams();
+  if (variant === 'normalized') params.set('variant', 'normalized');
+  if (cacheVersion) params.set('v', cacheVersion);
+  const qs = params.toString();
+  return qs ? `${base}?${qs}` : base;
 }
 
 export async function deleteGadProject(projectId: string): Promise<void> {

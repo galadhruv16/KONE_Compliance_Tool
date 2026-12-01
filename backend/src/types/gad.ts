@@ -22,6 +22,33 @@ export type GadPageEncodingKind =
   | 'MIXED_OR_VECTOR_TEXT'
   | 'UNKNOWN';
 
+export type GadTriagePageClass =
+  | 'CAD_DRAWING'
+  | 'ADMIN_NON_DRAWING'
+  | 'FINISHES_OR_SUPPLEMENTAL';
+
+export interface GadPageTriageState {
+  pageNumber: number;
+  pageClass: GadTriagePageClass;
+  autoSkipped: boolean;
+  effectiveSkipped: boolean;
+  manualOverride: 'INCLUDE' | 'SKIP' | null;
+  detectedRotationFixDeg: 0 | 90 | 180 | 270;
+  effectiveRotationDeg: 0 | 90 | 180 | 270;
+  skewDeg: number;
+  confidence: number;
+  reasons: string[];
+  normThumbFilename: string;
+}
+
+export interface GadTriageSummary {
+  totalPages: number;
+  activeDrawingPages: number;
+  skippedAdminPages: number;
+  rotatedPagesAdjusted: number;
+  completedAt: string;
+}
+
 export interface GadPageInventoryItem {
   pageNumber: number;
   widthPt: number;
@@ -48,6 +75,7 @@ export interface GadDocumentSlotMetadata {
   creator?: string;
   documentEncodingSummary?: GadPageEncodingKind;
   pages?: GadPageInventoryItem[];
+  triage?: GadPageTriageState[];
 }
 
 export interface GadFindingCounts {
@@ -68,6 +96,7 @@ export interface GadProjectWorkspace {
     slPdf: GadDocumentSlotMetadata | null;
     approvedPdf: GadDocumentSlotMetadata | null;
   };
+  triageSummary?: GadTriageSummary;
   ms2Verdict: GadMs2Verdict;
   findingCounts: GadFindingCounts;
 }

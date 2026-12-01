@@ -102,7 +102,9 @@ API versioning is included in the URL so future incompatible changes can be intr
 | `POST` | `/gads/projects` | Implemented (`GAD-F2`) | Create an isolated GAD project workspace |
 | `GET` | `/gads/projects/:projectId` | Implemented (`GAD-F2`) | Fetch individual GAD workspace metadata |
 | `POST` | `/gads/projects/:projectId/files` | Implemented (`GAD-F3`) | Upload/replace compiled `slPdf` and/or `approvedPdf`, run PyMuPDF inventory, generate PNG thumbnails |
-| `GET` | `/gads/projects/:projectId/files/:slotKey/pages/:pageNumber/thumbnail` | Implemented (`GAD-F3`) | Serve generated PNG thumbnail for `sl` or `approved` page |
+| `GET` | `/gads/projects/:projectId/files/:slotKey/pages/:pageNumber/thumbnail` | Implemented (`GAD-F3`/`F4`) | Serve PNG thumbnail (`?variant=raw` or `normalized`) for `sl` or `approved` page |
+| `POST` | `/gads/projects/:projectId/triage` | Implemented (`GAD-F4`) | Normalize page rotation/skew and classify/filter non-drawing admin pages |
+| `PATCH` | `/gads/projects/:projectId/triage` | Implemented (`GAD-F4`) | Apply manual `INCLUDE`/`SKIP` or `rotationDeg` override on a single page |
 | `DELETE` | `/gads/projects/:projectId` | Implemented (`GAD-F2`) | Delete an isolated GAD workspace and all files from disk |
 | `POST` | `/drawings/compare-revisions` | Proposed (Step B3–B6) | Compare Supply-Line Drawing PDF vs. Customer-Approved Drawing PDF + MS2 impact classification |
 | `POST` | `/drawings/verify-ktoc` | Proposed (Phase 9 / Branch C) | Compare KTOC PDF against Supply-Line AutoCAD Group Drawing PDFs |

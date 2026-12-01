@@ -2,6 +2,10 @@ import { NextFunction, Request, Response, Router } from 'express';
 import multer, { MulterError } from 'multer';
 import { createGadWorkspacesController } from '../controllers/gadWorkspaces.controller.js';
 import {
+  PageTriageWorker,
+  PythonPageTriageWorker,
+} from '../services/gads/pageTriage.service.js';
+import {
   PdfInventoryInspector,
   PythonPdfInventoryInspector,
 } from '../services/gads/pdfInventory.service.js';
@@ -50,10 +54,11 @@ function handleMulterUploadError(
 
 export function createGadWorkspacesRouter(
   store: GadWorkspaceStore,
-  inspector: PdfInventoryInspector = new PythonPdfInventoryInspector()
+  inspector: PdfInventoryInspector = new PythonPdfInventoryInspector(),
+  triageWorker: PageTriageWorker = new PythonPageTriageWorker()
 ): Router {
   const router = Router();
-  const controller = createGadWorkspacesController(store, inspector);
+  const controller = createGadWorkspacesController(store, inspector, triageWorker);
 
   router.get('/projects', controller.listProjects);
   router.post('/projects', controller.createProject);
@@ -67,6 +72,8 @@ export function createGadWorkspacesRouter(
     handleMulterUploadError,
     controller.uploadProjectFiles
   );
+  router.post('/projects/:projectId/triage', controller.runTriage);
+  router.patch('/projects/:projectId/triage', controller.updateTriageOverride);
   router.get(
     '/projects/:projectId/files/:slotKey/pages/:pageNumber/thumbnail',
     controller.getPageThumbnail

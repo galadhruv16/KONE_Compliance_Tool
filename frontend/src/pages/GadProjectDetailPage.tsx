@@ -3,11 +3,14 @@ import { AppHeader } from '../components/AppHeader.js';
 import {
   GadDocumentSlotMetadata,
   GadPageEncodingKind,
+  GadPageTriageState,
   GadPdfSlot,
   GadPdfSlotKey,
   GadProjectWorkspace,
   getGadProject,
   getGadThumbnailUrl,
+  runGadPageTriage,
+  updateGadPageTriageOverride,
   uploadGadProjectFiles,
 } from '../services/gadApi.js';
 
@@ -41,6 +44,7 @@ function formatFileSize(bytes: number): string {
 
 interface UploadBayProps {
   projectId: string;
+  cacheVersion: string;
   slot: GadPdfSlot;
   slotKey: GadPdfSlotKey;
   stepTag: string;
@@ -48,13 +52,21 @@ interface UploadBayProps {
   description: string;
   metadata: GadDocumentSlotMetadata | null;
   isUploading: boolean;
+  isUpdatingPage: boolean;
   errorText: string | null;
   onSelectFile: (slot: GadPdfSlot, file: File) => void;
-  onPreviewPage: (slotKey: GadPdfSlotKey, pageNumber: number, cacheVersion: string) => void;
+  onPreviewPage: (
+    slotKey: GadPdfSlotKey,
+    pageNumber: number,
+    variant: 'raw' | 'normalized'
+  ) => void;
+  onToggleSkip: (slot: GadPdfSlot, pageNumber: number, skip: boolean) => void;
+  onRotatePage: (slot: GadPdfSlot, pageNumber: number, nextDeg: 0 | 90 | 180 | 270) => void;
 }
 
 const CompiledPdfUploadBay: React.FC<UploadBayProps> = ({
   projectId,
+  cacheVersion,
   slot,
   slotKey,
   stepTag,
@@ -62,9 +74,12 @@ const CompiledPdfUploadBay: React.FC<UploadBayProps> = ({
   description,
   metadata,
   isUploading,
+  isUpdatingPage,
   errorText,
   onSelectFile,
   onPreviewPage,
+  onToggleSkip,
+  onRotatePage,
 }) => {
   const inputRef = useRef<HTMLInputElement>(null);
   const [isDragging, setIsDragging] = useState(false);
@@ -74,6 +89,22 @@ const CompiledPdfUploadBay: React.FC<UploadBayProps> = ({
     if (!file) return;
     onSelectFile(slot, file);
   };
+
+  const triageMap = new Map<number, GadPageTriageState>();
+  if (metadata?.triage) {
+    for (const item of metadata.triage) {
+      triageMap.set(item.pageNumber, item);
+    }
+  }
+  const hasTriage = Boolean(metadata?.triage && metadata.triage.length > 0);
+  const visiblePages = (metadata?.pages || []).filter((page) => {
+    if (!hasTriage) return true;
+    const t = triageMap.get(page.pageNumber);
+    return !t?.effectiveSkipped;
+  });
+  const skippedCount = hasTriage
+    ? (metadata?.triage?.filter((t) => t.effectiveSkipped).length ?? 0)
+    : 0;
 
   return (
     <div
@@ -129,11 +160,20 @@ const CompiledPdfUploadBay: React.FC<UploadBayProps> = ({
                 <span>{formatFileSize(metadata.sizeBytes)}</span>
                 <span>•</span>
                 <span>{metadata.pageCount ?? 0} Pages</span>
+                {hasTriage && (
+                  <>
+                    <span>•</span>
+                    <span style={styles.activePagesText}>
+                      {visiblePages.length} Active / {skippedCount} Skipped
+                    </span>
+                  </>
+                )}
                 {metadata.documentEncodingSummary && (
                   <>
                     <span>•</span>
                     <span style={styles.encodingPill}>
-                      {ENCODING_LABELS[metadata.documentEncodingSummary] || metadata.documentEncodingSummary}
+                      {ENCODING_LABELS[metadata.documentEncodingSummary] ||
+                        metadata.documentEncodingSummary}
                     </span>
                   </>
                 )}
@@ -141,40 +181,88 @@ const CompiledPdfUploadBay: React.FC<UploadBayProps> = ({
             </div>
           </div>
 
-          {metadata.pages && metadata.pages.length > 0 && (
+          {visiblePages.length > 0 && (
             <div style={styles.thumbSection}>
               <div style={styles.thumbSectionLabel}>
-                Page Previews ({metadata.pages.length}) — Click a page to inspect
+                {hasTriage
+                  ? `Active Drawing Pages (${visiblePages.length}) — Click to inspect or adjust`
+                  : `Page Previews (${visiblePages.length}) — Click a page to inspect`}
               </div>
               <div style={styles.thumbGrid}>
-                {metadata.pages.map((page) => (
-                  <button
-                    key={page.pageNumber}
-                    type="button"
-                    style={styles.thumbCard}
-                    onClick={() => onPreviewPage(slotKey, page.pageNumber, metadata.uploadedAt)}
-                  >
-                    <div style={styles.thumbImgWrap}>
-                      <img
-                        src={getGadThumbnailUrl(
-                          projectId,
-                          slotKey,
-                          page.pageNumber,
-                          metadata.uploadedAt
+                {visiblePages.map((page) => {
+                  const triage = triageMap.get(page.pageNumber);
+                  const thumbVariant = triage ? 'normalized' : 'raw';
+                  const hasFix =
+                    triage &&
+                    (triage.effectiveRotationDeg !== 0 || Math.abs(triage.skewDeg) >= 0.45);
+                  const nextRotation = ((((triage?.effectiveRotationDeg ?? 0) + 90) % 360) as
+                    | 0
+                    | 90
+                    | 180
+                    | 270);
+
+                  return (
+                    <div key={page.pageNumber} style={styles.thumbCard}>
+                      <button
+                        type="button"
+                        style={styles.thumbImgBtn}
+                        onClick={() => onPreviewPage(slotKey, page.pageNumber, thumbVariant)}
+                      >
+                        <div style={styles.thumbImgWrap}>
+                          <img
+                            src={getGadThumbnailUrl(
+                              projectId,
+                              slotKey,
+                              page.pageNumber,
+                              cacheVersion,
+                              thumbVariant
+                            )}
+                            alt={`${title} Page ${page.pageNumber}`}
+                            style={styles.thumbImg}
+                            loading="lazy"
+                          />
+                        </div>
+                      </button>
+
+                      <div style={styles.thumbCaption}>
+                        <span style={styles.thumbPageNum}>Page {page.pageNumber}</span>
+                        {!triage && page.pdfRotationDeg !== 0 && (
+                          <span style={styles.rotationTag}>{page.pdfRotationDeg}°</span>
                         )}
-                        alt={`${title} Page ${page.pageNumber}`}
-                        style={styles.thumbImg}
-                        loading="lazy"
-                      />
-                    </div>
-                    <div style={styles.thumbCaption}>
-                      <span style={styles.thumbPageNum}>Page {page.pageNumber}</span>
-                      {page.pdfRotationDeg !== 0 && (
-                        <span style={styles.rotationTag}>{page.pdfRotationDeg}°</span>
+                        {hasFix && (
+                          <span style={styles.fixedTag}>
+                            {triage.effectiveRotationDeg !== 0
+                              ? `${triage.effectiveRotationDeg}° fix`
+                              : `${triage.skewDeg.toFixed(1)}°`}
+                          </span>
+                        )}
+                      </div>
+
+                      {triage && (
+                        <div style={styles.thumbActionsRow}>
+                          <button
+                            type="button"
+                            disabled={isUpdatingPage}
+                            title="Rotate 90° clockwise"
+                            style={styles.miniBtn}
+                            onClick={() => onRotatePage(slot, page.pageNumber, nextRotation)}
+                          >
+                            ↻ 90°
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isUpdatingPage}
+                            title="Move to Skipped Admin Pages"
+                            style={styles.miniBtnSkip}
+                            onClick={() => onToggleSkip(slot, page.pageNumber, true)}
+                          >
+                            Skip
+                          </button>
+                        </div>
                       )}
                     </div>
-                  </button>
-                ))}
+                  );
+                })}
               </div>
             </div>
           )}
@@ -232,6 +320,11 @@ export const GadProjectDetailPage: React.FC<GadProjectDetailPageProps> = ({
   const [pageError, setPageError] = useState<string | null>(null);
 
   const [uploadingSlot, setUploadingSlot] = useState<GadPdfSlot | null>(null);
+  const [isTriaging, setIsTriaging] = useState(false);
+  const [isUpdatingPage, setIsUpdatingPage] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [showSkippedTray, setShowSkippedTray] = useState(true);
+
   const [slotErrors, setSlotErrors] = useState<Record<GadPdfSlot, string | null>>({
     slPdf: null,
     approvedPdf: null,
@@ -240,7 +333,7 @@ export const GadProjectDetailPage: React.FC<GadProjectDetailPageProps> = ({
   const [previewModal, setPreviewModal] = useState<{
     slotKey: GadPdfSlotKey;
     pageNumber: number;
-    cacheVersion: string;
+    variant: 'raw' | 'normalized';
   } | null>(null);
 
   useEffect(() => {
@@ -276,6 +369,7 @@ export const GadProjectDetailPage: React.FC<GadProjectDetailPageProps> = ({
 
     setUploadingSlot(slot);
     setSlotErrors((prev) => ({ ...prev, [slot]: null }));
+    setActionError(null);
 
     try {
       const updated = await uploadGadProjectFiles(
@@ -293,12 +387,98 @@ export const GadProjectDetailPage: React.FC<GadProjectDetailPageProps> = ({
     }
   };
 
+  const handleRunTriage = async () => {
+    setIsTriaging(true);
+    setActionError(null);
+    try {
+      const updated = await runGadPageTriage(projectId);
+      setProject(updated);
+      setShowSkippedTray(true);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Page cleanup and triage failed.');
+    } finally {
+      setIsTriaging(false);
+    }
+  };
+
+  const handleToggleSkip = async (slot: GadPdfSlot, pageNumber: number, skip: boolean) => {
+    setIsUpdatingPage(true);
+    setActionError(null);
+    try {
+      const updated = await updateGadPageTriageOverride(projectId, {
+        slot,
+        pageNumber,
+        manualOverride: skip ? 'SKIP' : 'INCLUDE',
+      });
+      setProject(updated);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Could not update page filter.');
+    } finally {
+      setIsUpdatingPage(false);
+    }
+  };
+
+  const handleRotatePage = async (
+    slot: GadPdfSlot,
+    pageNumber: number,
+    rotationDeg: 0 | 90 | 180 | 270
+  ) => {
+    setIsUpdatingPage(true);
+    setActionError(null);
+    try {
+      const updated = await updateGadPageTriageOverride(projectId, {
+        slot,
+        pageNumber,
+        rotationDeg,
+      });
+      setProject(updated);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Could not rotate page preview.');
+    } finally {
+      setIsUpdatingPage(false);
+    }
+  };
+
   const subtitle = project
     ? [project.towerOrScope, project.referenceNo].filter(Boolean).join(' • ') ||
       'Individual GAD Project Workspace'
     : 'Individual GAD Project Workspace';
 
   const bothUploaded = Boolean(project?.files.slPdf && project?.files.approvedPdf);
+  const isTriaged = Boolean(project?.triageSummary);
+  const cacheVersion = project?.updatedAt || '';
+
+  const skippedEntries: Array<{
+    slot: GadPdfSlot;
+    slotKey: GadPdfSlotKey;
+    slotLabel: string;
+    triage: GadPageTriageState;
+  }> = [];
+
+  if (project?.files.slPdf?.triage) {
+    for (const t of project.files.slPdf.triage) {
+      if (t.effectiveSkipped) {
+        skippedEntries.push({
+          slot: 'slPdf',
+          slotKey: 'sl',
+          slotLabel: 'Supply-Line PDF',
+          triage: t,
+        });
+      }
+    }
+  }
+  if (project?.files.approvedPdf?.triage) {
+    for (const t of project.files.approvedPdf.triage) {
+      if (t.effectiveSkipped) {
+        skippedEntries.push({
+          slot: 'approvedPdf',
+          slotKey: 'approved',
+          slotLabel: 'Customer-Approved PDF',
+          triage: t,
+        });
+      }
+    }
+  }
 
   return (
     <div style={styles.container}>
@@ -331,8 +511,15 @@ export const GadProjectDetailPage: React.FC<GadProjectDetailPageProps> = ({
             <>
               <div style={styles.stepperGrid}>
                 {WORKFLOW_STEPS.map((step, idx) => {
-                  const isActive = idx === 0;
-                  const isCompleted = idx === 0 && bothUploaded;
+                  const isStep1Done = bothUploaded;
+                  const isStep2Done = isTriaged;
+                  const isCompleted =
+                    (idx === 0 && isStep1Done) || (idx === 1 && isStep2Done);
+                  const isActive =
+                    (idx === 0 && !isStep1Done) ||
+                    (idx === 1 && isStep1Done && !isStep2Done) ||
+                    (idx === 2 && isStep2Done);
+
                   return (
                     <div
                       key={step.id}
@@ -360,9 +547,57 @@ export const GadProjectDetailPage: React.FC<GadProjectDetailPageProps> = ({
                 })}
               </div>
 
+              {actionError && <div style={styles.actionErrorBanner}>{actionError}</div>}
+
+              {project.triageSummary && (
+                <div style={styles.triageBanner}>
+                  <div style={styles.triageStatsRow}>
+                    <div style={styles.triageStatPill}>
+                      <span style={styles.triageStatNum}>
+                        {project.triageSummary.activeDrawingPages}
+                      </span>
+                      <span style={styles.triageStatLabel}>Active Drawing Sheets</span>
+                    </div>
+                    <div style={styles.triageStatPill}>
+                      <span style={{ ...styles.triageStatNum, color: '#D97706' }}>
+                        {project.triageSummary.skippedAdminPages}
+                      </span>
+                      <span style={styles.triageStatLabel}>Skipped Admin Pages</span>
+                    </div>
+                    <div style={styles.triageStatPill}>
+                      <span style={{ ...styles.triageStatNum, color: '#0055D4' }}>
+                        {project.triageSummary.rotatedPagesAdjusted}
+                      </span>
+                      <span style={styles.triageStatLabel}>Orientation / Skew Fixed</span>
+                    </div>
+                  </div>
+
+                  <div style={styles.triageBannerActions}>
+                    <button
+                      type="button"
+                      style={styles.trayToggleBtn}
+                      onClick={() => setShowSkippedTray((prev) => !prev)}
+                    >
+                      {showSkippedTray
+                        ? `Hide Skipped Admin Pages (${skippedEntries.length})`
+                        : `Show Skipped Admin Pages (${skippedEntries.length})`}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isTriaging}
+                      style={styles.reRunBtn}
+                      onClick={() => void handleRunTriage()}
+                    >
+                      {isTriaging ? 'Cleaning...' : 'Re-run Cleanup'}
+                    </button>
+                  </div>
+                </div>
+              )}
+
               <div style={styles.uploadSlotsGrid}>
                 <CompiledPdfUploadBay
                   projectId={project.projectId}
+                  cacheVersion={cacheVersion}
                   slot="slPdf"
                   slotKey="sl"
                   stepTag="DOCUMENT 01 • VARI-PDM BASELINE"
@@ -370,15 +605,19 @@ export const GadProjectDetailPage: React.FC<GadProjectDetailPageProps> = ({
                   description="Compiled VariPDM drawing package (G-sheets, A/B layouts, I-sheets, Floor Charts)."
                   metadata={project.files.slPdf}
                   isUploading={uploadingSlot === 'slPdf'}
+                  isUpdatingPage={isUpdatingPage}
                   errorText={slotErrors.slPdf}
                   onSelectFile={handleUploadSlotFile}
-                  onPreviewPage={(slotKey, pageNumber, cacheVersion) =>
-                    setPreviewModal({ slotKey, pageNumber, cacheVersion })
+                  onPreviewPage={(slotKey, pageNumber, variant) =>
+                    setPreviewModal({ slotKey, pageNumber, variant })
                   }
+                  onToggleSkip={handleToggleSkip}
+                  onRotatePage={handleRotatePage}
                 />
 
                 <CompiledPdfUploadBay
                   projectId={project.projectId}
+                  cacheVersion={cacheVersion}
                   slot="approvedPdf"
                   slotKey="approved"
                   stepTag="DOCUMENT 02 • CUSTOMER RETURN"
@@ -386,21 +625,103 @@ export const GadProjectDetailPage: React.FC<GadProjectDetailPageProps> = ({
                   description="Scanned or Adobe-annotated customer package containing written markups and requested changes."
                   metadata={project.files.approvedPdf}
                   isUploading={uploadingSlot === 'approvedPdf'}
+                  isUpdatingPage={isUpdatingPage}
                   errorText={slotErrors.approvedPdf}
                   onSelectFile={handleUploadSlotFile}
-                  onPreviewPage={(slotKey, pageNumber, cacheVersion) =>
-                    setPreviewModal({ slotKey, pageNumber, cacheVersion })
+                  onPreviewPage={(slotKey, pageNumber, variant) =>
+                    setPreviewModal({ slotKey, pageNumber, variant })
                   }
+                  onToggleSkip={handleToggleSkip}
+                  onRotatePage={handleRotatePage}
                 />
               </div>
 
+              {project.triageSummary && showSkippedTray && (
+                <section style={styles.skippedDrawer}>
+                  <div style={styles.skippedHeader}>
+                    <div>
+                      <h3 style={styles.skippedTitle}>
+                        Skipped Non-Drawing & Admin Pages ({skippedEntries.length})
+                      </h3>
+                      <p style={styles.skippedDesc}>
+                        Excluded cover letters, Shop Drawing Submittal (SDS) forms, and emails. You can restore any page if it actually contains drawing details.
+                      </p>
+                    </div>
+                  </div>
+
+                  {skippedEntries.length === 0 ? (
+                    <div style={styles.noSkippedText}>
+                      No non-drawing pages skipped — every page is included as an active drawing sheet.
+                    </div>
+                  ) : (
+                    <div style={styles.skippedGrid}>
+                      {skippedEntries.map(({ slot, slotKey, slotLabel, triage }) => (
+                        <div
+                          key={`${slot}-${triage.pageNumber}`}
+                          style={styles.skippedItemCard}
+                        >
+                          <button
+                            type="button"
+                            style={styles.skippedThumbBtn}
+                            onClick={() =>
+                              setPreviewModal({
+                                slotKey,
+                                pageNumber: triage.pageNumber,
+                                variant: 'normalized',
+                              })
+                            }
+                          >
+                            <img
+                              src={getGadThumbnailUrl(
+                                project.projectId,
+                                slotKey,
+                                triage.pageNumber,
+                                cacheVersion,
+                                'normalized'
+                              )}
+                              alt={`${slotLabel} Skipped Page ${triage.pageNumber}`}
+                              style={styles.skippedThumbImg}
+                            />
+                          </button>
+
+                          <div style={styles.skippedMeta}>
+                            <div style={styles.skippedItemTitle}>
+                              {slotLabel} • Page {triage.pageNumber}
+                            </div>
+                            <div style={styles.skippedReason}>
+                              {triage.reasons[triage.reasons.length - 1] ||
+                                'Classified as administrative page'}
+                            </div>
+                            <button
+                              type="button"
+                              disabled={isUpdatingPage}
+                              style={styles.restoreBtn}
+                              onClick={() =>
+                                void handleToggleSkip(slot, triage.pageNumber, false)
+                              }
+                            >
+                              Include as Drawing
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </section>
+              )}
+
               <div style={styles.bottomBar}>
                 <div style={styles.bottomStatus}>
-                  {bothUploaded ? (
+                  {isTriaged ? (
                     <span style={styles.statusReadyText}>
                       <span style={styles.dotGreen} />
-                      Both PDFs staged ({project.files.slPdf?.pageCount} SL pages,{' '}
-                      {project.files.approvedPdf?.pageCount} Approved pages)
+                      {project.triageSummary?.activeDrawingPages} active drawing sheets normalized and ready for Elevator & Sheet Mapping
+                    </span>
+                  ) : bothUploaded ? (
+                    <span style={styles.statusReadyText}>
+                      <span style={styles.dotGreen} />
+                      Both PDFs uploaded ({project.files.slPdf?.pageCount} SL pages,{' '}
+                      {project.files.approvedPdf?.pageCount} Approved pages) — Ready for page cleanup
                     </span>
                   ) : (
                     <span style={styles.statusPendingText}>
@@ -410,20 +731,39 @@ export const GadProjectDetailPage: React.FC<GadProjectDetailPageProps> = ({
                   )}
                 </div>
 
-                <button
-                  type="button"
-                  disabled
-                  title="Next step: Feature GAD-F4 (Scan Orientation & Admin Page Filter)"
-                  style={{
-                    ...styles.nextStageBtn,
-                    backgroundColor: bothUploaded ? '#CBD5E1' : '#E2E8F0',
-                    color: bothUploaded ? '#334155' : '#94A3B8',
-                  }}
-                >
-                  {bothUploaded
-                    ? 'Ready for Page Cleanup & Admin Filter (Next: GAD-F4)'
-                    : 'Upload Both PDFs to Continue'}
-                </button>
+                {!isTriaged ? (
+                  <button
+                    type="button"
+                    disabled={!bothUploaded || isTriaging}
+                    onClick={() => void handleRunTriage()}
+                    style={{
+                      ...styles.nextStageBtn,
+                      backgroundColor: bothUploaded ? '#0055D4' : '#E2E8F0',
+                      color: bothUploaded ? '#FFFFFF' : '#94A3B8',
+                      cursor: bothUploaded && !isTriaging ? 'pointer' : 'not-allowed',
+                    }}
+                  >
+                    {isTriaging
+                      ? 'Cleaning Scans & Filtering Admin Pages...'
+                      : bothUploaded
+                        ? 'Clean Scans & Filter Admin Pages →'
+                        : 'Upload Both PDFs to Continue'}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    disabled
+                    title="Next step: Feature GAD-F5 & GAD-F6 (Elevator & Document Mapping Gate)"
+                    style={{
+                      ...styles.nextStageBtn,
+                      backgroundColor: '#CBD5E1',
+                      color: '#334155',
+                      cursor: 'not-allowed',
+                    }}
+                  >
+                    Ready for Elevator & Sheet Mapping (Next: GAD-F5 & GAD-F6)
+                  </button>
+                )}
               </div>
             </>
           )}
@@ -442,6 +782,7 @@ export const GadProjectDetailPage: React.FC<GadProjectDetailPageProps> = ({
               <span style={styles.modalTitle}>
                 {previewModal.slotKey === 'sl' ? 'Supply-Line PDF' : 'Customer-Approved PDF'} —
                 Page {previewModal.pageNumber}
+                {previewModal.variant === 'normalized' ? ' (Normalized View)' : ''}
               </span>
               <button
                 type="button"
@@ -457,7 +798,8 @@ export const GadProjectDetailPage: React.FC<GadProjectDetailPageProps> = ({
                   projectId,
                   previewModal.slotKey,
                   previewModal.pageNumber,
-                  previewModal.cacheVersion
+                  cacheVersion,
+                  previewModal.variant
                 )}
                 alt={`Page ${previewModal.pageNumber} Preview`}
                 style={styles.modalImg}
@@ -528,7 +870,7 @@ const styles: Record<string, React.CSSProperties> = {
     display: 'grid',
     gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))',
     gap: '12px',
-    marginBottom: '20px',
+    marginBottom: '18px',
   },
   stepCard: {
     border: '1px solid',
@@ -543,6 +885,73 @@ const styles: Record<string, React.CSSProperties> = {
   stepDesc: {
     fontSize: '12px',
     color: '#64748B',
+  },
+  actionErrorBanner: {
+    backgroundColor: '#FEF2F2',
+    border: '1px solid #FECACA',
+    color: '#B91C1C',
+    padding: '10px 14px',
+    borderRadius: '8px',
+    fontSize: '13px',
+    marginBottom: '16px',
+  },
+  triageBanner: {
+    backgroundColor: '#FFFFFF',
+    border: '1px solid #DBEAFE',
+    borderRadius: '12px',
+    padding: '14px 18px',
+    marginBottom: '18px',
+    display: 'flex',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: '14px',
+  },
+  triageStatsRow: {
+    display: 'flex',
+    flexWrap: 'wrap',
+    gap: '18px',
+    alignItems: 'center',
+  },
+  triageStatPill: {
+    display: 'flex',
+    alignItems: 'baseline',
+    gap: '6px',
+  },
+  triageStatNum: {
+    fontSize: '17px',
+    fontWeight: 700,
+    color: '#059669',
+  },
+  triageStatLabel: {
+    fontSize: '12px',
+    fontWeight: 600,
+    color: '#475569',
+  },
+  triageBannerActions: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: '10px',
+  },
+  trayToggleBtn: {
+    backgroundColor: '#FFFBEB',
+    border: '1px solid #FDE68A',
+    color: '#B45309',
+    fontSize: '12px',
+    fontWeight: 600,
+    padding: '6px 12px',
+    borderRadius: '6px',
+    cursor: 'pointer',
+  },
+  reRunBtn: {
+    backgroundColor: '#F8FAFC',
+    border: '1px solid #CBD5E1',
+    color: '#334155',
+    fontSize: '12px',
+    fontWeight: 600,
+    padding: '6px 12px',
+    borderRadius: '6px',
+    cursor: 'pointer',
   },
   uploadSlotsGrid: {
     display: 'grid',
@@ -665,6 +1074,10 @@ const styles: Record<string, React.CSSProperties> = {
     fontSize: '12px',
     color: '#475569',
   },
+  activePagesText: {
+    fontWeight: 600,
+    color: '#059669',
+  },
   encodingPill: {
     fontSize: '11px',
     fontWeight: 600,
@@ -686,9 +1099,9 @@ const styles: Record<string, React.CSSProperties> = {
   },
   thumbGrid: {
     display: 'grid',
-    gridTemplateColumns: 'repeat(auto-fill, minmax(112px, 1fr))',
+    gridTemplateColumns: 'repeat(auto-fill, minmax(122px, 1fr))',
     gap: '10px',
-    maxHeight: '280px',
+    maxHeight: '320px',
     overflowY: 'auto',
     padding: '2px',
   },
@@ -697,11 +1110,16 @@ const styles: Record<string, React.CSSProperties> = {
     borderRadius: '8px',
     backgroundColor: '#FFFFFF',
     padding: '6px',
-    cursor: 'pointer',
     display: 'flex',
     flexDirection: 'column',
     gap: '6px',
-    textAlign: 'left',
+  },
+  thumbImgBtn: {
+    border: 'none',
+    background: 'transparent',
+    padding: 0,
+    cursor: 'pointer',
+    width: '100%',
   },
   thumbImgWrap: {
     height: '82px',
@@ -738,6 +1156,40 @@ const styles: Record<string, React.CSSProperties> = {
     padding: '1px 5px',
     borderRadius: '4px',
   },
+  fixedTag: {
+    fontSize: '10px',
+    fontWeight: 700,
+    color: '#0055D4',
+    backgroundColor: '#EFF6FF',
+    border: '1px solid #DBEAFE',
+    padding: '1px 5px',
+    borderRadius: '4px',
+  },
+  thumbActionsRow: {
+    display: 'flex',
+    gap: '4px',
+  },
+  miniBtn: {
+    flex: 1,
+    fontSize: '10px',
+    fontWeight: 600,
+    padding: '3px 4px',
+    borderRadius: '4px',
+    border: '1px solid #CBD5E1',
+    backgroundColor: '#F8FAFC',
+    color: '#334155',
+    cursor: 'pointer',
+  },
+  miniBtnSkip: {
+    fontSize: '10px',
+    fontWeight: 600,
+    padding: '3px 6px',
+    borderRadius: '4px',
+    border: '1px solid #FDE68A',
+    backgroundColor: '#FFFBEB',
+    color: '#B45309',
+    cursor: 'pointer',
+  },
   slotError: {
     fontSize: '12px',
     color: '#DC2626',
@@ -745,6 +1197,95 @@ const styles: Record<string, React.CSSProperties> = {
     border: '1px solid #FECACA',
     borderRadius: '8px',
     padding: '8px 12px',
+  },
+  skippedDrawer: {
+    backgroundColor: '#FFFBEB',
+    border: '1px solid #FDE68A',
+    borderRadius: '12px',
+    padding: '18px 20px',
+    marginBottom: '20px',
+  },
+  skippedHeader: {
+    marginBottom: '12px',
+  },
+  skippedTitle: {
+    fontSize: '15px',
+    fontWeight: 700,
+    color: '#92400E',
+    margin: '0 0 4px 0',
+  },
+  skippedDesc: {
+    fontSize: '12px',
+    color: '#B45309',
+    margin: 0,
+  },
+  noSkippedText: {
+    fontSize: '13px',
+    color: '#92400E',
+    backgroundColor: '#FFFFFF',
+    borderRadius: '8px',
+    padding: '12px',
+    border: '1px solid #FDE68A',
+  },
+  skippedGrid: {
+    display: 'grid',
+    gridTemplateColumns: 'repeat(auto-fill, minmax(280px, 1fr))',
+    gap: '12px',
+  },
+  skippedItemCard: {
+    backgroundColor: '#FFFFFF',
+    border: '1px solid #FDE68A',
+    borderRadius: '8px',
+    padding: '10px',
+    display: 'flex',
+    gap: '12px',
+    alignItems: 'center',
+  },
+  skippedThumbBtn: {
+    width: '74px',
+    height: '74px',
+    border: '1px solid #E2E8F0',
+    borderRadius: '6px',
+    backgroundColor: '#F8FAFC',
+    padding: '4px',
+    cursor: 'pointer',
+    flexShrink: 0,
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  skippedThumbImg: {
+    maxWidth: '100%',
+    maxHeight: '100%',
+    objectFit: 'contain',
+  },
+  skippedMeta: {
+    flex: 1,
+    minWidth: 0,
+    display: 'flex',
+    flexDirection: 'column',
+    gap: '6px',
+  },
+  skippedItemTitle: {
+    fontSize: '13px',
+    fontWeight: 700,
+    color: '#0F172A',
+  },
+  skippedReason: {
+    fontSize: '11px',
+    color: '#64748B',
+    lineHeight: '1.35',
+  },
+  restoreBtn: {
+    alignSelf: 'flex-start',
+    backgroundColor: '#EFF6FF',
+    border: '1px solid #BFDBFE',
+    color: '#0055D4',
+    fontSize: '11px',
+    fontWeight: 600,
+    padding: '4px 10px',
+    borderRadius: '6px',
+    cursor: 'pointer',
   },
   bottomBar: {
     backgroundColor: '#FFFFFF',
@@ -793,7 +1334,6 @@ const styles: Record<string, React.CSSProperties> = {
     fontWeight: 600,
     padding: '10px 18px',
     borderRadius: '8px',
-    cursor: 'not-allowed',
   },
   modalBackdrop: {
     position: 'fixed',
