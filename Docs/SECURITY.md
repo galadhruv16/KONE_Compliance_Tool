@@ -13,7 +13,14 @@ The application handles uploaded business documents and extracted engineering in
 - Do not send files or extracted contents to external services without explicit authorization.
 - Do not use customer documents as public test fixtures.
 - Do not retain uploaded files beyond the approved processing lifecycle.
-- Do not create persistent document storage without an approved requirement and retention policy.
+- Do not create persistent document storage without an approved requirement and retention policy (`DEC-012` authorizes isolated per-project workspaces strictly for **Branch B: Compare GADs**).
+
+### 2.1 Isolated GAD Project Workspaces (`Branch B — Compare GADs`, `DEC-012`)
+
+- Each GAD comparison project lives in an isolated local folder (`backend/workspaces/<projectId>/`) strictly excluded via `.gitignore`.
+- Validate `projectId` strictly (allowlisted UUID/slug pattern only) and canonicalize all filesystem paths to guarantee zero path-traversal escape outside the workspace root.
+- Deleting a project (`DELETE /api/v1/gads/projects/:projectId`) must recursively remove its uploaded PDFs, thumbnails, proof crops, and JSON state from disk.
+- Keep `OFFLINE_STRICT=true` as the default setting (`DEC-009`). Any opt-in laptop POC external vision test adapter (`DEC-013`) must remain disabled by default, accept only small header-stripped/redacted test crops (never full PDFs), and never ship enabled for confidential customer packets.
 
 ## 3. Upload Security
 

@@ -5,6 +5,41 @@ All notable changes to the KONE TDS–KTOC Compliance Checker will be documented
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added (`GAD-F2`: Individual GAD Project Workspaces)
+- Added isolated per-project local workspace types (`backend/src/types/gad.ts`) and atomic disk storage engine (`backend/src/services/gads/workspace.store.ts`) storing metadata (`workspace.json`) and subdirectories (`files/`, `pages/`, `crops/`, `reports/`) under gitignored `backend/workspaces/<projectId>/`.
+- Added GAD project workspace controller & router (`backend/src/controllers/gadWorkspaces.controller.ts`, `backend/src/routes/gadWorkspaces.routes.ts`) mounted at `/api/v1/gads`:
+  - `GET /api/v1/gads/projects`
+  - `POST /api/v1/gads/projects` (Zod-validated)
+  - `GET /api/v1/gads/projects/:projectId` (strict path-traversal and `projectId` syntax checks)
+  - `DELETE /api/v1/gads/projects/:projectId` (recursive disk cleanup)
+- Recorded structured JSON logs (`gad.workspace.list`, `created`, `fetched`, `deleted`, `validation_failed`, `invalid_id`, `not_found`) with correlation IDs and durations in `backend/src/controllers/gadWorkspaces.controller.ts`.
+- Added typed frontend API client (`frontend/src/services/gadApi.ts`), interactive GAD Project Workspaces Hub (`frontend/src/pages/GadWorkspacesPage.tsx`), individual workspace view (`frontend/src/pages/GadProjectDetailPage.tsx`), and `/gads/projects/:projectId` route handling in `frontend/src/App.tsx`.
+- Added automated unit/HTTP integration tests (`backend/tests/gadWorkspaces.test.ts`).
+
+### Verified (`GAD-F2`)
+- Backend `tsc` build and `npm test` passed (**`17/17` tests across `7/7` suites**).
+- Frontend `tsc -b && vite build` passed (`dist/assets/index-C8UPm1Cb.js`).
+- Verified live browser CRUD flow on `http://localhost:3030/` (`/gads` -> inline validation -> create `"Verification Tower 1"` -> direct URL reload on `/gads/projects/<id>` -> `← All Projects` list check -> inline two-step delete -> empty state restored) with `0` console errors and `0` failed requests.
+
+### Added (`GAD-F1`: Top-Level Workflow Selector & Routing)
+- Added `frontend/src/components/AppHeader.tsx` shared header component preserving the undistorted KONE logo (`/assets/kone-logo.png`) and adding an explicit `< All Workflows` mode-switch control across sub-workflows.
+- Added `frontend/src/pages/ModeSelectorPage.tsx` (`/` root route) presenting the *"What do you want to do?"* entry choice with Option 1 (**Compare GADs** -> `/gads`) and Option 2 (**Compare KTOC Document with TDS** -> `/ktoc-tds`).
+- Added `frontend/src/pages/GadWorkspacesPage.tsx` (`/gads` entry shell) displaying the upcoming 4-stage project workflow pending `GAD-F2`.
+- Updated `frontend/src/App.tsx`, `frontend/src/pages/LandingPage.tsx`, and `frontend/src/pages/ResultsDashboard.tsx` to route cleanly via browser history across `/`, `/gads`, and `/ktoc-tds` while keeping `POST /api/v1/compliance/compare` intact.
+
+### Verified (`GAD-F1`)
+- Frontend `tsc -b && vite build` passed (`0` errors).
+- Backend `tsc` build and automated suite (`npm test` — `13/13` tests across `6/6` suites) passed.
+- Verified live browser navigation across `http://localhost:3030/`, `/gads`, and `/ktoc-tds` (including `< All Workflows` return and direct URL reload on `/ktoc-tds`) with `0` console errors.
+
+### Documentation & Architecture Alignment
+- Restructured `Docs/PRD.md` (`v3.0`) with a dedicated top-level entry selector (**"What do you want to do?"**: `Compare GADs` vs. `Compare KTOC Document with TDS`) and a completely separate **Part II — Branch B: Compare GADs** breaking the GAD workflow into 10 atomic features (`GAD-F1` through `GAD-F10`), concrete sub-steps, Step A exclusions (`.dwg` ignored, admin/email/`SDS` pages skipped with override tray), and a mandatory pre-comparison Elevator & Document Mapping Gate.
+- Added `DEC-012` (Dual-Branch Entry Flow & Isolated Local Filesystem Project Workspaces for Compare GADs) and `DEC-013` (Bounded POC Laptop Vision Adapter vs. Strictly Offline Production Default) in `Docs/DECISIONS.md`.
+- Updated `Docs/SECURITY.md` with GAD workspace isolation/path-safety requirements and `Docs/IMPLEMENTATION_PLAN.md` (`Step B1`–`Step B6`) to track feature-by-feature incremental implementation.
+- Excluded `workspaces/` and `backend/workspaces/` in `.gitignore`.
+
 ## [0.3.0] - 2026-11-25
 
 ### Added

@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { AppHeader } from '../components/AppHeader.js';
 
 export interface ParameterItem {
   canonicalKey: string;
@@ -33,7 +34,8 @@ export const ResultsDashboard: React.FC<{
   summary: ComplianceSummary;
   elevators: ElevatorReportData[];
   onNewComparison: () => void;
-}> = ({ summary, elevators, onNewComparison }) => {
+  onSwitchMode?: () => void;
+}> = ({ summary, elevators, onNewComparison, onSwitchMode }) => {
   const [selectedElevatorIdx, setSelectedElevatorIdx] = useState(0);
   const [filterMode, setFilterMode] = useState<'ALL' | 'MATCH' | 'REVIEW'>('ALL');
 
@@ -104,18 +106,11 @@ export const ResultsDashboard: React.FC<{
 
   return (
     <div style={styles.container}>
-      {/* Top Header */}
-      <header style={styles.header}>
-        <div style={styles.headerInner}>
-          <div style={styles.brandRow}>
-            <img src="/assets/kone-logo.png" alt="KONE" style={styles.logo} />
-            <div style={styles.divider} />
-            <div>
-              <span style={styles.appTitle}>Specification Verification Results</span>
-              <span style={styles.appSubtitle}>TDS vs KTOC Compliance Comparison</span>
-            </div>
-          </div>
-
+      <AppHeader
+        title="Specification Verification Results"
+        subtitle="TDS vs KTOC Compliance Comparison"
+        onSwitchMode={onSwitchMode}
+        rightContent={
           <div style={styles.actionRow}>
             <button
               type="button"
@@ -137,8 +132,8 @@ export const ResultsDashboard: React.FC<{
               <span>Check Another Project</span>
             </button>
           </div>
-        </div>
-      </header>
+        }
+      />
 
       {/* Summary KPI Ribbon */}
       <div style={styles.kpiRibbon}>
@@ -331,47 +326,6 @@ const styles: Record<string, React.CSSProperties> = {
     width: '100vw',
     backgroundColor: '#F8FAFC',
     overflow: 'hidden',
-  },
-  header: {
-    height: '64px',
-    backgroundColor: '#FFFFFF',
-    borderBottom: '1px solid #E2E8F0',
-    flexShrink: 0,
-    zIndex: 10,
-  },
-  headerInner: {
-    height: '100%',
-    padding: '0 28px',
-    display: 'flex',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-  },
-  brandRow: {
-    display: 'flex',
-    alignItems: 'center',
-    gap: '16px',
-  },
-  logo: {
-    height: '32px',
-    width: 'auto',
-    display: 'block',
-  },
-  divider: {
-    width: '1px',
-    height: '24px',
-    backgroundColor: '#E2E8F0',
-  },
-  appTitle: {
-    fontSize: '15px',
-    fontWeight: 700,
-    color: '#0F172A',
-    display: 'block',
-    lineHeight: '1.2',
-  },
-  appSubtitle: {
-    fontSize: '12px',
-    color: '#64748B',
-    display: 'block',
   },
   actionRow: {
     display: 'flex',

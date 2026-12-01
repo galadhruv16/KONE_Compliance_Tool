@@ -162,6 +162,36 @@ This file prevents repeated reconsideration of settled choices and helps future 
 - **Affected documents:** `PRD.md`, `SYSTEM_DESIGN.md`, `SECURITY.md`, `IMPLEMENTATION_PLAN.md`, `TESTING.md`
 - **Approval:** Approved by project owner (2026-11-25)
 
+### DEC-012: Dual-Branch Entry Flow & Isolated Project Workspaces for Compare GADs
+
+- **Status:** Accepted
+- **Date:** 2026-12-01
+- **Context:** The GAD comparison workflow operates differently from the stateless TDS ↔ KTOC check (`DEC-003`). Engineers manage multi-page compiled drawings per building contract/project, upload two PDFs inside that project context, review/adjust elevator & sheet mappings (due to unequal page counts, `"Similar To"` collapsed views, and combined/split floor charts) before launching diffing, and inspect/sign off MS2 impacts over time. Additionally, the landing page should clearly ask *"What do you want to do?"* with separate options for **Compare GADs** and **Compare KTOC Document with TDS**.
+- **Decision:**
+  1. Separate the application at root `/` into two distinct branches: **Branch A (`Compare KTOC Document with TDS`, remaining stateless per `DEC-003`)** and **Branch B (`Compare GADs`, organized as isolated per-project workspaces)**.
+  2. Implement GAD project workspaces using isolated local filesystem directories (`backend/workspaces/<projectId>/`, strictly gitignored) storing project JSON state, manually uploaded PDFs, page thumbnails, verified `mapping.json`, cropped proof images, and human sign-off records—avoiding an external database server.
+  3. Enforce an explicit **Interactive Elevator & Document Mapping Gate (`GAD-F6`)** before comparison runs so engineers confirm/adjust discovered lifts, page links, and `"Similar To"` inheritance rather than relying on fragile automated guesses.
+- **Alternatives considered:** Adding PostgreSQL/SQLite (unnecessary operational complexity for single-workstation local deployment); keeping GADs stateless in HTTP memory (forces re-upload/re-mapping on every refresh and loses MS2 review sign-offs).
+- **Reasoning:** Matches real engineering workflow per contract, preserves Branch A stability, eliminates unverified sheet-pairing hallucinations, and avoids database infrastructure.
+- **Consequences:** Requires explicit workspace CRUD lifecycle (`create`, `list`, `load`, `delete`), `projectId` path-traversal hardening in `SECURITY.md`, and gitignoring `backend/workspaces/`.
+- **Affected documents:** `PRD.md`, `SECURITY.md`, `IMPLEMENTATION_PLAN.md`, `SYSTEM_DESIGN.md`, `API_DESIGN.md`
+- **Approval:** Approved by project owner (2026-12-01)
+
+### DEC-013: Bounded POC Laptop Vision Adapter vs. Offline Production Default
+
+- **Status:** Accepted
+- **Date:** 2026-12-01
+- **Context:** Development and testing occur entirely on a CPU-only laptop (`16 GB` RAM, `~3.7 GB` typical free headroom) with ₹0 software budget and no immediate GPU/RAM upgrade until POC accuracy is proven to management. VariPDM Supply-Line PDFs store spec values and tables primarily as vector strokes (`4,400–27,000+` paths/page) rather than selectable text, while Customer-Approved PDFs are `PURE_SCAN_NO_TEXT` raster scans with handwritten markups and black-ink cross-outs.
+- **Decision:**
+  1. Run all PDF rendering, vector geometry inspection, page rotation/deskew, admin-page filtering, OpenCV colored-ink/cross-out detection, region cropping, Noise Masking (`X3/Y4` grids & seals), and printed-table `RapidOCR` **100% locally and offline on CPU (`₹0`)**.
+  2. Isolate handwritten-markup interpretation behind a pluggable `VisionReader` interface that defaults strictly to offline local execution (`OFFLINE_STRICT=true`, preserving `DEC-009`).
+  3. Allow an explicit developer-only POC test configuration (`POC_ALLOW_EXTERNAL_VISION=false` by default) exclusively for cropped, header-stripped/non-confidential handwriting test patches on the development laptop to prove feasibility prior to hardware approval. Confidential customer sheets must never leave the local machine unless sanitized/redacted or explicitly cleared.
+- **Alternatives considered:** Running multi-GB Vision-Language Models directly on 3.7 GB free RAM (risks OOM crashes or severe slowdowns); silently skipping handwritten regions (violates `DEC-011`).
+- **Reasoning:** Separates deterministic local CV/OCR (`90%+` of the pipeline, offline and free) from the handwriting reader slot, letting the developer validate end-to-end accuracy immediately on CPU without compromising `DEC-009` production guarantees.
+- **Consequences:** `VisionReader` must stay cleanly abstracted; low-confidence or disabled-vision handwritten crops automatically emit `REQUIRES_ENGINEERING_REVIEW` with high-res proof crops attached (`DEC-011`).
+- **Affected documents:** `PRD.md`, `SECURITY.md`, `IMPLEMENTATION_PLAN.md`
+- **Approval:** Approved by project owner (2026-12-01)
+
 ---
 
 ## Adding a Decision

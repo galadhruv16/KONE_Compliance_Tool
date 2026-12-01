@@ -1,4 +1,5 @@
 import React, { useState, useRef } from 'react';
+import { AppHeader } from '../components/AppHeader.js';
 
 export interface FileState {
   file: File | null;
@@ -10,7 +11,8 @@ export interface FileState {
 
 export const LandingPage: React.FC<{
   onStartComparison: (tdsFile: File, ktocFile: File) => void;
-}> = ({ onStartComparison }) => {
+  onSwitchMode?: () => void;
+}> = ({ onStartComparison, onSwitchMode }) => {
   const [tdsState, setTdsState] = useState<FileState>({ file: null, name: '', size: '', isValid: false });
   const [ktocState, setKtocState] = useState<FileState>({ file: null, name: '', size: '', isValid: false });
   const [isTdsDragging, setIsTdsDragging] = useState(false);
@@ -73,22 +75,12 @@ export const LandingPage: React.FC<{
 
   return (
     <div style={styles.container}>
-      {/* Top Header */}
-      <header style={styles.header}>
-        <div style={styles.headerInner}>
-          <div style={styles.brandRow}>
-            <img src="/assets/kone-logo.png" alt="KONE" style={styles.logo} />
-            <div style={styles.divider} />
-            <div>
-              <span style={styles.appTitle}>Specification Compliance Studio</span>
-              <span style={styles.appSubtitle}>Automated TDS ↔ KTOC Verification</span>
-            </div>
-          </div>
-          <div style={styles.headerRight}>
-            <span style={styles.statusBadge}>Ready</span>
-          </div>
-        </div>
-      </header>
+      <AppHeader
+        title="Specification Compliance Studio"
+        subtitle="Automated TDS ↔ KTOC Verification"
+        onSwitchMode={onSwitchMode}
+        rightContent={<span style={styles.statusBadge}>Ready</span>}
+      />
 
       {/* Main Split Studio Workspace */}
       <main style={styles.workspace}>
@@ -316,52 +308,6 @@ const styles: Record<string, React.CSSProperties> = {
     width: '100vw',
     backgroundColor: '#FFFFFF',
     overflow: 'hidden',
-  },
-  header: {
-    height: '64px',
-    borderBottom: '1px solid #E2E8F0',
-    backgroundColor: '#FFFFFF',
-    flexShrink: 0,
-    zIndex: 10,
-  },
-  headerInner: {
-    height: '100%',
-    padding: '0 28px',
-    display: 'flex',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-  },
-  brandRow: {
-    display: 'flex',
-    alignItems: 'center',
-    gap: '16px',
-  },
-  logo: {
-    height: '32px',
-    width: 'auto',
-    display: 'block',
-  },
-  divider: {
-    width: '1px',
-    height: '24px',
-    backgroundColor: '#E2E8F0',
-  },
-  appTitle: {
-    fontSize: '15px',
-    fontWeight: 700,
-    color: '#0F172A',
-    display: 'block',
-    lineHeight: '1.2',
-  },
-  appSubtitle: {
-    fontSize: '12px',
-    color: '#64748B',
-    display: 'block',
-  },
-  headerRight: {
-    display: 'flex',
-    alignItems: 'center',
-    gap: '12px',
   },
   statusBadge: {
     fontSize: '12px',

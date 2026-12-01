@@ -1,22 +1,37 @@
-# KONE TDS–KTOC Compliance Checker
+# KONE Compliance Tool (TDS–KTOC & GAD Checker)
 
 **Product Requirements Document (PRD)**
 
 | Attribute | Details |
 |---|---|
-| Project Name | KONE TDS–KTOC & Drawing Compliance Checker |
-| Document Version | 2.0 |
-| Status | Active — Expanded Full-Lifecycle Compliance Scope |
-| Product Type | Offline internal engineering compliance tool |
-| Primary Objective | Verify consistency across TDS, KTOC order forms, Supply-Line AutoCAD group PDFs, and Customer-Approved drawings (including MS2 material-order impact gating) |
-| Input Formats | Excel (`.xlsx`, `.xls`) and PDF (`.pdf` — vector CAD, Adobe text edits, and scanned/handwritten customer markups) |
-| Architecture | Offline local modular monolith (Zero third-party cloud APIs) |
-| Persistence | No database in MVP |
-| Primary Users | Authorized KONE engineering and process-improvement personnel |
+| Project Name | KONE Compliance Tool (`Branch A: TDS–KTOC` & `Branch B: Compare GADs`) |
+| Document Version | 3.0 |
+| Status | Active — Dual-Branch Architecture (Branch A Baseline Live; Branch B GAD Specification Active) |
+| Product Type | Internal engineering compliance & MS2 verification tool |
+| Primary Objective | Provide a single entry point ("What do you want to do?") routing engineers cleanly between **Compare GADs** (per-project workspaces) and **Compare KTOC Document with TDS** (stateless spec check) |
+| Input Formats | **Branch A:** Excel (`.xlsx`, `.xls`) + KTOC PDF (`.pdf`)<br>**Branch B:** Two compiled multi-page PDFs (Supply-Line VariPDM `.pdf` + Customer-Approved `.pdf`) |
+| Persistence | **Branch A:** Stateless (no database)<br>**Branch B:** Isolated per-project local filesystem workspaces (no external database server; gitignored) |
+| Primary Users | Authorized KONE engineering, layout, and process-improvement personnel |
 
 ---
 
-## 1. Product Overview
+## 0. Top-Level Entry Architecture ("What Do You Want To Do?")
+
+Instead of forcing all users directly onto the TDS + KTOC upload screen, the application root (`/`) presents a simple **Workflow Selector**:
+
+1. **Option 1 — Compare GADs (General Arrangement Drawings)** *(Branch B — Detailed in Part II)*:
+   - Opens an independent **Project Workspace Hub**.
+   - Engineers create/open an individual project workspace, manually upload the two compiled PDFs (Supply-Line VariPDM PDF + Customer-Approved PDF), verify/map elevators and sheets, run the comparison, inspect red-pen crops, and review the MS2 Gate verdict.
+2. **Option 2 — Compare KTOC Document with TDS** *(Branch A — Detailed in Part I)*:
+   - Opens the existing TDS ↔ KTOC split studio (`/ktoc-tds`) untouched, keeping existing API endpoints (`/api/v1/compliance/compare`) and deterministic spec comparison intact.
+
+> **Branch Separation Principle:** Branch A (`TDS–KTOC`) and Branch B (`Compare GADs`) are treated as **separate product branches** sharing only core shell navigation, upload safety guardrails, and logging standards. Changes to Branch B must never destabilize Branch A.
+
+---
+
+# PART I — BRANCH A: KTOC Document ↔ TDS Compliance Checker
+
+## 1. Product Overview (Branch A: TDS ↔ KTOC)
 
 ### 1.1 Problem Statement
 
@@ -83,7 +98,7 @@ For safety-critical or order-critical parameters, a high overall accuracy percen
 
 ### 3.1 In Scope
 
-**Workflow 1 (Baseline Implemented): TDS ↔ KTOC Order Form**
+**Branch A (Baseline Implemented): Compare KTOC Document with TDS**
 - Upload one Excel TDS and one KTOC PDF per comparison.
 - Validate file extensions, file sizes, and basic file readability.
 - Parse supported Excel workbook structures and KTOC order PDFs.
@@ -93,35 +108,27 @@ For safety-critical or order-critical parameters, a high overall accuracy percen
 - Display a summary and a detailed comparison table with Excel sheet/cell and PDF page traceability.
 - Allow the user to download/export a comparison report.
 
-**Workflow 2 (Top Priority Next Scope): Supply-Line Drawing PDF ↔ Customer-Approved Drawing PDF ("Red-Pen Checklist & MS2 Gate")**
-- Upload Rev 1 Supply-Line Drawing PDF(s) (per elevator group) and the corresponding Customer-Approved / Commented Drawing PDF(s).
-- Handle both re-saved Adobe text-edited PDFs and printed, handwritten, and scanned customer returns.
-- Tolerate asymmetric local layout adjustments (shifted views left/right, resized panels, updated abbreviation/revision tables and dates) via region/sheet-anchored comparison rather than naive whole-page pixel diffing.
-- Dynamically parse sheet structures (`G-SHEET`, `I-SHEET`, `LAYOUT_A_B`, and `FLOOR_CHART` including both combined charts and split-stop columns for subset lifts).
-- Output a per-group, per-elevator structured discrepancy / red-pen checklist with source sheet/page/lift traceability and cropped visual evidence.
-- Classify every discrepancy or markup under the Milestone 2 (`MS2` / `MS2D`) gate: `SUPPLY_LINE_IMPACT`, `LOCAL_CONSTRUCTION_ONLY`, or `REQUIRES_ENGINEERING_REVIEW`.
+**Branch B (Separate Product Branch — See Part II): Compare GADs (Supply-Line VariPDM PDF ↔ Customer-Approved PDF)**
+- Completely independent workflow entered via the top-level **Compare GADs** mode selector, featuring isolated per-project workspaces, manual two-file compiled PDF upload, an explicit Elevator & Document Mapping Gate prior to running comparison, red-pen/markup detection across vector and scanned drawings, and Milestone 2 (`MS2`) impact classification. See **Part II** for the complete feature-by-feature and sub-step specification (`GAD-F1` through `GAD-F10`).
 
-**Workflow 3 (Planned Next Scope): KTOC Order Form ↔ Supply-Line AutoCAD Drawing PDFs**
-- Upload one KTOC PDF and one or more multi-page AutoCAD Group PDFs (e.g., passenger, service, fire groups per tower).
-- Extract CAD nomenclature (`SH`, `PH`, `CH`, `BB`, `DD`, `WW`, `WD`, `LL`, `HH`, front wall, false ceiling, handrail codes, finishes, fixture codes) and floor-stop matrices.
-- Compare drawing specifications deterministically against agreed KTOC order parameters, dynamically aligning groups and elevator IDs.
+**Future Branch C (Planned Separate Scope — See Part III): KTOC Order Form ↔ Supply-Line AutoCAD Drawing PDFs**
+- Future alignment comparing KTOC order parameters against Supply-Line AutoCAD group PDFs (`G-SHEET`, `I-SHEET`, `LAYOUT_A_B`, `FLOOR_CHART`). See **Part III**.
 
 **Cross-Cutting Controls**
-- Operate **100% locally and offline** using free, open-source tools (`DEC-009`).
+- Operate **100% locally and offline** by default (`DEC-009`), with bounded POC test adapter rules defined in `DEC-013`.
 - Enforce a **Fail-Loudly accuracy guarantee (`DEC-011`)**: zero silent fallback to inferior engines; report explicit hardware, capability, or page-verification errors upfront rather than risking missed discrepancies.
 - Log processing events, warnings, and errors without exposing confidential document data.
-- Clean up temporary files after processing or session termination.
+- Keep Branch A temporary files cleaned up after processing, and keep Branch B project workspaces strictly local and gitignored (`DEC-012`).
 
-### 3.2 Out of Scope
+### 3.2 Out of Scope (Branch A: TDS ↔ KTOC)
 
-The application will not implement:
+Branch A will not implement:
 
-- **Any third-party cloud APIs, external LLMs, or cloud OCR** (e.g., Groq, Gemini, OpenAI) — strictly forbidden by corporate confidentiality & IT policy (`DEC-009`).
-- Silent degradation to low-recall CPU heuristics or inferior OCR engines when hardware or page quality prevents verified extraction (`DEC-011`).
-- Automated `.dwg` CAD file parsing (customer returns are always PDFs; PDF ↔ PDF is the unified format).
-- Automatic drawing/overlay of red-pen annotations onto output PDF files in the initial release (deferred until discrepancy detection accuracy is proven).
+- **Third-party cloud APIs** in production/confidential workflows (`DEC-009`).
+- Silent degradation to low-recall CPU heuristics or inferior OCR engines (`DEC-011`).
+- Automated `.dwg` CAD file parsing.
 - User registration, authentication, authorization, or role management.
-- A database or persistent order repository.
+- A database or persistent order repository for TDS ↔ KTOC runs (`DEC-003`; isolated project workspaces apply strictly to Branch B per `DEC-012`).
 - ERP integration or direct access to KTOC.
 - Automatic order modification, MS2 release punching, or supply-line submission.
 - Multi-user collaboration or concurrent review workflows.
@@ -411,45 +418,7 @@ The application must produce structured operational logs.
 - Logs distinguish extraction, mapping, normalization, and comparison failures.
 - A technical failure cannot be misrepresented as a compliant result.
 
-### FR-11: Drawing Group & Sheet Hierarchy Parsing (Workflows 2 & 3)
-
-The application must ingest multi-page AutoCAD-exported elevator group PDFs and customer-returned PDFs without hardcoded page indices or lift-prefix rules.
-
-**Requirements:**
-
-- Support multiple group PDFs per tower (e.g., passenger, service, fire elevator groups).
-- Dynamically classify sheets (`G-SHEET`, `I-SHEET`, `LAYOUT_A_B`, `FLOOR_CHART`) from title blocks and headers.
-- Parse both unified group floor charts and split/selective-stop floor charts where subsets of elevators skip specific floors.
-- Discover elevator identifiers and group names dynamically from document content.
-
-### FR-12: Asymmetric & Scanned Drawing Revision Diff ("Red-Pen Checklist")
-
-The application must compare Rev 1 Supply-Line Drawing PDFs against Customer-Approved Drawing PDFs to enumerate all discrepancies per group and per elevator.
-
-**Requirements:**
-
-- Support vector PDFs, basic Adobe text-edited PDFs, and printed/handwritten/scanned customer PDFs.
-- Tolerate local physical drawing adjustments (shifted views left/right, resized views, updated abbreviation tables, revision/date changes) using region-anchored comparison rather than naive full-page pixel matching.
-- Detect handwritten/redline markup regions on scanned pages using a benchmarked, verified local vision/OCR engine; if required accuracy or hardware capability (RAM/GPU) is unavailable or alignment fails on any page, **halt and display an explicit blocking error** rather than degrading to an inferior fallback (`DEC-011`).
-- Output a per-group, per-elevator discrepancy checklist linking each finding to its sheet, page, elevator(s), and visual/text evidence.
-
-### FR-13: MS2 Material-Order Impact Classification
-
-Every detected change between Supply-Line and Customer-Approved drawings must be evaluated for Milestone 2 (`MS2` / `MS2D`) material-order impact.
-
-**Requirements:**
-
-- Classify each discrepancy as `SUPPLY_LINE_IMPACT` (blocks MS2; notify factory/supply line — e.g., car height `CH`, door/wall finish, button/fixture changes), `LOCAL_CONSTRUCTION_ONLY` (local drawing/site adjustment only; does not alter ordered BOM — e.g., moving landing call station from left to right of door), or `REQUIRES_ENGINEERING_REVIEW` (blocks MS2 until engineer verifies).
-- Provide an overall MS2 Readiness Verdict without auto-punching or auto-approving MS2.
-
-### FR-14: KTOC ↔ Supply-Line AutoCAD Drawing Compliance
-
-The application must compare agreed KTOC Order Form specifications against Supply-Line AutoCAD group PDFs.
-
-**Requirements:**
-
-- Parse CAD nomenclature (`SH`, `PH`, `CH`, `BB`, `DD`, `WW`, `WD`, `LL`, `HH`, front wall, false ceiling, handrail codes, finishes) and floor charts.
-- Surface code-standard differences (such as IS vs. EN passenger calculations) as explicit review items unless an approved equivalence rule is enabled.
+> **Branch B & Branch C Requirements Moved to Separate Sections:** All General Arrangement Drawing (`Compare GADs`) project workspace, mapping, red-pen detection, and MS2 gate requirements are specified in **Part II (Branch B: Features `GAD-F1` through `GAD-F10`)**. Future KTOC ↔ AutoCAD verification requirements are documented in **Part III (Future Branch C: `FR-14`)**.
 
 ---
 
@@ -894,10 +863,6 @@ The following items must be resolved using the actual documents and organization
 - [ ] Should report export support Excel, CSV, or both?
 - [ ] What upload size and processing-time limits are appropriate?
 - [ ] What document cleanup and retention policy is required?
-- [ ] Representative sample project documents (Supply-Line Group PDFs, handwritten/scanned Customer-Approved PDFs, and matching KTOC PDF) to validate sheet layouts and CAD nomenclature.
-- [ ] Approved KONE MS2 impact matrix defining which parameter/component categories trigger `SUPPLY_LINE_IMPACT` vs. `LOCAL_CONSTRUCTION_ONLY`.
-- [ ] Approved rule for regional code-standard differences (e.g., IS vs. EN passenger count equivalences).
-- [ ] Verified local vision/OCR accuracy benchmarks and explicit hardware requirements (GPU/RAM upgrade justification if CPU-only ~30% free RAM on 16 GB cannot guarantee zero missed discrepancies on scanned drawings).
 
 No unverified technical mapping or engineering tolerance should be promoted into a production rule merely to make the first version appear complete.
 
@@ -909,13 +874,363 @@ No unverified technical mapping or engineering tolerance should be promoted into
 2. **Deterministic comparison:** The same normalized inputs and rules must produce the same result.
 3. **Traceability:** Every result should be explainable using source values, mapping rules, and comparison rules.
 4. **Separation of concerns:** Parsing, mapping, normalization, comparison, presentation, and logging must remain independent.
-5. **Minimal infrastructure:** No database or distributed architecture unless a demonstrated requirement justifies one.
+5. **Minimal infrastructure:** No external database server or distributed architecture; Branch A remains stateless (`DEC-003`), while Branch B uses lightweight isolated per-project local filesystem workspaces (`DEC-012`).
 6. **Human oversight:** The tool assists engineering verification; it does not replace approval authority.
 7. **Privacy by design:** Process only what is required and avoid unnecessary document retention.
 8. **Test real documents:** The actual TDS and KTOC layouts determine implementation details, not assumptions made during initial planning.
 
 ---
 
-**Next engineering artifact:** `API_DESIGN.md`
+**Next engineering artifact (Branch A):** `API_DESIGN.md`
 
-The API design will translate this PRD into concrete endpoints, request and response schemas, validation rules, error contracts, and comparison result types.
+The API design translates Branch A into concrete endpoints, request and response schemas, validation rules, error contracts, and comparison result types.
+
+---
+
+# PART II — BRANCH B: Compare GADs (Supply-Line VariPDM PDF ↔ Customer-Approved PDF)
+
+> **Why Separate:** Branch B (`Compare GADs`) is a fundamentally distinct engineering workflow from Branch A (`TDS ↔ KTOC`). Rather than a stateless one-shot Excel-vs-PDF check, **Compare GADs** operates around **isolated per-project workspaces**, manual upload of **two compiled multi-page PDF packets**, an explicit **human-verified Elevator & Document Mapping Gate** before running the comparison, vector/scan markup hunting, and **Milestone 2 (`MS2` / `MS2D`) material-order impact classification**.
+
+---
+
+## B.1 Branch Overview, Scope & Real-World Document Constraints
+
+### B.1.1 High-Level User Flow (`Compare GADs`)
+1. Open KONE Compliance Tool home screen (**"What do you want to do?"**) -> select **Compare GADs**.
+2. Land on the **GAD Project Workspace Hub** -> **Create a New Project** (or open an existing project workspace).
+3. Inside the project workspace, **manually upload two compiled PDFs**:
+   - **File 1:** Supply-Line (SL) compiled GAD PDF downloaded from VariPDM.
+   - **File 2:** Customer-Approved compiled GAD PDF containing written changes, red-pen markups, crossed-out specs, or Adobe annotations.
+4. System runs **Page Triage & Pre-Processing** (rotates/deskews scans, identifies and separates non-drawing admin pages into a reviewable skipped tray, classifies drawing sheet types, discovers elevators/groups).
+5. **Interactive Elevator & Document Mapping Step (Mandatory Gate before Diff):** User sees the discovered elevators, groups, paired SL ↔ Approved sheets/views, `"Similar To"` collapsed rules, and combined/split Floor Chart links—and confirms or adjusts mappings before starting comparison.
+6. System runs **Region-Anchored Extraction, Red-Pen Markup Hunting & Fleet Normalization** (preserving per-lift exceptions and page count asymmetries).
+7. System outputs the **MS2 Red-Pen Checklist Dashboard** with side-by-side zoomed SL vs. Approved visual crops, floor-chart diff matrix, human verification/sign-off controls, and report export.
+
+### B.1.2 Real-World File Encodings Observed in Reference Projects
+Every requirement in Branch B is grounded in actual project packets:
+- **VariPDM Supply-Line PDFs** (`VariPDM Document Converter (dwg -> pdf)`, `Producer="Acme CAD Converter"`): Pages often contain only ~7–13 embedded text strings while dimensions, spec tables, and title blocks are drawn as **4,400–27,000+ vector stroke paths** (requiring high-DPI region rendering + local OCR rather than naive `pdf-parse`).
+- **AutoCAD Exported PDFs** (`pdfplot16.hdi`): Often embed selectable CAD strings inside `Square` annotations authored as `AutoCAD SHX Text` alongside vector geometry.
+- **Digital Adobe Edited PDFs**: Contain native `FreeText`, `Ink`, or markup annotations that can be extracted directly along with their coordinates.
+- **Customer-Approved Scanned PDFs** (`PURE_SCAN_NO_TEXT`, e.g., Canon office scanners): `0` searchable text characters, mixed `90°` landscape/portrait rotations, non-drawing pages mixed into the packet, blue/red/magenta pen handwriting, black-ink cross-outs (`"remove"` scratched out + `"To Keep"`), circled values (`1500 BB`, `1800 DD`), highlighter ticks, and contractor stamps/grid bubbles (`X3`/`Y4`, `L&T` seal, `LODHA DMS`).
+
+### B.1.3 Explicit Step A Scope & Exclusions
+- **Compiled PDF Rule:** Each upload slot accepts **one compiled multi-page PDF** covering the project/tower/group scope (no batching loose single-sheet files in Step A).
+- **Ignore Raw AutoCAD Binaries (`.dwg`):** `.dwg` parsing is excluded from Step A (`DEC-010`).
+- **Skip Non-Drawing Administrative Pages:** Emails, cover letters, and Shop Drawing Submittal (`SDS`) forms mixed into approved returns must be automatically separated out of comparison with an inspectable skip tray.
+- **No Auto-Drawing on Output PDFs Yet:** Rendering red-pen markup vectors directly onto exported PDF drawings remains excluded until detection accuracy is validated (`DEC-010`).
+- **KTOC ↔ GAD Alignment Excluded:** Cross-checking KTOC order forms against AutoCAD drawings belongs to Future Branch C (**Part III**).
+- **No Dedicated GPU Hardware Assumed:** All development and Step A validation targets a CPU-only laptop (`16 GB` RAM, `~3–4 GB` free headroom) with ₹0 software licensing cost.
+
+---
+
+## B.2 Feature-by-Feature & Sub-Step Breakdown (`GAD-F1` to `GAD-F10`)
+
+Each feature below is structured as small, independently buildable and testable increments to prevent scope creep and AI hallucinations during implementation.
+
+---
+
+### Feature GAD-F1: Top-Level Platform Home ("What Do You Want To Do?")
+
+**Goal:** Introduce a clean two-path decision hub above the existing TDS–KTOC app so engineers explicitly select their workflow.
+
+- **Sub-step `GAD-F1.1` — Mode Selector Landing Route (`/`)**
+  - Replace direct TDS+KTOC intake at `/` with a focused, low-clutter launcher titled *"What do you want to do?"*.
+  - Present two clear action cards in plain engineering language (zero developer jargon or internal security/hash text):
+    1. **Compare GADs** — Compare compiled Supply-Line VariPDM PDF against Customer-Approved red-pen PDF inside a Project Workspace (`MS2` / Red-Pen Checklist).
+    2. **Compare KTOC Document with TDS** — Compare Customer Excel TDS workbook against KONE KTOC PDF.
+  - Route **Compare GADs** -> `/gads` and **Compare KTOC Document with TDS** -> `/ktoc-tds`.
+
+- **Sub-step `GAD-F1.2` — Shared Minimal Shell & Navigation**
+  - Preserve KONE branding, visual design language, crisp contrast, and non-distorted logo header across `/`, `/ktoc-tds`, and `/gads`.
+  - Provide a clean breadcrumb / **"Switch Mode"** back link in the header so engineers can return to *"What do you want to do?"* cleanly.
+
+- **Sub-step `GAD-F1.3` — Branch A Regression Verification**
+  - Ensure all existing TDS ↔ KTOC APIs (`POST /api/v1/compliance/compare`), Excel/PDF parsers, and Results Dashboard behavior at `/ktoc-tds` operate identically to baseline with zero regressions.
+
+- **Acceptance Criteria:**
+  - Opening the app shows both workflow choices cleanly above the fold.
+  - Clicking **Compare KTOC Document with TDS** runs a full TDS↔KTOC comparison unchanged.
+  - Clicking **Compare GADs** opens an isolated GAD Project Hub without loading TDS/KTOC UI state.
+
+---
+
+### Feature GAD-F2: Individual GAD Project Workspaces (Create, List, Isolate, Delete)
+
+**Goal:** Give every building/contract order its own persistent local workspace so uploaded PDFs, elevator mappings, crops, and MS2 decisions stay organized per project without requiring a database server.
+
+- **Sub-step `GAD-F2.1` — Local Project Workspace Storage Engine**
+  - Store workspaces on local disk under a strictly gitignored directory (e.g., `backend/workspaces/<projectId>/`) containing:
+    - `workspace.json` (project metadata, upload inventory, page triage states, status, timestamps)
+    - `files/` (`sl.pdf`, `approved.pdf` stored under fixed safe filenames)
+    - `pages/` (cached normalized preview thumbnails & page orientation metadata)
+    - `mapping.json` (confirmed elevator & document map)
+    - `crops/` & `results.json` (cropped evidence PNGs, findings, and engineer sign-off state)
+  - Enforce strict `projectId` validation and path-traversal guards (`SECURITY.md`).
+
+- **Sub-step `GAD-F2.2` — Project Workspace CRUD APIs**
+  - `GET /api/v1/gads/projects` — List all workspaces with summary metadata and current workflow stage (`CREATED`, `FILES_UPLOADED`, `TRIAGED`, `MAPPED`, `COMPARED`).
+  - `POST /api/v1/gads/projects` — Create a new workspace (`projectName`, optional `towerOrScope`, `referenceNo`).
+  - `GET /api/v1/gads/projects/:projectId` — Fetch full workspace state.
+  - `DELETE /api/v1/gads/projects/:projectId` — Recursively clean up the workspace folder from disk.
+
+- **Sub-step `GAD-F2.3` — GAD Project Hub UI (`/gads`)**
+  - Display list of existing project workspaces, creation form/modal, stage indicator badge, MS2 summary pill (once compared), *"Open Workspace"* action, and confirmation-guarded *"Delete"* action.
+
+- **Acceptance Criteria:**
+  - Two distinct projects (e.g., *Project Alpha* and *Project Beta*) remain 100% isolated on disk and in the UI.
+  - Refreshing the browser preserves the active project state cleanly.
+  - Workspace files remain completely untracked by Git.
+
+---
+
+### Feature GAD-F3: Manual Dual Compiled PDF Upload (Inside a Project Workspace)
+
+**Goal:** Allow an engineer inside a project workspace to manually upload and validate the two compiled PDF packets.
+
+- **Sub-step `GAD-F3.1` — Dual Compiled PDF Upload Endpoints**
+  - Add workspace upload endpoint (`POST /api/v1/gads/projects/:projectId/files`) accepting two explicit slots (`slPdf` and `approvedPdf`, uploaded together or individually/replaced cleanly).
+  - Validate `%PDF-` magic bytes, non-zero byte length, readable page tree, non-encrypted state (or return actionable password-locked PDF error), and configurable max upload size.
+
+- **Sub-step `GAD-F3.2` — Initial PDF Technical Inventory**
+  - Read total page count, page sizes/orientations, producer metadata (e.g., `Acme CAD Converter` / VariPDM, `pdfplot16.hdi` AutoCAD, scanner producer), presence of native text vs `AutoCAD SHX Text` vs digital Adobe annotations vs pure raster scan.
+  - Generate lightweight low-res page thumbnails asynchronously/batched so the UI displays page strips smoothly without spiking laptop RAM.
+
+- **Sub-step `GAD-F3.3` — Project Upload Stage UI**
+  - Show clear two-column upload cards inside the project workspace (**1. Supply-Line Compiled PDF (VariPDM)** vs. **2. Customer-Approved Compiled PDF**), displaying filename, total pages, file size, replace button, and **"Analyze & Map Pages"** action button.
+  - Prevent advancing to triage/mapping until both valid PDFs are present.
+
+- **Acceptance Criteria:**
+  - Rejects non-PDF files (including renamed `.dwg`/`.xlsx`/images), 0-byte files, and corrupt/encrypted PDFs with plain-English errors.
+  - Replacing either PDF inside a project automatically invalidates stale downstream mapping/comparison state inside that project.
+
+---
+
+### Feature GAD-F4: Page Pre-Processing, Orientation Fix & Admin-Page Filtering
+
+**Goal:** Automatically straighten crooked/rotated scans and remove non-drawing administrative pages (Step A exclusion) before elevator discovery and matching run.
+
+- **Sub-step `GAD-F4.1` — Scan Rotation & Skew Normalization**
+  - For scanned (`PURE_SCAN_NO_TEXT`) pages in the Customer-Approved PDF, detect coarse rotation (`0°`, `90°`, `180°`, `270°` — catching sideways scans like `SDS` sheets or sideways title blocks) and fine scanner skew angle via OpenCV.
+  - Store `normalizedRotationDeg` and `skewDeg` per page in `workspace.json` without mutating the uploaded PDF binary.
+
+- **Sub-step `GAD-F4.2` — Non-Drawing Admin Page Classifier**
+  - Classify each page in both PDFs into `CAD_DRAWING`, `ADMIN_NON_DRAWING` (e.g., scanned emails, cover letters, Shop Drawing Submittal `SDS` cover forms, blank/divider pages), or `FINISHES_OR_SUPPLEMENTAL` (e.g., visual interior/finish spec slides or standalone `M-` mechanical sheets) using title-block frame detection, CAD line-density metrics, aspect ratio, and header keywords.
+  - Mark `ADMIN_NON_DRAWING` pages `skipped = true` by default so they never participate in drawing diffing.
+
+- **Sub-step `GAD-F4.3` — Skipped Admin Pages Review Tray (Manual Override)**
+  - Surface a clean **"Skipped Admin / Non-Drawing Pages (X)"** drawer inside the workspace showing thumbnails + detected skip reason.
+  - Allow the engineer to override (`"Include as Drawing"` or `"Skip Page"`) before locking the document map.
+
+- **Acceptance Criteria:**
+  - `90°` rotated drawing pages render upright during downstream cropping and UI inspection.
+  - Cover emails and `SDS` submittal pages are excluded automatically without breaking sheet alignment, while remaining visible for human override.
+
+---
+
+### Feature GAD-F5: Dynamic Sheet Classification & Elevator / Group Discovery
+
+**Goal:** Inspect every active drawing page across both packets to determine what sheet it is, which elevators it belongs to, and whether any `"Similar To"` collapsing rules exist.
+
+- **Sub-step `GAD-F5.1` — Hybrid VariPDM + AutoCAD + Scan Header Reader**
+  - Extract page title block, top sheet header, and annotation streams using:
+    - Embedded PDF text + `AutoCAD SHX Text` / Adobe `FreeText` annotations where available.
+    - High-DPI title-block & caption cropping + local `RapidOCR` when VariPDM stroke paths (`4,400–27,000+` paths) or `PURE_SCAN_NO_TEXT` raster scans hide selectable strings.
+
+- **Sub-step `GAD-F5.2` — Sheet Type & Group Metadata Extraction**
+  - Tag every active page with:
+    - `sheetCategory`: `G_SHEET`, `I_SHEET`, `LAYOUT_A_SHEET`, `LAYOUT_B_SHEET`, `FLOOR_CHART`, or `UNKNOWN_NEEDS_REVIEW`.
+    - `sheetCode`: e.g., `G-1`, `A-1`, `B-2`, `I-1`, `Page X of Y`.
+    - `towerOrGroupTag`: dynamically discovered (e.g., `Tower 3`, `PE1–PE6`, `FE01`, `TE1–TE6`, `GL5–GL8`, `A1–A4` — zero hardcoded lift prefixes).
+    - `elevatorIdsCovered`: explicit list of lift IDs named on that sheet.
+    - `revisionTag`: sheet revision marker if readable.
+
+- **Sub-step `GAD-F5.3` — `"Similar To"` & Per-Lift Exception Caption Parser**
+  - Parse group/equivalence captions such as `"TE1 to TE6 all elevators have this same view"`, `"PL02 is Similar Elevator OF PL01"`, `"Same as PE1"`, or `"MIRROR"`.
+  - Detect inline exception phrases (e.g., `"Fireman Switch keep on TB-G2 only"`, `"PE04 different capacity"`), marking affected pages with exception flags for the Mapping Gate.
+
+- **Acceptance Criteria:**
+  - Works without hardcoded elevator prefixes (`C-`, `PE`, `TE`, `GL`, etc.).
+  - Distinguishes `G-1`, `I-1`, `A-n`, `B-n`, and `FLOOR_CHART` pages dynamically on both VariPDM vector PDFs and customer-scanned PDFs.
+
+---
+
+### Feature GAD-F6: Interactive Elevator & Document Mapping Gate (Pre-Comparison Verification)
+
+**Goal:** Explicitly show the engineer how elevators, views, and sheets from SL and Approved PDFs align—including unequal pages, `"Similar To"` expansions, and combined/split Floor Charts—and require confirmation before comparison starts.
+
+- **Sub-step `GAD-F6.1` — Dynamic Alignment Proposal Engine**
+  - Match SL pages ↔ Approved pages using `(Tower/Group, Sheet Category/Code, Lift IDs)` instead of page index.
+  - Generate three structured alignment views:
+    1. **Elevator Inventory Matrix:** Every elevator discovered in SL vs. Approved (`Matched`, `SL Only`, `Approved Only`).
+    2. **Sheet-to-Sheet / View-to-View Pairing Table:** Proposed SL page(s) ↔ Approved page(s), including **1-to-Many `"Similar To"` links** (e.g., 1 Approved collapsed sheet mapped to 6 SL per-elevator views) and **Combined ↔ Split Floor Chart** links (1 combined schedule mapped to N per-lift floor chart pages).
+    3. **Unmatched Sheet Alerts:** Any SL page lacking an Approved match (or extra Approved sheet lacking an SL baseline) highlighted explicitly (`DEC-011`).
+
+- **Sub-step `GAD-F6.2` — Interactive Mapping Workbench UI**
+  - Inside the Project Workspace (after upload & triage, *before* comparison), render the **Elevator & Document Mapping Screen**:
+    - Left-to-right visual thumbnails of proposed SL ↔ Approved page pairs.
+    - Editable controls to reassign a page to a different elevator/sheet, apply/clear `"Similar To"` inheritance (`TE1–TE6` / `"MIRROR"`), link combined vs. split floor chart pages, or mark an extra/missing page as intentionally omitted vs. MS2 blocker.
+    - Clear primary CTA: **"Confirm Mapping & Start Comparison"**.
+
+- **Sub-step `GAD-F6.3` — Lock & Persist `mapping.json`**
+  - Save the user-confirmed mapping into the project workspace (`mapping.json`) so the comparison engine executes strictly on verified relationships (eliminating AI mapping guesses).
+
+- **Acceptance Criteria:**
+  - Handles unequal page counts cleanly (e.g., 5-page SL vs 7-page Approved, or 25-page SL vs 16-page Approved).
+  - User can resolve or confirm every unmapped/collapsed sheet visually before running the diff.
+
+---
+
+### Feature GAD-F7: Structured Drawing Spec & Floor-Chart Extraction (SL + Approved)
+
+**Goal:** Extract deterministic numerical parameters, hardware codes, and landing schedules from both packets cleanly per mapped page/view.
+
+- **Sub-step `GAD-F7.1` — Region-Anchored CAD Table & Dimension Extractor**
+  - On `G-SHEET`, `LAYOUT_A_SHEET`, `LAYOUT_B_SHEET`, and `I-SHEET`:
+    - Locate Specification Tables, Clearances boxes (`SH`, `PH`, `CH`), Car/Shaft plan callouts (`WW`, `WD`, `BB`, `DD`, `LL`, `HH`), Door/Wall Finishes, False Ceiling, Handrail codes (e.g., `H64R`), Coping/Fireman Switch notes, COP/LOP/DOP callouts, and Equipment Headers (`PE04` exceptions).
+    - Crop cells cleanly and extract via `AutoCAD SHX Text` / vector crop `RapidOCR` (SL) + Adobe annotations / crop OCR (Approved).
+
+- **Sub-step `GAD-F7.2` — Combined & Split Floor-Chart Matrix Parser**
+  - Detect tabular floor-stop grids whether single combined (`1 chart/page` covering `PE1–PE6`) or multi-chart split (`3 charts/page` or separate pages per elevator).
+  - Normalize into unified per-lift records:
+    - Lift ID, Total Stops,
+    - Per-floor Stop Number, Floor Marking (`0` vs `G`, skipped floors `0,1~26,28~43`), Served Sides (`A` / `C`), Floor-to-Floor Slab Distance (`mm`), Cumulative Travel / Level (`mm`),
+    - Landing Call/Indicator Assignments (`LCS`, `HLI`, `FRD`, `DOP`).
+
+- **Sub-step `GAD-F7.3` — Digital Adobe Annotation Extractor**
+  - When the Approved PDF contains digital PDF annotations (`FreeText`, `Ink`, `Square`, `Highlight`, `StrikeOut`), extract author, timestamp, annotation rectangle `(x, y, w, h)`, text comment, and nearest underlying CAD label anchor.
+
+- **Acceptance Criteria:**
+  - Accurately parses VariPDM stroke-path tables without relying on absent selectable PDF text layers.
+  - Produces identical normalized `FloorChartMatrix` shapes regardless of whether source PDFs use combined or split floor charts.
+
+---
+
+### Feature GAD-F8: Scanned Red-Pen Markup Hunting & Pluggable `VisionReader`
+
+**Goal:** Reliably find every handwritten comment, circle, cross-out, or redline on scanned Customer-Approved drawings while ignoring stamps/grids, capture zoomed proof crops, and read edits accurately within laptop constraints.
+
+- **Sub-step `GAD-F8.1` — Non-Comment Stamp & Grid Noise Filter**
+  - Detect and mask static engineering grid axis bubbles (`X3`, `Y4`), border frames, and known approval/DMS stamps (`L&T` circular stamps, `LODHA DMS`, revision date stamps) so they do not flood results as false red-pen findings.
+
+- **Sub-step `GAD-F8.2` — Dual Ink + Cross-Out Change Detector**
+  - **Color Ink Mask (OpenCV HSV):** Detect blue, red, and magenta pen annotations, bubbles, clouds, arrows, and highlighter ticks.
+  - **Region-Anchored Structural Diff:** Align each mapped view locally (per `DOMAIN_RULES` §13.4 — tolerating shifted/resized views or altered abbreviation boxes) against its SL counterpart to catch black-pen additions and scratched-out text (`"remove"` crossed out + `"To Keep"` handwritten beside it).
+
+- **Sub-step `GAD-F8.3` — Context-Padded Visual Evidence Cropping**
+  - Merge overlapping ink/diff contours into discrete semantic change regions and export padded PNG crops (capturing both the handwritten markup and adjacent printed CAD context anchor, e.g., `BB` / `DD` / `FIREMAN'S LIFT SWITCH`) into the project's `crops/` folder, alongside matching SL reference crops.
+
+- **Sub-step `GAD-F8.4` — Modular `VisionReader` Interface (CPU OCR + Opt-In POC Adapter)**
+  - Run local CPU `RapidOCR` first on clean/printed text regions (`₹0`, offline).
+  - Route messy handwriting, crossed-out overrides, arrows, and cross-sheet pointer text through an abstract `VisionReader` interface:
+    - **Default Mode (`OFFLINE_STRICT=true` per `DEC-009`):** Local OCR / local `127.0.0.1` open-source VLM if workstation hardware supports it cleanly (`~6–8 GB` free RAM).
+    - **POC Developer Test Adapter (`DEC-013`):** Optional explicitly toggled free-tier Vision API adapter strictly for redacted/cropped non-identifying POC test patches on CPU-only development laptops (`Ryzen 5`, `~3.7 GB` free RAM), storing no client headers/project names in API payloads.
+  - **Fail-Loudly Rule (`DEC-011`):** Whenever handwriting cannot be verified confidently (low OCR confidence or offline VLM unavailable), **never silently pass**—emit `REQUIRES_ENGINEERING_REVIEW` with the high-res crop attached.
+
+- **Acceptance Criteria:**
+  - Captures colored ink notes, highlighter ticks, circled values, and black-ink cross-outs (`"remove"` -> `"To Keep"`) cleanly.
+  - Attaches readable SL + Approved crop image pairs for 100% of detected markups.
+
+---
+
+### Feature GAD-F9: Fleet Normalization, Deterministic Diff & MS2 Gate Engine
+
+**Goal:** Turn extracted SL data, Approved data, Floor Charts, and detected Red-Pen crops into an exhaustive, elevator-by-elevator discrepancy list with deterministic MS2 release classification.
+
+- **Sub-step `GAD-F9.1` — Virtual Fleet Hydration & Per-Lift Exceptions**
+  - Expand verified `"Similar To"` / group sheets (`TE1–TE6`, `PL02 similar to PL01`, `MIRROR`) into individual virtual per-elevator baselines/approved models.
+  - Overlay explicit per-elevator overrides (e.g., `Fireman Switch keep` on one car vs `remove` on three others; different rated capacity on `PE04`) so overrides win cleanly over group defaults.
+
+- **Sub-step `GAD-F9.2` — Three-Layer Deterministic Diff Engine**
+  - **Layer 1 (Spec & Clearance Diff):** Compare numeric/coded parameters (`SH`, `PH`, `CH`, `WW/WD`, `BB/DD`, `LL/HH`, capacity, speed, doors, finishes, fixtures) with explicit unit normalization.
+  - **Layer 2 (Floor-Chart Matrix Diff):** Diff every stop/floor per elevator (stop count, `0 -> G` renames, skipped floor sequences `0,1~26,28~43`, slab heights `mm`, served sides, `LCS/HLI/FRD/DOP`).
+  - **Layer 3 (Markup & Missing Sheet Findings):** Attach every verified Adobe annotation, ink/cross-out red-pen crop, cross-sheet pointer note (`"Comments as per Tower A"`, `"Refer comments on sheet 6 of 16"`), and unmatched mapped sheet.
+
+- **Sub-step `GAD-F9.3` — Deterministic MS2 Gate Rule Engine**
+  - Classify every finding strictly per `DOMAIN_RULES.md` Section 14 (`DEC-010`, `DEC-011`):
+    - **`SUPPLY_LINE_IMPACT` (Blocks MS2 / `MS2D`)** — structural shaft/car dimensions (`SH`, `PH`, `CH`, `WW`, `WD`, `BB`, `DD`), stops/floor heights, rated speed/load, car/door finishes, ceiling, handrail, COP/LOP/DOP models, Fireman Switch add/keep/remove.
+    - **`LOCAL_CONSTRUCTION_ONLY` (Does Not Block MS2)** — site execution notes or left/right positioning changes with identical factory hardware/BOM.
+    - **`REQUIRES_ENGINEERING_REVIEW` (Blocks MS2 Until Human Sign-Off)** — low-confidence handwriting, ambiguous arrow/cross-out, unresolved cross-sheet note, unmapped hardware code, or unmatched SL page.
+
+- **Acceptance Criteria:**
+  - Identical inputs + identical `mapping.json` produce identical JSON discrepancy & MS2 verdicts every run.
+  - Zero findings with unreadable ink or unmatched SL sheets can ever auto-classify as `LOCAL_CONSTRUCTION_ONLY`.
+
+---
+
+### Feature GAD-F10: MS2 Red-Pen Review Dashboard, Sign-Off & Export
+
+**Goal:** Give engineers a single visual workspace screen to verify every finding side-by-side, record sign-offs inside the project, and export the final Red-Pen Checklist.
+
+- **Sub-step `GAD-F10.1` — MS2 Readiness Summary Banner**
+  - Top banner displaying explicit release verdict: **`MS2 BLOCKED (X Supply-Line Impacts, Y Review Required)`** vs **`READY FOR MS2 (Local Notes Only)`** plus skipped-admin-page count and `"Similar To"` expansion notice.
+
+- **Sub-step `GAD-F10.2` — Per-Group & Per-Elevator Filter Controls**
+  - Filter findings by Impact Category (`SUPPLY_LINE_IMPACT`, `LOCAL_CONSTRUCTION_ONLY`, `REQUIRES_ENGINEERING_REVIEW`), Sheet Type (`G-SHEET`, `I-SHEET`, `LAYOUT_A_B`, `FLOOR_CHART`), Sign-Off State, or individual Lift ID (`PE01`…`PE06`, `FE01`, etc.).
+
+- **Sub-step `GAD-F10.3` — Side-by-Side Visual Crop Proof Cards**
+  - Each card shows:
+    - Sheet & Page traceability (`SL Page` vs `Approved Page`, affected Lift IDs).
+    - **Left Image:** Zoomed SL reference region.
+    - **Right Image:** Zoomed Approved red-pen crop (click-to-enlarge modal for inspection).
+    - Extracted SL Value vs Approved/Markup Text, MS2 tag, and classification rationale.
+
+- **Sub-step `GAD-F10.4` — Interactive Floor-Chart Diff Matrix View**
+  - Dedicated tab rendering unified vs. per-lift floor stops with color-highlighted differences (floor marks, slab heights `mm`, served sides, skipped floors, landing devices).
+
+- **Sub-step `GAD-F10.5` — Persistent Engineer Sign-Off & Checklist Export**
+  - Inside each finding card, allow the engineer to confirm/adjust classification (`Confirm Supply-Line Impact`, `Confirm Local Construction Only`, `Flag for Customer Clarification`) with comment + timestamp saved to `results.json` in the project workspace.
+  - Export complete **Red-Pen & MS2 Checklist** (CSV / Excel workbook) containing all findings, affected elevators, MS2 classifications, engineer review notes, skipped admin pages list, and `"Similar To"` audit notes.
+
+- **Acceptance Criteria:**
+  - Exported CSV/Excel matches reviewed UI state 100%, including engineer overrides.
+  - An engineer can trace every single discrepancy directly to zoomed SL & Approved page crops without reopening multi-page PDFs manually.
+
+---
+
+## B.3 Corner-Case Verification Matrix (Mandatory Test Coverage for Branch B)
+
+| Corner Case | Observed Real Pattern | Required System Behavior |
+|---|---|---|
+| **VariPDM Vector Strokes** | `Acme CAD Converter` PDFs have `~7–13` text items & `4,400–27,000+` stroke paths/page | Render targeted regions at high DPI + local `RapidOCR`; check `AutoCAD SHX Text` if `pdfplot16.hdi` |
+| **Pure Raster Scans & Rotations** | `0` selectable text + `90°` rotated `SDS` / sideways sheets | Auto-rotate/deskew via OpenCV; never skip silently |
+| **Admin Pages Mixed In** | Email printouts (`4561_001.pdf`), `SDS` submittal cover sheets | Exclude cleanly into *"Skipped Admin Pages"* drawer with manual override |
+| **Unequal Page Counts** | More or fewer pages in Approved vs SL (e.g. 5p vs 7p, 25p vs 16p) | Pair via verified Mapping Gate (`Tower + Sheet + Lift`), flag missing SL pages as `REQUIRES_ENGINEERING_REVIEW` |
+| **`"Similar To"` / Collapsed Views** | `"TE1 to TE6 all elevators have this same view"`, `"PL02 Similar OF PL01"`, `"MIRROR"` | Expand across virtual fleet in `GAD-F9` with Mapping Gate confirmation |
+| **Group Exceptions** | `Fireman Switch keep` on 1 lift vs `remove` on 3; `PE04` different capacity in `PE1–PE6` | Per-lift notes/tables override group defaults |
+| **Combined vs. Split Floor Charts** | `1 chart/page` vs `3 charts/page` vs 1 lift/page; `0 -> G`; `0,1~26,28~43` | Normalize both into unified `FloorChartMatrix[liftId][floor]` before diffing |
+| **Black-Ink Cross-Outs & Shifted Views** | `"remove"` scratched out + `"To Keep"`; views shifted horizontally | Region-anchored alignment diff + context-padded crops (not whole-page pixel diff) |
+| **Grid Bubbles & Approval Stamps** | `X3`/`Y4` axis bubbles, `L&T` circular seal, `LODHA DMS` stamp | Mask static frame/stamp shapes before counting red-pen findings |
+| **Cross-Sheet Pointer Notes** | `"Comments as per Tower A"`, `"Refer comments on sheet 6 of 16"` | Flag explicitly under `REQUIRES_ENGINEERING_REVIEW` linked to referenced sheet |
+
+---
+
+## B.4 Incremental Implementation Sequence (Build One Feature & Sub-Step at a Time)
+
+To eliminate AI hallucinations and verify accuracy step-by-step on real reference fixtures before moving forward:
+
+1. **Step B1 (`GAD-F1` + `GAD-F2`):** Build Top-Level Mode Selector (`Compare GADs` vs `Compare KTOC Document with TDS`) + Local GAD Project Workspace Hub (`Create / List / Open / Delete`).
+2. **Step B2 (`GAD-F3` + `GAD-F4`):** Build Dual Compiled PDF Upload inside a project + lightweight Python worker (`PyMuPDF + OpenCV`) for validation, thumbnails, rotation fix, and Admin Page Skip Tray.
+3. **Step B3 (`GAD-F5` + `GAD-F6`):** Build VariPDM/Scan Header & Sheet Classifier + Interactive Elevator & Document Mapping Gate UI (`Confirm Mapping & Start Comparison`).
+4. **Step B4 (`GAD-F7`):** Build Deterministic Spec Table & Unified Combined/Split Floor-Chart Extractor (`RapidOCR` + SHX/vector crops) validated against real SL sheets.
+5. **Step B5 (`GAD-F8`):** Build OpenCV Color Ink + Region-Anchored Cross-Out Detector, Noise Masker (`X3/Y4` grids & seals), Context Cropping, and Modular `VisionReader`.
+6. **Step B6 (`GAD-F9` + `GAD-F10`):** Build `"Similar To"` Fleet Normalizer, MS2 Impact Classifier, Side-by-Side Crop Review Dashboard, Human Sign-Off, and Checklist Export.
+
+---
+
+## B.5 Branch B Open Decisions & Verification Checklist
+
+- [x] Representative project PDF corpus acquired and audited (VariPDM vector exports, AutoCAD `pdfplot16.hdi` exports, `PURE_SCAN_NO_TEXT` returns, rotated `SDS` / email cover sheets, `"Similar To"` collapsed views, and combined/split Floor Charts).
+- [ ] Confirm approved KONE MS2 impact rule matrix with engineering (which component/note categories trigger `SUPPLY_LINE_IMPACT` vs. `LOCAL_CONSTRUCTION_ONLY`).
+- [ ] Benchmark local CPU `RapidOCR` accuracy on VariPDM vector tables and cropped scan patches (`Ryzen 5 7520U`, `~3.7 GB` free RAM).
+- [ ] Evaluate bounded POC Vision API accuracy on anonymized/header-stripped handwriting crops (`DEC-013`) vs. local GPU VLM requirements once POC demonstrates value.
+
+---
+
+# PART III — FUTURE BRANCH C: KTOC Order Form ↔ Supply-Line AutoCAD Drawings
+
+> **Note:** Deferred until **Branch B (`Compare GADs`) Step A** is complete and validated. Once ready, this branch will align agreed KTOC Order Form specs dynamically against system-generated Supply-Line AutoCAD PDFs (`FR-14` below).
+
+### FR-14: KTOC ↔ Supply-Line AutoCAD Drawing Compliance (Planned)
+- Parse CAD nomenclature (`SH`, `PH`, `CH`, `BB`, `DD`, `WW`, `WD`, `LL`, `HH`, front wall, false ceiling, handrail codes, finishes) and floor charts from VariPDM / AutoCAD group PDFs.
+- Compare drawing specifications deterministically against agreed KTOC parameters using dynamic group/elevator discovery.
+- Surface code-standard differences (such as IS vs. EN passenger calculations) as explicit review items unless an approved equivalence rule is enabled.

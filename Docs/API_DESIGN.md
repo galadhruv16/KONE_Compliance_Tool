@@ -98,8 +98,12 @@ API versioning is included in the URL so future incompatible changes can be intr
 | `POST` | `/comparisons` | Proposed Alias / Future | Target REST resource name for cached retrieval flows |
 | `GET` | `/comparisons/:comparisonId` | Proposed (Optional Cache) | Retrieve a temporarily retained comparison result |
 | `GET` | `/comparisons/:comparisonId/report` | Proposed (Optional Cache) | Download a report for a retained result |
-| `POST` | `/drawings/compare-revisions` | Proposed (Phase 7) | Compare Supply-Line Drawing PDF vs. Customer-Approved Drawing PDF + MS2 impact classification |
-| `POST` | `/drawings/verify-ktoc` | Proposed (Phase 9) | Compare KTOC PDF against Supply-Line AutoCAD Group Drawing PDFs |
+| `GET` | `/gads/projects` | Implemented (`GAD-F2`) | List isolated local GAD project workspaces (`DEC-012`) |
+| `POST` | `/gads/projects` | Implemented (`GAD-F2`) | Create an isolated GAD project workspace |
+| `GET` | `/gads/projects/:projectId` | Implemented (`GAD-F2`) | Fetch individual GAD workspace metadata |
+| `DELETE` | `/gads/projects/:projectId` | Implemented (`GAD-F2`) | Delete an isolated GAD workspace and all files from disk |
+| `POST` | `/drawings/compare-revisions` | Proposed (Step B3–B6) | Compare Supply-Line Drawing PDF vs. Customer-Approved Drawing PDF + MS2 impact classification |
+| `POST` | `/drawings/verify-ktoc` | Proposed (Phase 9 / Branch C) | Compare KTOC PDF against Supply-Line AutoCAD Group Drawing PDFs |
 | `GET` | `/health` | Implemented (MVP) | Check application health |
 
 The two retrieval endpoints depend on an optional in-memory result cache. If the application is implemented without that cache, the initial comparison response can contain the full results and the frontend can generate a CSV/Excel export locally.

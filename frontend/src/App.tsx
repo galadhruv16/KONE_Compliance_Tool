@@ -1,9 +1,50 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
+import { ModeSelectorPage } from './pages/ModeSelectorPage.js';
+import { GadWorkspacesPage } from './pages/GadWorkspacesPage.js';
+import { GadProjectDetailPage } from './pages/GadProjectDetailPage.js';
 import { LandingPage } from './pages/LandingPage.js';
 import { ProcessingModal, ProgressStep } from './components/ProcessingModal.js';
 import { ResultsDashboard, ElevatorReportData, ComplianceSummary } from './pages/ResultsDashboard.js';
+import { API_BASE_URL } from './services/gadApi.js';
+
+type AppRouteState =
+  | { view: 'HOME' }
+  | { view: 'GAD_HUB' }
+  | { view: 'GAD_PROJECT'; projectId: string }
+  | { view: 'KTOC_TDS' };
+
+function resolveRouteFromPath(pathname: string): AppRouteState {
+  const cleaned = pathname.replace(/\/+$/, '') || '/';
+  const gadProjectMatch = cleaned.match(/^\/gads\/projects\/([^/]+)$/);
+  if (gadProjectMatch?.[1]) {
+    return { view: 'GAD_PROJECT', projectId: decodeURIComponent(gadProjectMatch[1]) };
+  }
+  if (cleaned === '/gads' || cleaned.startsWith('/gads/')) {
+    return { view: 'GAD_HUB' };
+  }
+  if (cleaned === '/ktoc-tds' || cleaned.startsWith('/ktoc-tds/')) {
+    return { view: 'KTOC_TDS' };
+  }
+  return { view: 'HOME' };
+}
+
+function buildPathFromRoute(route: AppRouteState): string {
+  switch (route.view) {
+    case 'GAD_HUB':
+      return '/gads';
+    case 'GAD_PROJECT':
+      return `/gads/projects/${encodeURIComponent(route.projectId)}`;
+    case 'KTOC_TDS':
+      return '/ktoc-tds';
+    default:
+      return '/';
+  }
+}
 
 export const App: React.FC = () => {
+  const [routeState, setRouteState] = useState<AppRouteState>(() =>
+    resolveRouteFromPath(window.location.pathname)
+  );
   const [viewState, setViewState] = useState<'LANDING' | 'RESULTS'>('LANDING');
   const [isProcessing, setIsProcessing] = useState(false);
   const [processingStepIndex, setProcessingStepIndex] = useState(0);
@@ -15,6 +56,22 @@ export const App: React.FC = () => {
     summary: ComplianceSummary;
     elevators: ElevatorReportData[];
   } | null>(null);
+
+  useEffect(() => {
+    const handlePopState = () => {
+      setRouteState(resolveRouteFromPath(window.location.pathname));
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, []);
+
+  const navigateTo = (nextRoute: AppRouteState) => {
+    const targetPath = buildPathFromRoute(nextRoute);
+    if (window.location.pathname !== targetPath) {
+      window.history.pushState({}, '', targetPath);
+    }
+    setRouteState(nextRoute);
+  };
 
   const steps: ProgressStep[] = [
     {
@@ -55,7 +112,7 @@ export const App: React.FC = () => {
       formData.append('tdsFile', tdsFile);
       formData.append('ktocFile', ktocFile);
 
-      const response = await fetch('http://localhost:5050/api/v1/compliance/compare', {
+      const response = await fetch(`${API_BASE_URL}/compliance/compare`, {
         method: 'POST',
         body: formData,
       });
@@ -110,10 +167,41 @@ export const App: React.FC = () => {
     }
   };
 
+  if (routeState.view === 'HOME') {
+    return (
+      <ModeSelectorPage
+        onSelectCompareGads={() => navigateTo({ view: 'GAD_HUB' })}
+        onSelectCompareKtocTds={() => navigateTo({ view: 'KTOC_TDS' })}
+      />
+    );
+  }
+
+  if (routeState.view === 'GAD_HUB') {
+    return (
+      <GadWorkspacesPage
+        onSwitchMode={() => navigateTo({ view: 'HOME' })}
+        onOpenProject={(projectId) => navigateTo({ view: 'GAD_PROJECT', projectId })}
+      />
+    );
+  }
+
+  if (routeState.view === 'GAD_PROJECT') {
+    return (
+      <GadProjectDetailPage
+        projectId={routeState.projectId}
+        onBackToWorkspaces={() => navigateTo({ view: 'GAD_HUB' })}
+        onSwitchMode={() => navigateTo({ view: 'HOME' })}
+      />
+    );
+  }
+
   return (
     <div>
       {viewState === 'LANDING' && (
-        <LandingPage onStartComparison={handleStartComparison} />
+        <LandingPage
+          onStartComparison={handleStartComparison}
+          onSwitchMode={() => navigateTo({ view: 'HOME' })}
+        />
       )}
 
       {viewState === 'RESULTS' && reportData && (
@@ -121,6 +209,7 @@ export const App: React.FC = () => {
           summary={reportData.summary}
           elevators={reportData.elevators}
           onNewComparison={() => setViewState('LANDING')}
+          onSwitchMode={() => navigateTo({ view: 'HOME' })}
         />
       )}
 
