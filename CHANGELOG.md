@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added (`GAD-F10`: MS2 Red-Pen Review Dashboard, Engineer Sign-Off & Checklist Export)
+- Created `backend/src/services/gads/checklistExport.service.ts` using `exceljs` to generate:
+  - **4-Sheet MS2 Excel Workbook (`buildGadChecklistWorkbookBuffer`):** `MS2 Summary` (verdict, counts, project metadata), `Red-Pen Findings` (all findings with initial & effective classification, engineer sign-off decision, comment, timestamp, and rationale), `Floor-Chart Diff Matrix` (per-elevator stop-by-stop SL vs Approved comparison), and `Skipped Admin & Audit` (all skipped administrative pages and `"Similar To"` inheritance audit trail).
+  - **CSV Export (`buildGadChecklistCsv`):** RFC-4180 escaped CSV containing all findings, sign-offs, `"Similar To"` expansions, and skipped admin pages.
+- Extended `backend/src/services/gads/workspace.store.ts` (`updateFindingSignOff`), `backend/src/controllers/gadWorkspaces.controller.ts` (`signOffFinding`, `exportChecklist`), and `backend/src/routes/gadWorkspaces.routes.ts`:
+  - `PATCH /api/v1/gads/projects/:projectId/findings/:findingId/sign-off`: Persists engineer decision (`CONFIRMED_SL_IMPACT`, `CONFIRMED_LOCAL_ONLY`, `FLAGGED_CUSTOMER_CLARIFICATION`) and optional comment, updates `effectiveClassification`, and recalculates `findingCounts` & `ms2Verdict` atomically in `results.json` and `workspace.json`.
+  - `GET /api/v1/gads/projects/:projectId/export?format=xlsx|csv`: Streams attachment `kone_ms2_checklist_<projectId>.xlsx` or `.csv` (rejects invalid format with `400 INVALID_EXPORT_FORMAT`).
+- Built `frontend/src/components/GadMs2DashboardPanel.tsx` and wired it into `frontend/src/pages/GadProjectDetailPage.tsx` and `frontend/src/services/gadApi.ts`:
+  - **MS2 Readiness Summary Banner:** Color-coded `BLOCKED` / `REQUIRES_REVIEW` / `CLEAR_WITH_LOCAL_NOTES` verdict banner, KPI counts, skipped-admin & `"Similar To"` audit notice, and Excel/CSV download actions.
+  - **Multi-Filter Findings & Proof Cards:** Filter by Classification, Diff Layer, Elevator ID, and Sign-Off Status; inspect side-by-side SL vs Approved values and visual crop/thumbnail proofs with click-to-zoom lightbox; record persistent inline engineer sign-offs.
+  - **Interactive Floor-Chart Diff Matrix:** Per-elevator stop schedule diff table highlighting changed floor marks, openings, floor-to-floor heights, and devices.
+- Added unit and REST API integration tests in `backend/tests/gadMs2DashboardExport.test.ts`.
+
+### Verified (`GAD-F10`)
+- Backend `tsc` build and `npm test` passed (**`33/33` tests across `17/17` suites**).
+- Frontend `tsc -b && vite build` passed cleanly (`dist/assets/index-CMYHpvJ9.js`).
+- Live browser E2E verification on `http://localhost:3030/gads` passed with zero console errors and zero failed network requests.
+
 ### Added (`GAD-F9`: Fleet Normalization, Three-Layer Diff & MS2 Gate Engine)
 - Extended `backend/src/types/gad.ts` with `GadFindingLayer`, `GadMs2Classification`, `GadEngineerSignOff`, `GadComparisonFinding`, `GadFloorDiffCell`, `GadElevatorFloorDiffMatrix`, and `GadProjectComparisonResult`.
 - Created `backend/src/services/gads/comparisonEngine.service.ts`:

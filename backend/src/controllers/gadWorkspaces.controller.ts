@@ -19,6 +19,10 @@ import {
   SpecExtractionWorker,
 } from '../services/gads/specExtraction.service.js';
 import {
+  buildGadChecklistCsv,
+  buildGadChecklistWorkbookBuffer,
+} from '../services/gads/checklistExport.service.js';
+import {
   createDefaultVisionReader,
   VisionReader,
 } from '../services/gads/visionReader.service.js';
@@ -106,6 +110,15 @@ const SaveMappingSchema = z.object({
   elevators: z.array(ElevatorMappingEntrySchema).max(100),
   sheetPairs: z.array(SheetPairMappingSchema).max(500),
   lock: z.boolean().optional().default(false),
+});
+
+const SignOffSchema = z.object({
+  decision: z.enum([
+    'CONFIRMED_SL_IMPACT',
+    'CONFIRMED_LOCAL_ONLY',
+    'FLAGGED_CUSTOMER_CLARIFICATION',
+  ]),
+  comment: z.string().max(600).optional().default(''),
 });
 
 function handleKnownWorkspaceError(
@@ -759,6 +772,124 @@ export function createGadWorkspacesController(
           success: true,
           data: { results },
         });
+      } catch (err) {
+        if (handleKnownWorkspaceError(err, req, res)) return;
+        next(err);
+      }
+    },
+
+    signOffFinding: async (
+      req: Request,
+      res: Response,
+      next: NextFunction
+    ): Promise<void> => {
+      const startedAt = Date.now();
+      try {
+        const parsed = SignOffSchema.safeParse(req.body);
+        if (!parsed.success) {
+          const payload: ApiResponse = {
+            success: false,
+            error: {
+              code: 'INVALID_SIGNOFF_INPUT',
+              message: parsed.error.issues[0]?.message ?? 'Invalid sign-off payload.',
+            },
+          };
+          res.status(400).json(payload);
+          return;
+        }
+
+        const { project, results } = await store.updateFindingSignOff(
+          req.params.projectId,
+          req.params.findingId,
+          parsed.data
+        );
+
+        logger.info('Updated engineer sign-off for GAD comparison finding', {
+          event: 'gad.workspace.finding_signed_off',
+          correlationId: req.correlationId,
+          projectId: project.projectId,
+          findingId: req.params.findingId,
+          decision: parsed.data.decision,
+          ms2Verdict: project.ms2Verdict,
+          durationMs: Date.now() - startedAt,
+        });
+
+        res.status(200).json({
+          success: true,
+          data: { project, results },
+        });
+      } catch (err) {
+        if (handleKnownWorkspaceError(err, req, res)) return;
+        next(err);
+      }
+    },
+
+    exportChecklist: async (
+      req: Request,
+      res: Response,
+      next: NextFunction
+    ): Promise<void> => {
+      const startedAt = Date.now();
+      try {
+        const rawFormat = req.query.format;
+        const format = rawFormat === undefined ? 'xlsx' : String(rawFormat).toLowerCase();
+        if (format !== 'xlsx' && format !== 'csv') {
+          res.status(400).json({
+            success: false,
+            error: {
+              code: 'INVALID_EXPORT_FORMAT',
+              message: 'Export format must be "xlsx" or "csv".',
+            },
+          });
+          return;
+        }
+
+        const project = await store.getProject(req.params.projectId);
+        if (!project) {
+          throw new ProjectNotFoundError();
+        }
+        const results = await store.getProjectResults(req.params.projectId);
+        if (!results) {
+          res.status(404).json({
+            success: false,
+            error: {
+              code: 'RESULTS_NOT_FOUND',
+              message: 'Run fleet comparison before exporting the MS2 checklist.',
+            },
+          });
+          return;
+        }
+
+        logger.info('Exported GAD Red-Pen & MS2 checklist', {
+          event: 'gad.workspace.checklist_exported',
+          correlationId: req.correlationId,
+          projectId: project.projectId,
+          format,
+          findingCount: results.findings.length,
+          durationMs: Date.now() - startedAt,
+        });
+
+        if (format === 'csv') {
+          const csvBody = buildGadChecklistCsv(project, results);
+          res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+          res.setHeader(
+            'Content-Disposition',
+            `attachment; filename="kone_ms2_checklist_${project.projectId}.csv"`
+          );
+          res.status(200).send(csvBody);
+          return;
+        }
+
+        const xlsxBuffer = await buildGadChecklistWorkbookBuffer(project, results);
+        res.setHeader(
+          'Content-Type',
+          'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+        );
+        res.setHeader(
+          'Content-Disposition',
+          `attachment; filename="kone_ms2_checklist_${project.projectId}.xlsx"`
+        );
+        res.status(200).send(xlsxBuffer);
       } catch (err) {
         if (handleKnownWorkspaceError(err, req, res)) return;
         next(err);

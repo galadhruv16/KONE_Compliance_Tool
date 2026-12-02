@@ -88,6 +88,8 @@ export function createGadWorkspacesRouter(
   router.get('/projects/:projectId/crops/:filename', controller.getRedlineCrop);
   router.post('/projects/:projectId/compare', controller.compareProject);
   router.get('/projects/:projectId/results', controller.getResults);
+  router.patch('/projects/:projectId/findings/:findingId/sign-off', controller.signOffFinding);
+  router.get('/projects/:projectId/export', controller.exportChecklist);
   router.get(
     '/projects/:projectId/files/:slotKey/pages/:pageNumber/thumbnail',
     controller.getPageThumbnail

@@ -5,6 +5,7 @@ import {
   CreateGadProjectInput,
   GadDiscoverySummary,
   GadElevatorMappingEntry,
+  GadEngineerSignOff,
   GadExtractionSummary,
   GadMappingSummary,
   GadPageDiscovery,
@@ -25,7 +26,10 @@ import {
   computeMappingSummary,
   proposeProjectMapping,
 } from './mappingProposal.service.js';
-import { runDeterministicComparison } from './comparisonEngine.service.js';
+import {
+  computeVerdictFromFindings,
+  runDeterministicComparison,
+} from './comparisonEngine.service.js';
 import {
   RedlineHunterWorker,
   RedlineHuntPairInput,
@@ -1353,6 +1357,85 @@ export class GadWorkspaceStore {
       }
       throw err;
     }
+  }
+
+  /**
+   * Records an engineer MS2 sign-off decision on a comparison finding and recalculates
+   * the project's effective MS2 gate verdict and finding counts.
+   */
+  async updateFindingSignOff(
+    projectId: string,
+    findingId: string,
+    input: { decision: GadEngineerSignOff['decision']; comment?: string },
+  ): Promise<{ project: GadProjectWorkspace; results: GadProjectComparisonResult }> {
+    const projectDir = this.resolveProjectDir(projectId);
+    const workspace = await this.getProject(projectId);
+    if (!workspace) {
+      throw new ProjectNotFoundError();
+    }
+
+    const results = await this.getProjectResults(projectId);
+    if (!results) {
+      throw new PdfValidationError(
+        'RESULTS_NOT_FOUND',
+        'Run MS2 comparison before signing off findings.',
+        400,
+      );
+    }
+
+    const findingIndex = results.findings.findIndex((item) => item.findingId === findingId);
+    if (findingIndex === -1) {
+      throw new PdfValidationError(
+        'FINDING_NOT_FOUND',
+        `Finding "${findingId}" was not found in project "${projectId}".`,
+        404,
+      );
+    }
+
+    const effectiveClassification =
+      input.decision === 'CONFIRMED_SL_IMPACT'
+        ? 'SUPPLY_LINE_IMPACT'
+        : input.decision === 'CONFIRMED_LOCAL_ONLY'
+          ? 'LOCAL_CONSTRUCTION_ONLY'
+          : 'REQUIRES_ENGINEERING_REVIEW';
+
+    const signOff: GadEngineerSignOff = {
+      decision: input.decision,
+      effectiveClassification,
+      comment: input.comment?.trim() ?? '',
+      signedOffAt: new Date().toISOString(),
+    };
+
+    const updatedFindings = results.findings.map((item, idx) =>
+      idx === findingIndex
+        ? {
+            ...item,
+            signOff,
+          }
+        : item,
+    );
+
+    const { ms2Verdict, findingCounts } = computeVerdictFromFindings(updatedFindings);
+
+    const updatedResults: GadProjectComparisonResult = {
+      ...results,
+      ms2Verdict,
+      findingCounts,
+      findings: updatedFindings,
+    };
+
+    const now = new Date().toISOString();
+    const updatedWorkspace: GadProjectWorkspace = {
+      ...workspace,
+      updatedAt: now,
+      ms2Verdict,
+      findingCounts,
+    };
+
+    await this.writeJsonAtomic(this.getResultsPath(projectDir), updatedResults);
+    await this.writeJsonAtomic(this.getMetadataPath(projectDir), updatedWorkspace);
+
+    return { project: updatedWorkspace, results: updatedResults };
   }
 
   async resolveThumbnailPath(

@@ -2,12 +2,14 @@ import React, { useEffect, useRef, useState } from 'react';
 import { AppHeader } from '../components/AppHeader.js';
 import { GadExtractionSummaryPanel } from '../components/GadExtractionSummaryPanel.js';
 import { GadMappingWorkbench } from '../components/GadMappingWorkbench.js';
+import { GadMs2DashboardPanel } from '../components/GadMs2DashboardPanel.js';
 import { GadRedlineGalleryPanel } from '../components/GadRedlineGalleryPanel.js';
 import {
   discoverGadSheets,
   extractGadProjectSpecs,
   GadDocumentSlotMetadata,
   GadElevatorMappingEntry,
+  GadEngineerSignOff,
   GadPageDiscovery,
   GadPageEncodingKind,
   GadPageTriageState,
@@ -28,6 +30,7 @@ import {
   getGadThumbnailUrl,
   huntGadProjectRedlines,
   proposeGadMapping,
+  signOffGadFinding,
   runGadPageTriage,
   runGadProjectComparison,
   saveGadMapping,
@@ -605,6 +608,22 @@ export const GadProjectDetailPage: React.FC<GadProjectDetailPageProps> = ({
     }
   };
 
+  const handleSignOffFinding = async (
+    findingId: string,
+    decision: GadEngineerSignOff['decision'],
+    comment: string
+  ) => {
+    setActionError(null);
+    try {
+      const res = await signOffGadFinding(projectId, findingId, { decision, comment });
+      setProject(res.project);
+      setResults(res.results);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Failed to save engineer sign-off.');
+      throw err;
+    }
+  };
+
   const handleToggleSkip = async (slot: GadPdfSlot, pageNumber: number, skip: boolean) => {
     setIsUpdatingPage(true);
     setActionError(null);
@@ -915,6 +934,17 @@ export const GadProjectDetailPage: React.FC<GadProjectDetailPageProps> = ({
                   extraction={extraction}
                   isExtracting={isExtractingSpecs}
                   onReExtract={() => void handleRunSpecExtraction()}
+                />
+              )}
+
+              {isCompared && results && (
+                <GadMs2DashboardPanel
+                  project={project}
+                  results={results}
+                  cacheVersion={cacheVersion}
+                  isRunningCompare={isComparing}
+                  onReRunCompare={() => void handleRunComparison()}
+                  onSignOff={handleSignOffFinding}
                 />
               )}
 

@@ -116,6 +116,8 @@ API versioning is included in the URL so future incompatible changes can be intr
 | `GET` | `/gads/projects/:projectId/crops/:filename` | Implemented (`GAD-F8`) | Serve cropped redline/SL evidence PNG securely from `crops/` |
 | `POST` | `/gads/projects/:projectId/compare` | Implemented (`GAD-F9`) | Run Similar-To fleet hydration, 3-layer diff, and deterministic MS2 gate (`results.json`) |
 | `GET` | `/gads/projects/:projectId/results` | Implemented (`GAD-F9`) | Retrieve persisted `results.json` (`404 RESULTS_NOT_FOUND` before comparison) |
+| `PATCH` | `/gads/projects/:projectId/findings/:findingId/sign-off` | Implemented (`GAD-F10`) | Record engineer MS2 sign-off decision & comment, and recalculate `ms2Verdict` |
+| `GET` | `/gads/projects/:projectId/export` | Implemented (`GAD-F10`) | Export 4-sheet Excel (`.xlsx`) or `.csv` MS2 Red-Pen Checklist (`?format=xlsx\|csv`) |
 | `DELETE` | `/gads/projects/:projectId` | Implemented (`GAD-F2`) | Delete an isolated GAD workspace and all files from disk |
 | `POST` | `/drawings/compare-revisions` | Proposed (Step B3–B6) | Compare Supply-Line Drawing PDF vs. Customer-Approved Drawing PDF + MS2 impact classification |
 | `POST` | `/drawings/verify-ktoc` | Proposed (Phase 9 / Branch C) | Compare KTOC PDF against Supply-Line AutoCAD Group Drawing PDFs |

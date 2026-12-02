@@ -673,6 +673,36 @@ export async function getGadProjectResults(
   return data.results;
 }
 
+export async function signOffGadFinding(
+  projectId: string,
+  findingId: string,
+  input: {
+    decision: 'CONFIRMED_SL_IMPACT' | 'CONFIRMED_LOCAL_ONLY' | 'FLAGGED_CUSTOMER_CLARIFICATION';
+    comment?: string;
+  }
+): Promise<{ project: GadProjectWorkspace; results: GadProjectComparisonResult }> {
+  const res = await fetch(
+    `${API_BASE_URL}/gads/projects/${encodeURIComponent(projectId)}/findings/${encodeURIComponent(
+      findingId
+    )}/sign-off`,
+    {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(input),
+    }
+  );
+  return parseApiJson<{ project: GadProjectWorkspace; results: GadProjectComparisonResult }>(res);
+}
+
+export function getGadChecklistExportUrl(
+  projectId: string,
+  format: 'xlsx' | 'csv' = 'xlsx'
+): string {
+  return `${API_BASE_URL}/gads/projects/${encodeURIComponent(
+    projectId
+  )}/export?format=${format}`;
+}
+
 export function getGadThumbnailUrl(
   projectId: string,
   slotKey: GadPdfSlotKey,
