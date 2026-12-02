@@ -956,9 +956,9 @@ def extract_page_structured(
             )
 
     # 2. Floor Charts (supports combined 1 chart/page & multi-chart 2-3 strips/page,
-    # including scanned I_SHEET / G_SHEET pages that embed floor-chart strips)
+    # including scanned B-sheet / I-sheet / G-sheet pages that embed floor-chart strips)
     should_check_floor_chart = (
-        sheet_category in ("FLOOR_CHART", "I_SHEET", "G_SHEET")
+        sheet_category in ("FLOOR_CHART", "LAYOUT_B_SHEET", "I_SHEET", "G_SHEET")
         or any(re.search(r"floor\s*n[o0]|landing call and", t.text, re.I) for t in all_tokens)
     )
     if should_check_floor_chart:

@@ -548,7 +548,7 @@ def discover_pages(spec_path: Path) -> Dict[str, Any]:
                 if "drawing title" not in tb_joined_preview and "equipment" not in tb_joined_preview:
                     tb_mid_crop = crop_norm_box(bgr_norm, (0.48, 0.84, 0.83, 0.99), MAX_TB_OCR_WIDTH)
                     tb_res = ocr_crop(engine, tb_mid_crop) + tb_res
-                top_crop = crop_norm_box(bgr_norm, (0.03, 0.02, 0.96, 0.17), MAX_TOP_OCR_WIDTH)
+                top_crop = crop_norm_box(bgr_norm, (0.03, 0.02, 0.96, 0.24), MAX_TOP_OCR_WIDTH)
                 top_res = ocr_crop(engine, top_crop)
                 return tb_res, top_res
 
