@@ -52,8 +52,7 @@ export const CANONICAL_PARAMETERS: CanonicalParamDef[] = [
     standardUnit: 'm/s',
     tdsKeywords: ['speed (mps)', 'speed', 'rated speed'],
     ktocKeywords: ['rated speed, v [m/s]', 'rated speed'],
-    comparisonType: 'NUMERIC_TOLERANCE',
-    tolerance: { minRatio: 0.97, maxRatio: 1.03 },
+    comparisonType: 'NUMERIC_EXACT',
   },
   {
     key: 'TRAVEL_HEIGHT_M',
@@ -236,7 +235,7 @@ export class ComplianceEngine {
         ktocFilename: ktocData.orderNumber ? `KTOC Order #${ktocData.orderNumber}` : 'KTOC Order PDF',
         tdsDocumentDate: tdsData.documentDate,
         ktocDocumentDate: ktocData.documentDate,
-        groqInterpretationUsed: true,
+        groqInterpretationUsed: Boolean(process.env.GROQ_API_KEY && process.env.GROQ_API_KEY !== 'mock_key'),
         warnings: reportWarnings,
       },
       overallSummary: {
@@ -324,7 +323,7 @@ export class ComplianceEngine {
       }
     }
 
-    if (normTds !== null && normKtoc !== null) {
+    if (status !== 'REVIEW_REQUIRED' && normTds !== null && normKtoc !== null) {
       if (def.comparisonType === 'NUMERIC_EXACT') {
         if (normTds === normKtoc) {
           status = 'MATCH';
@@ -410,8 +409,13 @@ export class ComplianceEngine {
       }
     }
 
-    // Standard number extraction
-    const cleanStr = valStr.replace(/[^0-9.-]/g, '');
+    // Standard number extraction: reject ranges (e.g. "100-200") or malformed multi-dot strings
+    const trimmed = valStr.trim();
+    const numericMatch = trimmed.match(/^-?\d+(?:\.\d+)?(?:\s*[a-zA-Z/%°]+)?$/);
+    if (!numericMatch) {
+      return null;
+    }
+    const cleanStr = trimmed.replace(/[^0-9.-]/g, '');
     const parsed = parseFloat(cleanStr);
     return isNaN(parsed) ? null : parsed;
   }

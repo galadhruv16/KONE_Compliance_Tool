@@ -10,6 +10,8 @@ import cv2
 import fitz  # PyMuPDF
 import numpy as np
 
+from pdf_utils import deskew_bgr, rotate_bgr_clockwise
+
 # Silence noisy info logs before importing/instantiating RapidOCR so stdout stays pure JSON
 logging.getLogger("RapidOCR").setLevel(logging.ERROR)
 from rapidocr import RapidOCR  # noqa: E402
@@ -64,32 +66,6 @@ NON_LIFT_TOKENS = {
     "IS14665",
     "R25",
 }
-
-
-def rotate_bgr_clockwise(img: np.ndarray, deg: int) -> np.ndarray:
-    norm = deg % 360
-    if norm == 90:
-        return cv2.rotate(img, cv2.ROTATE_90_CLOCKWISE)
-    if norm == 180:
-        return cv2.rotate(img, cv2.ROTATE_180)
-    if norm == 270:
-        return cv2.rotate(img, cv2.ROTATE_90_COUNTERCLOCKWISE)
-    return img
-
-
-def deskew_bgr(img: np.ndarray, skew_deg: float) -> np.ndarray:
-    if abs(skew_deg) < 0.4 or abs(skew_deg) > 10.0:
-        return img
-    h, w = img.shape[:2]
-    matrix = cv2.getRotationMatrix2D((w / 2.0, h / 2.0), skew_deg, 1.0)
-    return cv2.warpAffine(
-        img,
-        matrix,
-        (w, h),
-        flags=cv2.INTER_CUBIC,
-        borderMode=cv2.BORDER_CONSTANT,
-        borderValue=(255, 255, 255),
-    )
 
 
 def render_normalized_page_bgr(page: fitz.Page, rotation_deg: int, skew_deg: float) -> np.ndarray:
@@ -201,10 +177,38 @@ def expand_lift_token_or_range(raw_text: str) -> List[str]:
         tok = m.group(0).upper()
         if any(
             bad in tok
-            for bad in ("CTS", "REV", "CAMO", "PIN", "STD", "EN8", "IS1", "ISO", "DIN", "FLR", "UNIT", "COM")
+            for bad in (
+                "CTS",
+                "REV",
+                "CAMO",
+                "PIN",
+                "STD",
+                "EN8",
+                "IS1",
+                "ISO",
+                "DIN",
+                "FLR",
+                "UNIT",
+                "COM",
+                "KDS",
+                "LCS",
+                "LCI",
+                "LC1",
+                "LCL",
+                "DOP",
+                "FFL",
+                "CYO",
+                "OBC",
+                "KDM",
+                "NMX",
+                "KCE",
+                "FRD",
+                "HLI",
+                "GIS",
+            )
         ):
             continue
-        if re.match(r"^(FL|DR|PG|PP|UN|NO|TO|OF)\d+$", tok):
+        if re.match(r"^(?:[A-Z0-9]+-)?(?:FL|DR|PG|PP|UN|NO|TO|OF|PT|PW|OL|OB|T8|T11|CY)\d+", tok):
             continue
         add_unique(tok)
 

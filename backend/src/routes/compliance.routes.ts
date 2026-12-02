@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import multer from 'multer';
 import { compareDocumentsHandler } from '../controllers/compliance.controller.js';
+import { createMulterUploadErrorHandler } from '../middleware/uploadErrorHandler.js';
 
 const upload = multer({
   storage: multer.memoryStorage(),
@@ -17,5 +18,6 @@ complianceRouter.post(
     { name: 'tdsFile', maxCount: 1 },
     { name: 'ktocFile', maxCount: 1 },
   ]),
+  createMulterUploadErrorHandler(50),
   compareDocumentsHandler
 );

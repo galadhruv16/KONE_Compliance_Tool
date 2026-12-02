@@ -5,11 +5,13 @@ import {
   CreateGadProjectInput,
   GadDiscoverySummary,
   GadElevatorMappingEntry,
+  GadExtractionSummary,
   GadMappingSummary,
   GadPageDiscovery,
   GadPageTriageState,
   GadPdfSlot,
   GadPdfSlotKey,
+  GadProjectExtractionData,
   GadProjectMapping,
   GadProjectWorkspace,
   GadSheetCategory,
@@ -20,6 +22,10 @@ import {
   computeMappingSummary,
   proposeProjectMapping,
 } from './mappingProposal.service.js';
+import {
+  SpecExtractionPageInput,
+  SpecExtractionWorker,
+} from './specExtraction.service.js';
 import { PageTriageWorker } from './pageTriage.service.js';
 import {
   assertValidPdfBuffer,
@@ -189,6 +195,10 @@ export class GadWorkspaceStore {
     return path.join(projectDir, 'mapping.json');
   }
 
+  private getExtractionPath(projectDir: string): string {
+    return path.join(projectDir, 'extraction.json');
+  }
+
   private async ensureBaseDir(): Promise<void> {
     await fs.mkdir(this.baseDir, { recursive: true });
   }
@@ -208,6 +218,7 @@ export class GadWorkspaceStore {
 
   private async clearDownstreamResultsOnly(projectDir: string): Promise<void> {
     await Promise.all([
+      fs.rm(this.getExtractionPath(projectDir), { force: true }),
       fs.rm(path.join(projectDir, 'results.json'), { force: true }),
       fs.rm(path.join(projectDir, 'crops'), { recursive: true, force: true }),
       fs.rm(path.join(projectDir, 'reports'), { recursive: true, force: true }),
@@ -369,6 +380,7 @@ export class GadWorkspaceStore {
       delete workspace.triageSummary;
       delete workspace.discoverySummary;
       delete workspace.mappingSummary;
+      delete workspace.extractionSummary;
 
       workspace.stage =
         workspace.files.slPdf && workspace.files.approvedPdf ? 'FILES_UPLOADED' : 'CREATED';
@@ -436,6 +448,7 @@ export class GadWorkspaceStore {
       delete workspace.files.approvedPdf.discovery;
       delete workspace.discoverySummary;
       delete workspace.mappingSummary;
+      delete workspace.extractionSummary;
       workspace.triageSummary = computeTriageSummary(slTriage, approvedTriage, now);
       workspace.stage = 'TRIAGED';
       workspace.ms2Verdict = 'PENDING';
@@ -536,6 +549,7 @@ export class GadWorkspaceStore {
     if (
       workspace.stage === 'DISCOVERED' ||
       workspace.stage === 'MAPPED' ||
+      workspace.stage === 'EXTRACTED' ||
       workspace.stage === 'COMPARED'
     ) {
       await this.clearDownstreamMappingAndResults(projectDir);
@@ -543,6 +557,7 @@ export class GadWorkspaceStore {
       if (workspace.files.approvedPdf) delete workspace.files.approvedPdf.discovery;
       delete workspace.discoverySummary;
       delete workspace.mappingSummary;
+      delete workspace.extractionSummary;
       workspace.stage = 'TRIAGED';
     }
     workspace.ms2Verdict = 'PENDING';
@@ -612,6 +627,7 @@ export class GadWorkspaceStore {
     workspace.files.approvedPdf.discovery = approvedDiscovery;
     workspace.discoverySummary = computeDiscoverySummary(slDiscovery, approvedDiscovery, now);
     delete workspace.mappingSummary;
+    delete workspace.extractionSummary;
     workspace.stage = 'DISCOVERED';
     workspace.ms2Verdict = 'PENDING';
     workspace.findingCounts = {
@@ -680,6 +696,7 @@ export class GadWorkspaceStore {
     await this.writeJsonAtomic(this.getMappingPath(projectDir), mapping);
 
     workspace.mappingSummary = computeMappingSummary(mapping, now);
+    delete workspace.extractionSummary;
     workspace.stage = 'DISCOVERED';
     workspace.ms2Verdict = 'PENDING';
     workspace.findingCounts = {
@@ -849,6 +866,7 @@ export class GadWorkspaceStore {
     await this.writeJsonAtomic(this.getMappingPath(projectDir), mapping);
 
     workspace.mappingSummary = computeMappingSummary(mapping, now);
+    delete workspace.extractionSummary;
     workspace.stage = input.lock ? 'MAPPED' : 'DISCOVERED';
     workspace.ms2Verdict = 'PENDING';
     workspace.findingCounts = {
@@ -860,6 +878,174 @@ export class GadWorkspaceStore {
 
     await this.writeWorkspaceJsonAtomic(projectDir, workspace);
     return { project: workspace, mapping };
+  }
+
+  private buildExtractionPageInputs(
+    slotMeta: NonNullable<GadProjectWorkspace['files']['slPdf']>,
+    pageNumbers: number[],
+    pairLiftLookup: Map<number, string[]>
+  ): SpecExtractionPageInput[] {
+    const discoveryMap = new Map(
+      (slotMeta.discovery ?? []).map((d) => [d.pageNumber, d])
+    );
+    const triageMap = new Map(
+      (slotMeta.triage ?? []).map((t) => [t.pageNumber, t])
+    );
+
+    return pageNumbers.map((pageNumber) => {
+      const disc = discoveryMap.get(pageNumber);
+      const tri = triageMap.get(pageNumber);
+      const mergedLifts = Array.from(
+        new Set([
+          ...(disc?.elevatorIds ?? []),
+          ...(pairLiftLookup.get(pageNumber) ?? []),
+        ])
+      );
+      return {
+        pageNumber,
+        sheetCategory: disc?.sheetCategory ?? 'UNKNOWN_NEEDS_REVIEW',
+        sheetCode: disc?.sheetCode ?? null,
+        rotationDeg: tri?.effectiveRotationDeg ?? 0,
+        skewDeg: tri?.skewDeg ?? 0,
+        elevatorIds: mergedLifts,
+      };
+    });
+  }
+
+  async runSpecExtraction(
+    projectId: string,
+    specWorker: SpecExtractionWorker
+  ): Promise<{
+    project: GadProjectWorkspace;
+    extraction: GadProjectExtractionData;
+  }> {
+    const projectDir = this.resolveProjectDir(projectId);
+    const workspace = await this.getProject(projectId);
+    if (!workspace) {
+      throw new ProjectNotFoundError();
+    }
+
+    const slFile = workspace.files.slPdf;
+    const appFile = workspace.files.approvedPdf;
+    if (!slFile || !appFile) {
+      throw new PdfValidationError(
+        'MISSING_PDF_FILES',
+        'Both Supply-Line and Customer-Approved PDFs are required for structured extraction.',
+        400
+      );
+    }
+
+    const mapping = await this.getProjectMapping(projectId);
+    if (!mapping || !mapping.locked) {
+      throw new PdfValidationError(
+        'MAPPING_NOT_LOCKED',
+        'Confirm and lock the Elevator & Sheet Mapping Gate before extracting specs and floor charts.',
+        400
+      );
+    }
+
+    const slPageSet = new Set<number>();
+    const appPageSet = new Set<number>();
+    const slLiftMap = new Map<number, string[]>();
+    const appLiftMap = new Map<number, string[]>();
+
+    for (const pair of mapping.sheetPairs) {
+      if (pair.resolutionStatus === 'INTENTIONALLY_OMITTED') {
+        continue;
+      }
+      for (const p of pair.slPageNumbers) {
+        slPageSet.add(p);
+        slLiftMap.set(
+          p,
+          Array.from(new Set([...(slLiftMap.get(p) ?? []), ...pair.coveredElevators]))
+        );
+      }
+      for (const p of pair.approvedPageNumbers) {
+        appPageSet.add(p);
+        appLiftMap.set(
+          p,
+          Array.from(new Set([...(appLiftMap.get(p) ?? []), ...pair.coveredElevators]))
+        );
+      }
+    }
+
+    const slNumbers = Array.from(slPageSet).sort((a, b) => a - b);
+    const appNumbers = Array.from(appPageSet).sort((a, b) => a - b);
+
+    const filesDir = path.join(projectDir, 'files');
+    const extracted = await specWorker.extractSpecs({
+      slPdfPath: path.join(filesDir, slFile.storedFilename),
+      approvedPdfPath: path.join(filesDir, appFile.storedFilename),
+      slPages: this.buildExtractionPageInputs(slFile, slNumbers, slLiftMap),
+      approvedPages: this.buildExtractionPageInputs(appFile, appNumbers, appLiftMap),
+    });
+
+    const existing = await this.getProjectExtraction(projectId);
+    const now = new Date().toISOString();
+
+    const countStats = (pages: typeof extracted.slPages) => {
+      let specParams = 0;
+      let dims = 0;
+      let charts = 0;
+      let annots = 0;
+      for (const pg of pages) {
+        specParams += pg.specParams.length;
+        dims += pg.dimensionCallouts.length;
+        charts += pg.floorCharts.length;
+        annots += pg.digitalAnnotations.length;
+      }
+      return { specParams, dims, charts, annots };
+    };
+
+    const slStats = countStats(extracted.slPages);
+    const appStats = countStats(extracted.approvedPages);
+    const summary: GadExtractionSummary = {
+      extractedAt: now,
+      mappingVersion: mapping.version,
+      slPagesExtracted: extracted.slPages.length,
+      approvedPagesExtracted: extracted.approvedPages.length,
+      specParamCount: slStats.specParams + appStats.specParams,
+      dimensionCalloutCount: slStats.dims + appStats.dims,
+      floorChartCount: slStats.charts + appStats.charts,
+      digitalAnnotationCount: slStats.annots + appStats.annots,
+    };
+
+    const extractionData: GadProjectExtractionData = {
+      version: (existing?.version ?? 0) + 1,
+      mappingVersion: mapping.version,
+      extractedAt: now,
+      slPages: extracted.slPages,
+      approvedPages: extracted.approvedPages,
+      summary,
+    };
+
+    await this.writeJsonAtomic(this.getExtractionPath(projectDir), extractionData);
+    workspace.extractionSummary = summary;
+    workspace.stage = 'EXTRACTED';
+    workspace.ms2Verdict = 'PENDING';
+    workspace.updatedAt = now;
+
+    await this.writeWorkspaceJsonAtomic(projectDir, workspace);
+    return { project: workspace, extraction: extractionData };
+  }
+
+  async getProjectExtraction(projectId: string): Promise<GadProjectExtractionData | null> {
+    const projectDir = this.resolveProjectDir(projectId);
+    const workspace = await this.getProject(projectId);
+    if (!workspace) {
+      throw new ProjectNotFoundError();
+    }
+
+    try {
+      const raw = await fs.readFile(this.getExtractionPath(projectDir), 'utf8');
+      return JSON.parse(raw) as GadProjectExtractionData;
+    } catch (err) {
+      const nodeErr = err as NodeJS.ErrnoException;
+      if (nodeErr?.code === 'ENOENT') {
+        return null;
+      }
+      throw err;
+    }
   }
 
   async resolveThumbnailPath(

@@ -4,6 +4,7 @@ export type GadProjectStage =
   | 'TRIAGED'
   | 'DISCOVERED'
   | 'MAPPED'
+  | 'EXTRACTED'
   | 'COMPARED';
 
 export type GadMs2Verdict =
@@ -209,8 +210,101 @@ export interface GadProjectWorkspace {
   triageSummary?: GadTriageSummary;
   discoverySummary?: GadDiscoverySummary;
   mappingSummary?: GadMappingSummary;
+  extractionSummary?: GadExtractionSummary;
   ms2Verdict: GadMs2Verdict;
   findingCounts: GadFindingCounts;
+}
+
+export type GadExtractionMethod =
+  | 'NATIVE_TEXT'
+  | 'CAD_ANNOT_TEXT'
+  | 'ADOBE_MARKUP'
+  | 'RAPIDOCR_CROP'
+  | 'HYBRID';
+
+export interface GadSpecParamEntry {
+  parameterName: string;
+  canonicalKey: string | null;
+  elevatorScope: string[];
+  rawValue: string;
+  numericValue: number | null;
+  unit: string | null;
+  sourcePage: number;
+  sourceRegion: 'SPEC_TABLE' | 'DIMENSION_CALLOUT' | 'NOTE_BLOCK' | 'ANNOTATION';
+  extractionMethod: GadExtractionMethod;
+  confidence: number;
+}
+
+export interface GadFloorStopRow {
+  floorNo: number | null;
+  floorMark: string;
+  serviceSideA: string | null;
+  serviceSideC: string | null;
+  floorDistanceMm: number | null;
+  cumulativeLevelMm: number | null;
+  landingDevices: string[];
+}
+
+export interface GadFloorChartSchedule {
+  scheduleId: string;
+  elevatorIds: string[];
+  sourcePage: number;
+  totalRows: number;
+  signalizationSeries: string | null;
+  fixtureBindings: Array<{
+    deviceCode: string;
+    description: string;
+    sideA: string | null;
+    sideC: string | null;
+  }>;
+  stops: GadFloorStopRow[];
+  extractionMethod: GadExtractionMethod;
+  confidence: number;
+}
+
+export interface GadDigitalAnnotationRecord {
+  annotId: string;
+  sourcePage: number;
+  subtype: string;
+  author: string | null;
+  subject: string | null;
+  content: string;
+  modifiedAt: string | null;
+  rectNorm: [number, number, number, number];
+  nearestCadContext: string[];
+}
+
+export interface GadPageExtractionResult {
+  slot: GadPdfSlot;
+  pageNumber: number;
+  sheetCategory: GadSheetCategory;
+  sheetCode: string | null;
+  extractionMethod: GadExtractionMethod;
+  specParams: GadSpecParamEntry[];
+  dimensionCallouts: GadSpecParamEntry[];
+  floorCharts: GadFloorChartSchedule[];
+  digitalAnnotations: GadDigitalAnnotationRecord[];
+  warnings: string[];
+}
+
+export interface GadExtractionSummary {
+  extractedAt: string;
+  mappingVersion: number;
+  slPagesExtracted: number;
+  approvedPagesExtracted: number;
+  specParamCount: number;
+  dimensionCalloutCount: number;
+  floorChartCount: number;
+  digitalAnnotationCount: number;
+}
+
+export interface GadProjectExtractionData {
+  version: number;
+  mappingVersion: number;
+  extractedAt: string;
+  slPages: GadPageExtractionResult[];
+  approvedPages: GadPageExtractionResult[];
+  summary: GadExtractionSummary;
 }
 
 export interface CreateGadProjectPayload {
@@ -357,6 +451,29 @@ export async function saveGadMapping(
     }
   );
   return parseApiJson<{ project: GadProjectWorkspace; mapping: GadProjectMapping }>(res);
+}
+
+export async function extractGadProjectSpecs(
+  projectId: string
+): Promise<{ project: GadProjectWorkspace; extraction: GadProjectExtractionData }> {
+  const res = await fetch(
+    `${API_BASE_URL}/gads/projects/${encodeURIComponent(projectId)}/extract`,
+    { method: 'POST' }
+  );
+  return parseApiJson<{ project: GadProjectWorkspace; extraction: GadProjectExtractionData }>(res);
+}
+
+export async function getGadProjectExtraction(
+  projectId: string
+): Promise<GadProjectExtractionData | null> {
+  const res = await fetch(
+    `${API_BASE_URL}/gads/projects/${encodeURIComponent(projectId)}/extraction`
+  );
+  if (res.status === 404) {
+    return null;
+  }
+  const data = await parseApiJson<{ extraction: GadProjectExtractionData }>(res);
+  return data.extraction;
 }
 
 export function getGadThumbnailUrl(

@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added (`GAD-F7`: Structured Drawing Spec, Floor-Chart & Digital Annotation Extraction)
+- Added structured extraction schemas (`EXTRACTED` stage, `GadSpecParamEntry`, `GadFloorStopRow`, `GadFloorChartSchedule`, `GadDigitalAnnotationRecord`, `GadPageExtractionResult`, `GadExtractionSummary`, `GadProjectExtractionData`) in `backend/src/types/gad.ts`.
+- Added `backend/python/spec_extractor.py` and refined hardware/component exclusions in `backend/python/sheet_discovery.py`:
+  - Separates `AutoCAD SHX Text` bulk `Square` boxes (`CAD_ANNOT_TEXT`) from genuine Adobe digital annotations (`FreeText`, `Ink`, `Highlight`, `StrikeOut`, etc.), anchoring annotations to nearest CAD context tokens.
+  - Parses multi-column `TECHNICAL SPECIFICATION FOR ELEVATOR` tables across native text, AutoCAD SHX, and zoomed `RapidOCR` crops, plus `SH`/`PH`/`CH`/`BB`/`DD`/`WW`/`WD`/`LL`/`HH`/`HR`/`LR` and hardware callouts (`H64R`, `KDS`, `LCS`, `LCI`, `FRD`).
+  - Dynamically clusters single combined and multi-strip split Floor Charts (`Floor NO` headers), preserving ground floor `G`, `Side A`/`Side C` service flags, slab distances (`mm`), cumulative heights (`mm`), and landing device ranges.
+- Added `backend/src/services/gads/specExtraction.service.ts` (`PythonSpecExtractionWorker`), extended `backend/src/services/gads/workspace.store.ts`, `backend/src/controllers/gadWorkspaces.controller.ts`, `backend/src/routes/gadWorkspaces.routes.ts`, and `backend/src/app.ts` to persist `extraction.json`, enforce the locked `mapping.json` gate (`400 MAPPING_NOT_LOCKED`), invalidate stale extractions on mapping unlock/changes, and expose `POST /api/v1/gads/projects/:projectId/extract` and `GET /api/v1/gads/projects/:projectId/extraction`.
+- Added `extractGadProjectSpecs` / `getGadProjectExtraction` to `frontend/src/services/gadApi.ts`, `"Specs Extracted"` stage label in `frontend/src/pages/GadWorkspacesPage.tsx`, and built `frontend/src/components/GadExtractionSummaryPanel.tsx` integrated into `frontend/src/pages/GadProjectDetailPage.tsx`.
+- Added `backend/tests/gadSpecExtraction.test.ts` testing real multi-column G-1, split vs. combined Floor Charts, Adobe `FreeText` context anchoring, locked-mapping gate, and unlock invalidation.
+
+### Fixed & Refactored (Code Review & Browser QA)
+- **Compliance Engine (`backend/src/engine/compliance.engine.ts`):** Preserved `REVIEW_REQUIRED` guard on `CAR_CLEAR_HEIGHT_MM`, switched `RATED_SPEED_MPS` to `NUMERIC_EXACT`, derived `groqInterpretationUsed` from live `GROQ_API_KEY` env presence, and tightened `parseNumericValue` to return `null` for ranges or malformed multi-dot strings.
+- **Upload & Memory Safety:** Extracted shared `backend/src/middleware/uploadErrorHandler.ts` (`createMulterUploadErrorHandler`) across `compliance.routes.ts` and `gadWorkspaces.routes.ts`; switched `gadPdfUpload` to `multer.diskStorage` (`os.tmpdir()`) with guaranteed temp cleanup in `gadWorkspaces.controller.ts`.
+- **Python Worker Optimization:** Extracted shared `rotate_bgr_clockwise` and `deskew_bgr` helpers into `backend/python/pdf_utils.py` reused by `page_triage.py` and `sheet_discovery.py`; vectorized connected-component filtering in `page_triage.py` via NumPy LUT indexing (`keep_lut[labels]`).
+- **Frontend & Responsive QA (`frontend/`):** Replaced `alert(...)` in `frontend/src/App.tsx` with a typed error banner (`ApiCompareReport`, `ApiCompareElevator`, `ApiCompareParameter`); updated `AppHeader.tsx` (`whiteSpace: 'nowrap'`), `GadWorkspacesPage.tsx` (`width: '100%'` and `whiteSpace: 'nowrap'` on `+ New Project`), and verified at `652x800` viewport cleanly.
+
+### Verified (`GAD-F7` + Code Review + QA)
+- Backend `tsc` build and `npm test` passed (**`26/26` tests across `11/11` suites**, `0` failures, `0` skipped).
+- Frontend `tsc -b && vite build` passed and browser QA re-verification passed at `652x800` with zero horizontal scrollbars or wrapping issues.
+
 ### Added (`GAD-F6`: Interactive Elevator & Document Mapping Gate)
 - Added dynamic project alignment proposal service `backend/src/services/gads/mappingProposal.service.ts` (`proposeProjectMapping`, `computeMappingSummary`) and mapping types (`GadElevatorMappingEntry`, `GadSheetPairMapping`, `GadProjectMapping`, `GadMappingSummary`) in `backend/src/types/gad.ts`:
   - Pairs matching sheets across Supply-Line and Customer-Approved sets (`EXACT_MATCH`), resolves `"Similar To"` / `"MIRROR"` / `"All Elevators"` 1-to-many rules (`SIMILAR_TO_LINK`), and pairs combined vs. individually split Floor Charts across multiple lifts (`FLOOR_CHART_LINK`).

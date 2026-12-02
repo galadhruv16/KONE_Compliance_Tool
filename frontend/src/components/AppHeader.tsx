@@ -131,5 +131,6 @@ const styles: Record<string, React.CSSProperties> = {
     padding: '7px 14px',
     borderRadius: '6px',
     cursor: 'pointer',
+    whiteSpace: 'nowrap',
   },
 };

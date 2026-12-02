@@ -109,6 +109,8 @@ API versioning is included in the URL so future incompatible changes can be intr
 | `POST` | `/gads/projects/:projectId/mapping/propose` | Implemented (`GAD-F6`) | Dynamically propose Supply-Line ↔ Approved elevator & sheet pairing (`mapping.json`) |
 | `GET` | `/gads/projects/:projectId/mapping` | Implemented (`GAD-F6`) | Retrieve persisted `mapping.json` (404 `MAPPING_NOT_FOUND` before proposal) |
 | `PUT` | `/gads/projects/:projectId/mapping` | Implemented (`GAD-F6`) | Validate, save draft (`lock: false`), or lock (`lock: true`, sets stage `MAPPED`) elevator & sheet pairs |
+| `POST` | `/gads/projects/:projectId/extract` | Implemented (`GAD-F7`) | Extract structured G-1 spec tables, dimension callouts, combined/split Floor Charts, and Adobe digital annotations (`extraction.json`) |
+| `GET` | `/gads/projects/:projectId/extraction` | Implemented (`GAD-F7`) | Retrieve persisted `extraction.json` (`404 EXTRACTION_NOT_FOUND` before extraction runs) |
 | `DELETE` | `/gads/projects/:projectId` | Implemented (`GAD-F2`) | Delete an isolated GAD workspace and all files from disk |
 | `POST` | `/drawings/compare-revisions` | Proposed (Step B3–B6) | Compare Supply-Line Drawing PDF vs. Customer-Approved Drawing PDF + MS2 impact classification |
 | `POST` | `/drawings/verify-ktoc` | Proposed (Phase 9 / Branch C) | Compare KTOC PDF against Supply-Line AutoCAD Group Drawing PDFs |

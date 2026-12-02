@@ -9,6 +9,8 @@ import cv2
 import fitz  # PyMuPDF
 import numpy as np
 
+from pdf_utils import deskew_bgr, rotate_bgr_clockwise
+
 
 MAX_WORK_DIM_PX = 1100
 MAX_THUMB_DIM_PX = 340
@@ -27,33 +29,6 @@ def render_page_bgr(page: fitz.Page, max_dim: int = MAX_WORK_DIM_PX) -> np.ndarr
     else:
         bgr = cv2.cvtColor(arr, cv2.COLOR_RGB2BGR)
     return bgr
-
-
-def rotate_bgr_clockwise(img: np.ndarray, deg: int) -> np.ndarray:
-    norm = deg % 360
-    if norm == 90:
-        return cv2.rotate(img, cv2.ROTATE_90_CLOCKWISE)
-    if norm == 180:
-        return cv2.rotate(img, cv2.ROTATE_180)
-    if norm == 270:
-        return cv2.rotate(img, cv2.ROTATE_90_COUNTERCLOCKWISE)
-    return img
-
-
-def deskew_bgr(img: np.ndarray, skew_deg: float) -> np.ndarray:
-    if abs(skew_deg) < 0.4 or abs(skew_deg) > 10.0:
-        return img
-    h, w = img.shape[:2]
-    center = (w / 2.0, h / 2.0)
-    matrix = cv2.getRotationMatrix2D(center, skew_deg, 1.0)
-    return cv2.warpAffine(
-        img,
-        matrix,
-        (w, h),
-        flags=cv2.INTER_CUBIC,
-        borderMode=cv2.BORDER_CONSTANT,
-        borderValue=(255, 255, 255),
-    )
 
 
 def save_thumbnail(img_bgr: np.ndarray, out_path: Path) -> None:
@@ -90,20 +65,21 @@ def detect_coarse_rotation_deg(gray: np.ndarray, pdf_rotation_deg: int) -> Tuple
         return 0, reasons
 
     _, fg = cv2.threshold(crop, 205, 255, cv2.THRESH_BINARY_INV)
-    num_labels, _, stats, _ = cv2.connectedComponentsWithStats(fg, connectivity=8)
+    num_labels, labels, stats, _ = cv2.connectedComponentsWithStats(fg, connectivity=8)
 
-    glyph_mask = np.zeros_like(fg)
-    glyph_count = 0
-    for idx in range(1, num_labels):
-        bw = int(stats[idx, cv2.CC_STAT_WIDTH])
-        bh = int(stats[idx, cv2.CC_STAT_HEIGHT])
-        area = int(stats[idx, cv2.CC_STAT_AREA])
-        # Ignore giant border frames, shaft lines, and tiny noise specks
-        if 3 <= bw <= 65 and 3 <= bh <= 65 and 6 <= area <= 1200:
-            gx = int(stats[idx, cv2.CC_STAT_LEFT])
-            gy = int(stats[idx, cv2.CC_STAT_TOP])
-            glyph_mask[gy : gy + bh, gx : gx + bw] = fg[gy : gy + bh, gx : gx + bw]
-            glyph_count += 1
+    # Ignore background (0), giant border frames, shaft lines, and tiny noise specks
+    valid = (
+        (stats[1:, cv2.CC_STAT_WIDTH] >= 3)
+        & (stats[1:, cv2.CC_STAT_WIDTH] <= 65)
+        & (stats[1:, cv2.CC_STAT_HEIGHT] >= 3)
+        & (stats[1:, cv2.CC_STAT_HEIGHT] <= 65)
+        & (stats[1:, cv2.CC_STAT_AREA] >= 6)
+        & (stats[1:, cv2.CC_STAT_AREA] <= 1200)
+    )
+    glyph_count = int(np.count_nonzero(valid))
+    keep_lut = np.zeros(num_labels, dtype=np.uint8)
+    keep_lut[1:][valid] = 255
+    glyph_mask = keep_lut[labels]
 
     # Merge glyphs horizontally vs vertically and measure total span of true word chains (>= 2.5x aspect)
     horiz_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (13, 1))

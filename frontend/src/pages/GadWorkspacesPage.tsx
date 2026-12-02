@@ -20,6 +20,7 @@ const STAGE_LABELS: Record<GadProjectStage, string> = {
   TRIAGED: 'Pages Ready',
   DISCOVERED: 'Sheets Discovered',
   MAPPED: 'Mapped',
+  EXTRACTED: 'Specs Extracted',
   COMPARED: 'Compared',
 };
 
@@ -401,7 +402,7 @@ const styles: Record<string, React.CSSProperties> = {
     display: 'flex',
     flexDirection: 'column',
     minHeight: '100vh',
-    width: '100vw',
+    width: '100%',
     backgroundColor: '#F8FAFC',
   },
   newProjectBtn: {
@@ -413,6 +414,7 @@ const styles: Record<string, React.CSSProperties> = {
     padding: '8px 16px',
     borderRadius: '6px',
     cursor: 'pointer',
+    whiteSpace: 'nowrap',
   },
   main: {
     flex: 1,

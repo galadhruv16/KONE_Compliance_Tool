@@ -13,6 +13,49 @@ type AppRouteState =
   | { view: 'GAD_PROJECT'; projectId: string }
   | { view: 'KTOC_TDS' };
 
+interface ApiCompareEvidence {
+  rawValue: string;
+  sourceLocation: {
+    sheetOrPage: string;
+    cellOrSection?: string;
+  };
+}
+
+interface ApiCompareParameter {
+  canonicalKey: string;
+  displayName: string;
+  category: string;
+  status: ElevatorReportData['parameters'][number]['status'];
+  tdsEvidence: ApiCompareEvidence | null;
+  ktocEvidence: ApiCompareEvidence | null;
+  normalizedTdsValue: number | null;
+  normalizedKtocValue: number | null;
+  unit: string;
+  mappingSource: string;
+  reviewReason?: string;
+}
+
+interface ApiCompareElevator {
+  tdsElevatorId: string;
+  ktocElevatorId: string;
+  parameters: ApiCompareParameter[];
+}
+
+interface ApiCompareReport {
+  overallSummary: {
+    totalElevators: number;
+    totalParameters: number;
+    totalMatches: number;
+    totalMismatches: number;
+    totalReviewRequired: number;
+  };
+  metadata: {
+    tdsDocumentDate?: string;
+    ktocDocumentDate?: string;
+  };
+  elevators: ApiCompareElevator[];
+}
+
 function resolveRouteFromPath(pathname: string): AppRouteState {
   const cleaned = pathname.replace(/\/+$/, '') || '/';
   const gadProjectMatch = cleaned.match(/^\/gads\/projects\/([^/]+)$/);
@@ -50,7 +93,7 @@ export const App: React.FC = () => {
   const [processingStepIndex, setProcessingStepIndex] = useState(0);
   const [tdsName, setTdsName] = useState('');
   const [ktocName, setKtocName] = useState('');
-  const [, setErrorMessage] = useState<string | null>(null);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   const [reportData, setReportData] = useState<{
     summary: ComplianceSummary;
@@ -125,7 +168,7 @@ export const App: React.FC = () => {
         throw new Error(errorData?.error?.message || `Server responded with ${response.status}`);
       }
 
-      const resJson = await response.json();
+      const resJson = (await response.json()) as { data: ApiCompareReport };
       const report = resJson.data;
 
       // Transform backend API report to frontend format
@@ -139,10 +182,10 @@ export const App: React.FC = () => {
         ktocDate: report.metadata.ktocDocumentDate || 'N/A',
       };
 
-      const elevators: ElevatorReportData[] = report.elevators.map((el: any) => ({
+      const elevators: ElevatorReportData[] = report.elevators.map((el) => ({
         tdsId: el.tdsElevatorId,
         ktocId: el.ktocElevatorId,
-        parameters: el.parameters.map((p: any) => ({
+        parameters: el.parameters.map((p) => ({
           canonicalKey: p.canonicalKey,
           displayName: p.displayName,
           category: p.category,
@@ -163,7 +206,6 @@ export const App: React.FC = () => {
       clearInterval(stepInterval);
       setIsProcessing(false);
       setErrorMessage(err instanceof Error ? err.message : String(err));
-      alert(`Comparison failed: ${err instanceof Error ? err.message : String(err)}`);
     }
   };
 
@@ -197,6 +239,22 @@ export const App: React.FC = () => {
 
   return (
     <div>
+      {errorMessage && (
+        <div
+          role="alert"
+          className="fixed bottom-4 right-4 z-50 max-w-md rounded-lg border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-800 shadow-lg flex items-start gap-3"
+        >
+          <span className="flex-1">Comparison failed: {errorMessage}</span>
+          <button
+            type="button"
+            onClick={() => setErrorMessage(null)}
+            className="font-semibold text-red-700 hover:text-red-900"
+            aria-label="Dismiss error"
+          >
+            ✕
+          </button>
+        </div>
+      )}
       {viewState === 'LANDING' && (
         <LandingPage
           onStartComparison={handleStartComparison}

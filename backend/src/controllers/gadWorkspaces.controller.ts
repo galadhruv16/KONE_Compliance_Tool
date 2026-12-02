@@ -1,3 +1,4 @@
+import fs from 'node:fs/promises';
 import { Request, Response, NextFunction } from 'express';
 import { z } from 'zod';
 import { logger } from '../logging/logger.js';
@@ -9,6 +10,10 @@ import {
   PdfValidationError,
 } from '../services/gads/pdfInventory.service.js';
 import { SheetDiscoveryWorker } from '../services/gads/sheetDiscovery.service.js';
+import {
+  PythonSpecExtractionWorker,
+  SpecExtractionWorker,
+} from '../services/gads/specExtraction.service.js';
 import {
   GadWorkspaceStore,
   InvalidWorkspaceIdError,
@@ -149,7 +154,8 @@ export function createGadWorkspacesController(
   store: GadWorkspaceStore,
   inspector: PdfInventoryInspector,
   triageWorker: PageTriageWorker,
-  discoveryWorker: SheetDiscoveryWorker
+  discoveryWorker: SheetDiscoveryWorker,
+  specWorker: SpecExtractionWorker = new PythonSpecExtractionWorker()
 ) {
   return {
     listProjects: async (req: Request, res: Response, next: NextFunction): Promise<void> => {
@@ -271,16 +277,23 @@ export function createGadWorkspacesController(
 
         for (const { slot, file } of slotEntries) {
           if (!file) continue;
-          latestWorkspace = await store.saveSlotPdf(
-            req.params.projectId,
-            slot,
-            {
-              originalName: file.originalname,
-              buffer: file.buffer,
-            },
-            inspector
-          );
-          uploadedSlots.push(slot);
+          try {
+            const buffer = file.buffer ?? (await fs.readFile(file.path));
+            latestWorkspace = await store.saveSlotPdf(
+              req.params.projectId,
+              slot,
+              {
+                originalName: file.originalname,
+                buffer,
+              },
+              inspector
+            );
+            uploadedSlots.push(slot);
+          } finally {
+            if (file.path) {
+              await fs.unlink(file.path).catch(() => undefined);
+            }
+          }
         }
 
         logger.info('Uploaded and inventoried GAD PDFs', {
@@ -513,6 +526,70 @@ export function createGadWorkspacesController(
         res.status(200).json({
           success: true,
           data: { project, mapping },
+        });
+      } catch (err) {
+        if (handleKnownWorkspaceError(err, req, res)) return;
+        next(err);
+      }
+    },
+
+    extractSpecs: async (
+      req: Request,
+      res: Response,
+      next: NextFunction
+    ): Promise<void> => {
+      const startedAt = Date.now();
+      try {
+        const { project, extraction } = await store.runSpecExtraction(
+          req.params.projectId,
+          specWorker
+        );
+
+        logger.info('Completed structured CAD spec & floor-chart extraction', {
+          event: 'gad.workspace.specs_extracted',
+          correlationId: req.correlationId,
+          projectId: project.projectId,
+          slPagesExtracted: extraction.summary.slPagesExtracted,
+          approvedPagesExtracted: extraction.summary.approvedPagesExtracted,
+          specParamCount: extraction.summary.specParamCount,
+          dimensionCalloutCount: extraction.summary.dimensionCalloutCount,
+          floorChartCount: extraction.summary.floorChartCount,
+          digitalAnnotationCount: extraction.summary.digitalAnnotationCount,
+          durationMs: Date.now() - startedAt,
+        });
+
+        res.status(200).json({
+          success: true,
+          data: { project, extraction },
+        });
+      } catch (err) {
+        if (handleKnownWorkspaceError(err, req, res)) return;
+        next(err);
+      }
+    },
+
+    getExtraction: async (
+      req: Request,
+      res: Response,
+      next: NextFunction
+    ): Promise<void> => {
+      try {
+        const extraction = await store.getProjectExtraction(req.params.projectId);
+        if (!extraction) {
+          const payload: ApiResponse = {
+            success: false,
+            error: {
+              code: 'EXTRACTION_NOT_FOUND',
+              message: 'Structured spec & floor-chart extraction has not been run yet.',
+            },
+          };
+          res.status(404).json(payload);
+          return;
+        }
+
+        res.status(200).json({
+          success: true,
+          data: { extraction },
         });
       } catch (err) {
         if (handleKnownWorkspaceError(err, req, res)) return;

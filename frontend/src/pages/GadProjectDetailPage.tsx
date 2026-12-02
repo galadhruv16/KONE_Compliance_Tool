@@ -1,8 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { AppHeader } from '../components/AppHeader.js';
+import { GadExtractionSummaryPanel } from '../components/GadExtractionSummaryPanel.js';
 import { GadMappingWorkbench } from '../components/GadMappingWorkbench.js';
 import {
   discoverGadSheets,
+  extractGadProjectSpecs,
   GadDocumentSlotMetadata,
   GadElevatorMappingEntry,
   GadPageDiscovery,
@@ -10,12 +12,14 @@ import {
   GadPageTriageState,
   GadPdfSlot,
   GadPdfSlotKey,
+  GadProjectExtractionData,
   GadProjectMapping,
   GadProjectWorkspace,
   GadSheetCategory,
   GadSheetPairMapping,
   getGadMapping,
   getGadProject,
+  getGadProjectExtraction,
   getGadThumbnailUrl,
   proposeGadMapping,
   runGadPageTriage,
@@ -379,6 +383,8 @@ export const GadProjectDetailPage: React.FC<GadProjectDetailPageProps> = ({
   const [mapping, setMapping] = useState<GadProjectMapping | null>(null);
   const [isProposingMapping, setIsProposingMapping] = useState(false);
   const [isSavingMapping, setIsSavingMapping] = useState(false);
+  const [extraction, setExtraction] = useState<GadProjectExtractionData | null>(null);
+  const [isExtractingSpecs, setIsExtractingSpecs] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [showSkippedTray, setShowSkippedTray] = useState(true);
 
@@ -401,12 +407,17 @@ export const GadProjectDetailPage: React.FC<GadProjectDetailPageProps> = ({
       try {
         const fetched = await getGadProject(projectId);
         let fetchedMapping: GadProjectMapping | null = null;
+        let fetchedExtraction: GadProjectExtractionData | null = null;
         if (fetched.discoverySummary) {
           fetchedMapping = await getGadMapping(projectId);
+        }
+        if (fetched.extractionSummary) {
+          fetchedExtraction = await getGadProjectExtraction(projectId);
         }
         if (active) {
           setProject(fetched);
           setMapping(fetchedMapping);
+          setExtraction(fetchedExtraction);
         }
       } catch (err) {
         if (active) {
@@ -510,10 +521,29 @@ export const GadProjectDetailPage: React.FC<GadProjectDetailPageProps> = ({
       const res = await saveGadMapping(projectId, { elevators, sheetPairs, lock });
       setProject(res.project);
       setMapping(res.mapping);
+      if (!res.project.extractionSummary) {
+        setExtraction(null);
+      }
     } catch (err) {
       setActionError(err instanceof Error ? err.message : 'Failed to save mapping edits.');
     } finally {
       setIsSavingMapping(false);
+    }
+  };
+
+  const handleRunSpecExtraction = async () => {
+    setIsExtractingSpecs(true);
+    setActionError(null);
+    try {
+      const res = await extractGadProjectSpecs(projectId);
+      setProject(res.project);
+      setExtraction(res.extraction);
+    } catch (err) {
+      setActionError(
+        err instanceof Error ? err.message : 'Structured spec and floor-chart extraction failed.'
+      );
+    } finally {
+      setIsExtractingSpecs(false);
     }
   };
 
@@ -566,7 +596,11 @@ export const GadProjectDetailPage: React.FC<GadProjectDetailPageProps> = ({
   const bothUploaded = Boolean(project?.files.slPdf && project?.files.approvedPdf);
   const isTriaged = Boolean(project?.triageSummary);
   const isDiscovered = Boolean(project?.discoverySummary);
-  const isMapped = project?.stage === 'MAPPED' || project?.stage === 'COMPARED';
+  const isMapped =
+    project?.stage === 'MAPPED' ||
+    project?.stage === 'EXTRACTED' ||
+    project?.stage === 'COMPARED';
+  const isExtracted = Boolean(project?.extractionSummary);
   const cacheVersion = project?.updatedAt || '';
 
   const skippedEntries: Array<{
@@ -815,6 +849,14 @@ export const GadProjectDetailPage: React.FC<GadProjectDetailPageProps> = ({
                 </div>
               )}
 
+              {project.extractionSummary && extraction && (
+                <GadExtractionSummaryPanel
+                  extraction={extraction}
+                  isExtracting={isExtractingSpecs}
+                  onReExtract={() => void handleRunSpecExtraction()}
+                />
+              )}
+
               <div style={styles.uploadSlotsGrid}>
                 <CompiledPdfUploadBay
                   projectId={project.projectId}
@@ -933,13 +975,22 @@ export const GadProjectDetailPage: React.FC<GadProjectDetailPageProps> = ({
 
               <div style={styles.bottomBar}>
                 <div style={styles.bottomStatus}>
-                  {isMapped ? (
+                  {isExtracted ? (
+                    <span style={styles.statusReadyText}>
+                      <span style={styles.dotGreen} />
+                      Specs Extracted ({project.extractionSummary?.specParamCount ?? 0} spec rows,{' '}
+                      {project.extractionSummary?.dimensionCalloutCount ?? 0} dimensions,{' '}
+                      {project.extractionSummary?.floorChartCount ?? 0} floor charts,{' '}
+                      {project.extractionSummary?.digitalAnnotationCount ?? 0} digital markups) —
+                      Ready for scanned redline hunt
+                    </span>
+                  ) : isMapped ? (
                     <span style={styles.statusReadyText}>
                       <span style={styles.dotGreen} />
                       Mapping Locked ({project.mappingSummary?.pairedCount ?? 0} paired sheets,{' '}
                       {project.mappingSummary?.matchedElevators ?? 0}/
-                      {project.mappingSummary?.totalElevators ?? 0} elevators matched) — Ready for
-                      detailed comparison
+                      {project.mappingSummary?.totalElevators ?? 0} elevators matched) — Ready to
+                      extract CAD specs &amp; floor charts
                     </span>
                   ) : isDiscovered && mapping ? (
                     <span style={styles.statusPendingText}>
@@ -1042,11 +1093,27 @@ export const GadProjectDetailPage: React.FC<GadProjectDetailPageProps> = ({
                   >
                     Review &amp; Lock in Mapping Gate ↑
                   </button>
+                ) : !isExtracted ? (
+                  <button
+                    type="button"
+                    disabled={isExtractingSpecs}
+                    onClick={() => void handleRunSpecExtraction()}
+                    style={{
+                      ...styles.nextStageBtn,
+                      backgroundColor: '#0055D4',
+                      color: '#FFFFFF',
+                      cursor: isExtractingSpecs ? 'wait' : 'pointer',
+                    }}
+                  >
+                    {isExtractingSpecs
+                      ? 'Extracting Specs & Floor Charts...'
+                      : 'Extract Specs & Floor Charts →'}
+                  </button>
                 ) : (
                   <button
                     type="button"
                     disabled
-                    title="Next step: Feature GAD-F7 (Vector/Raster Overlay & Visual Diff)"
+                    title="Next step: Feature GAD-F8 (Scanned Red-Pen Ink & Cross-Out Detector)"
                     style={{
                       ...styles.nextStageBtn,
                       backgroundColor: '#CBD5E1',
@@ -1054,7 +1121,7 @@ export const GadProjectDetailPage: React.FC<GadProjectDetailPageProps> = ({
                       cursor: 'not-allowed',
                     }}
                   >
-                    Start Detailed Sheet Comparison (Next: GAD-F7)
+                    Scan Red-Pen Markups &amp; Compare (Next: GAD-F8)
                   </button>
                 )}
               </div>
