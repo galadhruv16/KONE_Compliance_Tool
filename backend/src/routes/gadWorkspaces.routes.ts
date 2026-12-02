@@ -16,9 +16,17 @@ import {
   SheetDiscoveryWorker,
 } from '../services/gads/sheetDiscovery.service.js';
 import {
+  PythonRedlineHunterWorker,
+  RedlineHunterWorker,
+} from '../services/gads/redlineHunt.service.js';
+import {
   PythonSpecExtractionWorker,
   SpecExtractionWorker,
 } from '../services/gads/specExtraction.service.js';
+import {
+  createDefaultVisionReader,
+  VisionReader,
+} from '../services/gads/visionReader.service.js';
 import { GadWorkspaceStore } from '../services/gads/workspace.store.js';
 
 const MAX_GAD_PDF_BYTES = 100 * 1024 * 1024; // 100MB compiled PDF ceiling
@@ -40,7 +48,9 @@ export function createGadWorkspacesRouter(
   inspector: PdfInventoryInspector = new PythonPdfInventoryInspector(),
   triageWorker: PageTriageWorker = new PythonPageTriageWorker(),
   discoveryWorker: SheetDiscoveryWorker = new PythonSheetDiscoveryWorker(),
-  specWorker: SpecExtractionWorker = new PythonSpecExtractionWorker()
+  specWorker: SpecExtractionWorker = new PythonSpecExtractionWorker(),
+  huntWorker: RedlineHunterWorker = new PythonRedlineHunterWorker(),
+  visionReader: VisionReader = createDefaultVisionReader()
 ): Router {
   const router = Router();
   const controller = createGadWorkspacesController(
@@ -48,7 +58,9 @@ export function createGadWorkspacesRouter(
     inspector,
     triageWorker,
     discoveryWorker,
-    specWorker
+    specWorker,
+    huntWorker,
+    visionReader
   );
 
   router.get('/projects', controller.listProjects);
@@ -71,6 +83,9 @@ export function createGadWorkspacesRouter(
   router.put('/projects/:projectId/mapping', controller.saveMapping);
   router.post('/projects/:projectId/extract', controller.extractSpecs);
   router.get('/projects/:projectId/extraction', controller.getExtraction);
+  router.post('/projects/:projectId/redlines/hunt', controller.huntRedlines);
+  router.get('/projects/:projectId/redlines', controller.getRedlines);
+  router.get('/projects/:projectId/crops/:filename', controller.getRedlineCrop);
   router.get(
     '/projects/:projectId/files/:slotKey/pages/:pageNumber/thumbnail',
     controller.getPageThumbnail

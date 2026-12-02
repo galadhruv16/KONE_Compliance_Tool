@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { AppHeader } from '../components/AppHeader.js';
 import { GadExtractionSummaryPanel } from '../components/GadExtractionSummaryPanel.js';
 import { GadMappingWorkbench } from '../components/GadMappingWorkbench.js';
+import { GadRedlineGalleryPanel } from '../components/GadRedlineGalleryPanel.js';
 import {
   discoverGadSheets,
   extractGadProjectSpecs,
@@ -14,13 +15,16 @@ import {
   GadPdfSlotKey,
   GadProjectExtractionData,
   GadProjectMapping,
+  GadProjectRedlineData,
   GadProjectWorkspace,
   GadSheetCategory,
   GadSheetPairMapping,
   getGadMapping,
   getGadProject,
   getGadProjectExtraction,
+  getGadProjectRedlines,
   getGadThumbnailUrl,
+  huntGadProjectRedlines,
   proposeGadMapping,
   runGadPageTriage,
   saveGadMapping,
@@ -385,6 +389,8 @@ export const GadProjectDetailPage: React.FC<GadProjectDetailPageProps> = ({
   const [isSavingMapping, setIsSavingMapping] = useState(false);
   const [extraction, setExtraction] = useState<GadProjectExtractionData | null>(null);
   const [isExtractingSpecs, setIsExtractingSpecs] = useState(false);
+  const [redlines, setRedlines] = useState<GadProjectRedlineData | null>(null);
+  const [isHuntingRedlines, setIsHuntingRedlines] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [showSkippedTray, setShowSkippedTray] = useState(true);
 
@@ -408,16 +414,21 @@ export const GadProjectDetailPage: React.FC<GadProjectDetailPageProps> = ({
         const fetched = await getGadProject(projectId);
         let fetchedMapping: GadProjectMapping | null = null;
         let fetchedExtraction: GadProjectExtractionData | null = null;
+        let fetchedRedlines: GadProjectRedlineData | null = null;
         if (fetched.discoverySummary) {
           fetchedMapping = await getGadMapping(projectId);
         }
         if (fetched.extractionSummary) {
           fetchedExtraction = await getGadProjectExtraction(projectId);
         }
+        if (fetched.redlineSummary) {
+          fetchedRedlines = await getGadProjectRedlines(projectId);
+        }
         if (active) {
           setProject(fetched);
           setMapping(fetchedMapping);
           setExtraction(fetchedExtraction);
+          setRedlines(fetchedRedlines);
         }
       } catch (err) {
         if (active) {
@@ -524,6 +535,9 @@ export const GadProjectDetailPage: React.FC<GadProjectDetailPageProps> = ({
       if (!res.project.extractionSummary) {
         setExtraction(null);
       }
+      if (!res.project.redlineSummary) {
+        setRedlines(null);
+      }
     } catch (err) {
       setActionError(err instanceof Error ? err.message : 'Failed to save mapping edits.');
     } finally {
@@ -538,12 +552,29 @@ export const GadProjectDetailPage: React.FC<GadProjectDetailPageProps> = ({
       const res = await extractGadProjectSpecs(projectId);
       setProject(res.project);
       setExtraction(res.extraction);
+      setRedlines(null);
     } catch (err) {
       setActionError(
         err instanceof Error ? err.message : 'Structured spec and floor-chart extraction failed.'
       );
     } finally {
       setIsExtractingSpecs(false);
+    }
+  };
+
+  const handleRunRedlineHunt = async () => {
+    setIsHuntingRedlines(true);
+    setActionError(null);
+    try {
+      const res = await huntGadProjectRedlines(projectId);
+      setProject(res.project);
+      setRedlines(res.redlines);
+    } catch (err) {
+      setActionError(
+        err instanceof Error ? err.message : 'Scanned red-pen markup hunting failed.'
+      );
+    } finally {
+      setIsHuntingRedlines(false);
     }
   };
 
@@ -599,8 +630,10 @@ export const GadProjectDetailPage: React.FC<GadProjectDetailPageProps> = ({
   const isMapped =
     project?.stage === 'MAPPED' ||
     project?.stage === 'EXTRACTED' ||
+    project?.stage === 'REDLINES_HUNTED' ||
     project?.stage === 'COMPARED';
   const isExtracted = Boolean(project?.extractionSummary);
+  const isRedlinesHunted = Boolean(project?.redlineSummary);
   const cacheVersion = project?.updatedAt || '';
 
   const skippedEntries: Array<{
@@ -857,6 +890,16 @@ export const GadProjectDetailPage: React.FC<GadProjectDetailPageProps> = ({
                 />
               )}
 
+              {project.redlineSummary && redlines && (
+                <GadRedlineGalleryPanel
+                  projectId={project.projectId}
+                  cacheVersion={cacheVersion}
+                  redlines={redlines}
+                  isHunting={isHuntingRedlines}
+                  onReHunt={() => void handleRunRedlineHunt()}
+                />
+              )}
+
               <div style={styles.uploadSlotsGrid}>
                 <CompiledPdfUploadBay
                   projectId={project.projectId}
@@ -975,7 +1018,14 @@ export const GadProjectDetailPage: React.FC<GadProjectDetailPageProps> = ({
 
               <div style={styles.bottomBar}>
                 <div style={styles.bottomStatus}>
-                  {isExtracted ? (
+                  {isRedlinesHunted ? (
+                    <span style={styles.statusReadyText}>
+                      <span style={styles.dotGreen} />
+                      Redlines Hunted ({project.redlineSummary?.totalCandidates ?? 0} crops,{' '}
+                      {project.redlineSummary?.noiseFilteredCount ?? 0} stamps/grid masked) — Ready
+                      for MS2 Gate &amp; Fleet Diff
+                    </span>
+                  ) : isExtracted ? (
                     <span style={styles.statusReadyText}>
                       <span style={styles.dotGreen} />
                       Specs Extracted ({project.extractionSummary?.specParamCount ?? 0} spec rows,{' '}
@@ -1109,11 +1159,27 @@ export const GadProjectDetailPage: React.FC<GadProjectDetailPageProps> = ({
                       ? 'Extracting Specs & Floor Charts...'
                       : 'Extract Specs & Floor Charts →'}
                   </button>
+                ) : !isRedlinesHunted ? (
+                  <button
+                    type="button"
+                    disabled={isHuntingRedlines}
+                    onClick={() => void handleRunRedlineHunt()}
+                    style={{
+                      ...styles.nextStageBtn,
+                      backgroundColor: '#0055D4',
+                      color: '#FFFFFF',
+                      cursor: isHuntingRedlines ? 'wait' : 'pointer',
+                    }}
+                  >
+                    {isHuntingRedlines
+                      ? 'Hunting Ink & Cross-Out Markups...'
+                      : 'Hunt Scanned Redlines & Cross-Outs →'}
+                  </button>
                 ) : (
                   <button
                     type="button"
                     disabled
-                    title="Next step: Feature GAD-F8 (Scanned Red-Pen Ink & Cross-Out Detector)"
+                    title="Next step: Feature GAD-F9 (Fleet Normalization & MS2 Gate Engine)"
                     style={{
                       ...styles.nextStageBtn,
                       backgroundColor: '#CBD5E1',
@@ -1121,7 +1187,7 @@ export const GadProjectDetailPage: React.FC<GadProjectDetailPageProps> = ({
                       cursor: 'not-allowed',
                     }}
                   >
-                    Scan Red-Pen Markups &amp; Compare (Next: GAD-F8)
+                    Run Fleet Diff &amp; MS2 Gate (Next: GAD-F9)
                   </button>
                 )}
               </div>

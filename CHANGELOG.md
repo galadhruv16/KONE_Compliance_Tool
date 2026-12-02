@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added (`GAD-F8`: Scanned Red-Pen Markup Hunting, Noise Filtering & Pluggable `VisionReader`)
+- Extended `backend/src/types/gad.ts` with `REDLINES_HUNTED` stage, `GadRedlineDetectorKind`, `GadVisionReaderMode`, `GadRedlineFindingCandidate`, `GadRedlineNoiseFilteredItem`, `GadRedlineSummary`, and `GadProjectRedlineData`.
+- Added `backend/python/redline_hunter.py`:
+  - **Non-Comment Noise Filter (`GAD-F8.1`):** Masks static outer drawing borders, axis grid index margins, Hough-detected grid axis bubbles, circular approval seals, and known stamp titleblocks (`LODHA`, `DMS`, `L&T`, `SIGNATURE/STAMP`).
+  - **Dual Ink + Cross-Out Detector (`GAD-F8.2`):** Combines calibrated OpenCV HSV ink masking (red, blue, high-saturation magenta, highlighter) with tile-anchored `matchTemplate` local translation-tolerant structural diffing (`BLACK_CROSSOUT_DIFF`) to catch scratched-out cross-outs and handwritten black notes even on monochrome scans or slightly shifted views.
+  - **Context-Padded Visual Crops & CPU `RapidOCR` (`GAD-F8.3` / `GAD-F8.4`):** Exports padded paired SL + Approved PNG crops into `workspaces/<projectId>/crops/` and sets `requiresHumanReview = true` (`DEC-011`) on scanned ink / cross-out findings.
+- Added `backend/src/services/gads/redlineHunt.service.ts` (`PythonRedlineHunterWorker`) and modular `backend/src/services/gads/visionReader.service.ts` (`OfflineRapidOcrVisionReader` default per `DEC-009` + opt-in `PocVisionApiReader` per `DEC-013` toggled via `OFFLINE_STRICT=false` + `GAD_POC_VISION_API_KEY`).
+- Extended `backend/src/services/gads/workspace.store.ts`, `backend/src/controllers/gadWorkspaces.controller.ts`, `backend/src/routes/gadWorkspaces.routes.ts`, and `backend/src/app.ts` to persist `redlines.json`, enforce the `EXTRACTED` gate (`400 EXTRACTION_NOT_RUN`), invalidate downstream redlines on upstream re-extract/unlock, and expose `POST /api/v1/gads/projects/:projectId/redlines/hunt`, `GET /api/v1/gads/projects/:projectId/redlines`, and secure traversal-jailed `GET /api/v1/gads/projects/:projectId/crops/:filename`.
+- Added `huntGadProjectRedlines` / `getGadProjectRedlines` / `getGadRedlineCropUrl` in `frontend/src/services/gadApi.ts`, `"Redlines Hunted"` stage label in `frontend/src/pages/GadWorkspacesPage.tsx`, and built `frontend/src/components/GadRedlineGalleryPanel.tsx` integrated into `frontend/src/pages/GadProjectDetailPage.tsx` with side-by-side SL/Approved crop zoom modal, filter tabs, masked noise audit tab, and `Hunt Scanned Redlines & Cross-Outs →` action.
+- Added unit and API integration tests in `backend/tests/gadRedlineHunt.test.ts`.
+
+### Verified (`GAD-F8`)
+- Backend `tsc` build and `npm test` passed (**`29/29` tests across `14/14` suites**).
+- Frontend `tsc -b && vite build` passed (`dist/assets/index-CDKP990d.js`).
+
 ### Added (`GAD-F7`: Structured Drawing Spec, Floor-Chart & Digital Annotation Extraction)
 - Added structured extraction schemas (`EXTRACTED` stage, `GadSpecParamEntry`, `GadFloorStopRow`, `GadFloorChartSchedule`, `GadDigitalAnnotationRecord`, `GadPageExtractionResult`, `GadExtractionSummary`, `GadProjectExtractionData`) in `backend/src/types/gad.ts`.
 - Added `backend/python/spec_extractor.py` and refined hardware/component exclusions in `backend/python/sheet_discovery.py`:

@@ -21,6 +21,7 @@ const STAGE_LABELS: Record<GadProjectStage, string> = {
   DISCOVERED: 'Sheets Discovered',
   MAPPED: 'Mapped',
   EXTRACTED: 'Specs Extracted',
+  REDLINES_HUNTED: 'Redlines Hunted',
   COMPARED: 'Compared',
 };
 

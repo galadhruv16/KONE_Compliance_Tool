@@ -1,0 +1,485 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { after, describe, it } from 'node:test';
+import request from 'supertest';
+import { createApp } from '../src/app.js';
+import { PageTriageWorker } from '../src/services/gads/pageTriage.service.js';
+import {
+  PdfInspectionResult,
+  PdfInventoryInspector,
+} from '../src/services/gads/pdfInventory.service.js';
+import {
+  PythonRedlineHunterWorker,
+  RedlineHunterWorker,
+  RedlineHuntInput,
+} from '../src/services/gads/redlineHunt.service.js';
+import {
+  SheetDiscoveryWorker,
+} from '../src/services/gads/sheetDiscovery.service.js';
+import {
+  SpecExtractionInput,
+  SpecExtractionWorker,
+} from '../src/services/gads/specExtraction.service.js';
+import {
+  OfflineRapidOcrVisionReader,
+  PocVisionApiReader,
+} from '../src/services/gads/visionReader.service.js';
+import { GadWorkspaceStore } from '../src/services/gads/workspace.store.js';
+import {
+  GadPageDiscovery,
+  GadPageTriageState,
+  GadRedlineFindingCandidate,
+  GadSheetCategory,
+} from '../src/types/gad.js';
+
+const execFileAsync = promisify(execFile);
+
+function makeDiscoveryPage(
+  pageNumber: number,
+  sheetCategory: GadSheetCategory,
+  overrides: Partial<GadPageDiscovery> = {}
+): GadPageDiscovery {
+  return {
+    pageNumber,
+    sheetCategory,
+    sheetCode: null,
+    drawingNumber: null,
+    revisionTag: null,
+    sheetPageLabel: null,
+    towerOrGroupTags: [],
+    equipmentRaw: null,
+    elevatorIds: [],
+    similarToRules: [],
+    exceptionNotes: [],
+    sourceMethod: 'NATIVE_AND_SHX',
+    confidence: 0.94,
+    reasons: ['test'],
+    ...overrides,
+  };
+}
+
+function makeFakePdfBuffer(): Buffer {
+  return Buffer.from('%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF');
+}
+
+describe('GAD-F8 Python OpenCV Redline Hunter & Noise Masker', () => {
+  const tempRoots: string[] = [];
+
+  after(async () => {
+    await Promise.all(
+      tempRoots.map((dir) => fs.rm(dir, { recursive: true, force: true }))
+    );
+  });
+
+  it('detects red/blue ink markups and black-ink cross-outs while filtering border grid bubbles and saving paired crops', async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'kone-f8-py-'));
+    tempRoots.push(tmpDir);
+    const slPdfPath = path.join(tmpDir, 'sl_redline_base.pdf');
+    const appPdfPath = path.join(tmpDir, 'app_redline_marked.pdf');
+    const cropsDir = path.join(tmpDir, 'crops');
+
+    const pyExe = path.resolve(process.cwd(), 'python/.venv/Scripts/python.exe');
+    const pyScript = `
+import fitz, sys
+
+sl_path, app_path = sys.argv[1], sys.argv[2]
+
+def draw_base(doc):
+    pg = doc.new_page(width=1190, height=842)
+    s = pg.new_shape()
+    s.draw_rect(fitz.Rect(30, 30, 1160, 812))
+    s.draw_rect(fitz.Rect(200, 180, 500, 620))
+    # Outer top grid bubble in margin (should be masked by BORDER_FRAME / GRID_BUBBLE)
+    s.draw_circle(fitz.Point(350, 14), 10)
+    s.finish(color=(0, 0, 0), width=1.2)
+    s.commit()
+    pg.insert_text((345, 17), "X3", fontsize=8)
+    pg.insert_text((240, 220), "5100 SH", fontsize=12)
+    pg.insert_text((240, 380), "remove", fontsize=12)
+    return pg
+
+sl = fitz.open()
+draw_base(sl)
+sl.save(sl_path)
+
+app = fitz.open()
+ap = draw_base(app)
+# 1. Red pen circle + note around 5100 SH
+r_shape = ap.new_shape()
+r_shape.draw_rect(fitz.Rect(225, 200, 345, 240))
+r_shape.finish(color=(0.92, 0.08, 0.08), width=3.5)
+r_shape.commit()
+ap.insert_text((360, 225), "CHANGE TO 5400", fontsize=13, color=(0.9, 0.08, 0.08))
+
+# 2. Blue pen arrow/tick on right side
+b_shape = ap.new_shape()
+b_shape.draw_rect(fitz.Rect(680, 440, 790, 490))
+b_shape.finish(color=(0.06, 0.25, 0.92), width=3.5)
+b_shape.commit()
+
+# 3. Black-ink cross-out hatch over "remove" + handwritten-style "TO KEEP"
+k_shape = ap.new_shape()
+for off in range(0, 65, 10):
+    k_shape.draw_line(fitz.Point(235 + off, 368), fitz.Point(245 + off, 392))
+k_shape.draw_rect(fitz.Rect(310, 365, 415, 395))
+k_shape.finish(color=(0.02, 0.02, 0.02), width=2.8)
+k_shape.commit()
+ap.insert_text((318, 385), "TO KEEP", fontsize=11, color=(0.02, 0.02, 0.02))
+
+app.save(app_path)
+`;
+
+    await execFileAsync(pyExe, ['-c', pyScript, slPdfPath, appPdfPath]);
+
+    const worker = new PythonRedlineHunterWorker();
+    const out = await worker.huntRedlines({
+      slPdfPath,
+      approvedPdfPath: appPdfPath,
+      cropsDir,
+      pairs: [
+        {
+          pairId: 'pair-1',
+          sheetCategory: 'G_SHEET',
+          sheetCode: 'G-1',
+          elevatorIds: ['PE01'],
+          slPage: { pageNumber: 1, rotationDeg: 0, skewDeg: 0 },
+          approvedPage: { pageNumber: 1, rotationDeg: 0, skewDeg: 0 },
+        },
+      ],
+    });
+
+    assert.strictEqual(out.pagesScanned, 1);
+    assert.ok(out.filteredNoise.some((n) => n.category === 'BORDER_FRAME'));
+
+    const colorFindings = out.candidates.filter((c) => c.detectorKind === 'COLOR_INK_HSV');
+    const crossFindings = out.candidates.filter((c) => c.detectorKind === 'BLACK_CROSSOUT_DIFF');
+    assert.ok(colorFindings.length >= 2, 'Expected both red and blue HSV ink findings');
+    assert.ok(
+      colorFindings.some((c) => c.inkColor === 'RED'),
+      'Expected RED ink finding'
+    );
+    assert.ok(
+      colorFindings.some((c) => c.inkColor === 'BLUE'),
+      'Expected BLUE ink finding'
+    );
+    assert.ok(crossFindings.length >= 1, 'Expected BLACK_CROSSOUT_DIFF finding for black hatch');
+
+    for (const c of out.candidates) {
+      assert.strictEqual(c.requiresHumanReview, true);
+      await fs.access(path.join(cropsDir, c.approvedCropFilename));
+      assert.ok(c.slCropFilename);
+      await fs.access(path.join(cropsDir, c.slCropFilename));
+    }
+  });
+});
+
+describe('GAD-F8 Modular VisionReader Adapter', () => {
+  const tempRoots: string[] = [];
+
+  after(async () => {
+    await Promise.all(
+      tempRoots.map((dir) => fs.rm(dir, { recursive: true, force: true }))
+    );
+  });
+
+  it('keeps OFFLINE_OCR untouched and supports opt-in POC Vision API enrichment with fallback', async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'kone-f8-vr-'));
+    tempRoots.push(tmpDir);
+    await fs.writeFile(path.join(tmpDir, 'crop_1_app.png'), Buffer.from('PNG'));
+
+    const sampleCandidate: GadRedlineFindingCandidate = {
+      findingId: 'red-001',
+      pairId: 'pair-1',
+      slPageNumber: 1,
+      approvedPageNumber: 1,
+      sheetCategory: 'LAYOUT_A_SHEET',
+      sheetCode: 'A-1',
+      elevatorIds: ['PE01'],
+      detectorKind: 'COLOR_INK_HSV',
+      inkColor: 'RED',
+      approvedRectNorm: [0.2, 0.2, 0.4, 0.4],
+      slRectNorm: [0.2, 0.2, 0.4, 0.4],
+      approvedCropFilename: 'crop_1_app.png',
+      slCropFilename: 'crop_1_sl.png',
+      ocrText: 'unreadable',
+      nearestCadContext: ['5100 SH'],
+      ocrConfidence: 0.42,
+      visionReaderMode: 'OFFLINE_OCR',
+      requiresHumanReview: true,
+      reviewReason: 'Low confidence',
+    };
+
+    const offline = new OfflineRapidOcrVisionReader();
+    const offOut = await offline.enrichCandidates([sampleCandidate], tmpDir);
+    assert.strictEqual(offOut[0].visionReaderMode, 'OFFLINE_OCR');
+    assert.strictEqual(offOut[0].ocrText, 'unreadable');
+
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = (async () =>
+      new Response(
+        JSON.stringify({
+          choices: [{ message: { content: 'Increase SH to 5400 mm' } }],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )) as typeof fetch;
+
+    try {
+      const poc = new PocVisionApiReader({
+        apiKey: 'test-key',
+        endpoint: 'https://example.invalid/v1/chat/completions',
+      });
+      const pocOut = await poc.enrichCandidates([sampleCandidate], tmpDir);
+      assert.strictEqual(pocOut[0].visionReaderMode, 'POC_VISION_API');
+      assert.strictEqual(pocOut[0].ocrText, 'Increase SH to 5400 mm');
+      assert.ok(pocOut[0].ocrConfidence >= 0.85);
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+});
+
+describe('GAD-F8 Redline Hunt REST API & Crop Serving', () => {
+  const tempRoots: string[] = [];
+
+  after(async () => {
+    await Promise.all(
+      tempRoots.map((dir) => fs.rm(dir, { recursive: true, force: true }))
+    );
+  });
+
+  async function buildMockedApp() {
+    const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'kone-gad-f8-api-'));
+    tempRoots.push(tempRoot);
+    const store = new GadWorkspaceStore(tempRoot);
+
+    const inspector: PdfInventoryInspector = {
+      async inspectAndRender(_pdfPath: string, thumbsDir: string): Promise<PdfInspectionResult> {
+        await fs.mkdir(thumbsDir, { recursive: true });
+        await fs.writeFile(path.join(thumbsDir, 'page_0001.png'), Buffer.from('PNG'));
+        return {
+          pageCount: 1,
+          producer: 'UnitTest',
+          creator: 'UnitTest',
+          documentEncodingSummary: 'PURE_SCAN_NO_TEXT',
+          pages: [
+            {
+              pageNumber: 1,
+              widthPt: 1190,
+              heightPt: 842,
+              orientation: 'LANDSCAPE',
+              pdfRotationDeg: 0,
+              textCharCount: 0,
+              vectorPathCount: 0,
+              imageCount: 1,
+              annotCount: 0,
+              hasShxAnnotations: false,
+              hasAdobeMarkups: false,
+              encodingKind: 'PURE_SCAN_NO_TEXT',
+              thumbFilename: 'page_0001.png',
+            },
+          ],
+        };
+      },
+    };
+
+    const triageWorker: PageTriageWorker = {
+      async triagePdf(_pdfPath: string, normDir: string): Promise<GadPageTriageState[]> {
+        await fs.mkdir(normDir, { recursive: true });
+        await fs.writeFile(path.join(normDir, 'page_0001_norm.png'), Buffer.from('PNG'));
+        return [
+          {
+            pageNumber: 1,
+            pageClass: 'CAD_DRAWING',
+            autoSkipped: false,
+            effectiveSkipped: false,
+            manualOverride: null,
+            detectedRotationFixDeg: 0,
+            effectiveRotationDeg: 0,
+            skewDeg: 0,
+            confidence: 0.99,
+            reasons: ['test'],
+            normThumbFilename: 'page_0001_norm.png',
+          },
+        ];
+      },
+      async renderSingleNormalizedThumb(_p, _n, outPng) {
+        await fs.writeFile(outPng, Buffer.from('PNG'));
+      },
+    };
+
+    const discoveryWorker: SheetDiscoveryWorker = {
+      async discoverPages(): Promise<GadPageDiscovery[]> {
+        return [
+          makeDiscoveryPage(1, 'G_SHEET', {
+            sheetCode: 'G-1',
+            elevatorIds: ['PE01'],
+          }),
+        ];
+      },
+    };
+
+    const specWorker: SpecExtractionWorker = {
+      async extractSpecs(input: SpecExtractionInput) {
+        return {
+          slPages: input.slPages.map((pg) => ({
+            slot: 'slPdf',
+            pageNumber: pg.pageNumber,
+            sheetCategory: pg.sheetCategory,
+            sheetCode: pg.sheetCode,
+            extractionMethod: 'RAPIDOCR_CROP',
+            specParams: [],
+            dimensionCallouts: [],
+            floorCharts: [],
+            digitalAnnotations: [],
+            warnings: [],
+          })),
+          approvedPages: input.approvedPages.map((pg) => ({
+            slot: 'approvedPdf',
+            pageNumber: pg.pageNumber,
+            sheetCategory: pg.sheetCategory,
+            sheetCode: pg.sheetCode,
+            extractionMethod: 'RAPIDOCR_CROP',
+            specParams: [],
+            dimensionCallouts: [],
+            floorCharts: [],
+            digitalAnnotations: [],
+            warnings: [],
+          })),
+        };
+      },
+    };
+
+    const huntWorker: RedlineHunterWorker = {
+      async huntRedlines(input: RedlineHuntInput) {
+        await fs.writeFile(path.join(input.cropsDir, 'redline_pair-1_p1_001_app.png'), Buffer.from('PNG_APP'));
+        await fs.writeFile(path.join(input.cropsDir, 'redline_pair-1_p1_001_sl.png'), Buffer.from('PNG_SL'));
+        return {
+          pagesScanned: 1,
+          candidates: [
+            {
+              findingId: 'red-001',
+              pairId: 'pair-1',
+              slPageNumber: 1,
+              approvedPageNumber: 1,
+              sheetCategory: 'G_SHEET',
+              sheetCode: 'G-1',
+              elevatorIds: ['PE01'],
+              detectorKind: 'COLOR_INK_HSV',
+              inkColor: 'RED',
+              approvedRectNorm: [0.1, 0.2, 0.3, 0.4],
+              slRectNorm: [0.1, 0.2, 0.3, 0.4],
+              approvedCropFilename: 'redline_pair-1_p1_001_app.png',
+              slCropFilename: 'redline_pair-1_p1_001_sl.png',
+              ocrText: 'Keep Fireman Switch',
+              nearestCadContext: ['FIREMAN SWITCH'],
+              ocrConfidence: 0.72,
+              visionReaderMode: 'OFFLINE_OCR',
+              requiresHumanReview: true,
+              reviewReason: 'Handwritten or low-confidence OCR markup (DEC-011 fail-loudly).',
+            },
+          ],
+          filteredNoise: [
+            {
+              sourcePage: 1,
+              category: 'APPROVAL_STAMP',
+              label: 'LODHA DMS Stamp',
+              rectNorm: [0.8, 0.8, 0.95, 0.95],
+            },
+          ],
+        };
+      },
+    };
+
+    const app = createApp({
+      gadWorkspaceStore: store,
+      gadPdfInspector: inspector,
+      gadPageTriageWorker: triageWorker,
+      gadSheetDiscoveryWorker: discoveryWorker,
+      gadSpecExtractionWorker: specWorker,
+      gadRedlineHunterWorker: huntWorker,
+      gadVisionReader: new OfflineRapidOcrVisionReader(),
+    });
+
+    return { app };
+  }
+
+  it('enforces extraction gate, persists redlines.json, serves crops securely, and invalidates on re-extract', async () => {
+    const { app } = await buildMockedApp();
+
+    const createRes = await request(app)
+      .post('/api/v1/gads/projects')
+      .send({ projectName: 'Tower Redline Gate', towerOrScope: 'PE01' });
+    const projectId = createRes.body.data.project.projectId as string;
+
+    await request(app)
+      .post(`/api/v1/gads/projects/${projectId}/files`)
+      .attach('slPdf', makeFakePdfBuffer(), 'sl.pdf')
+      .attach('approvedPdf', makeFakePdfBuffer(), 'app.pdf');
+    await request(app).post(`/api/v1/gads/projects/${projectId}/triage`);
+    await request(app).post(`/api/v1/gads/projects/${projectId}/discover`);
+    const propRes = await request(app).post(`/api/v1/gads/projects/${projectId}/mapping/propose`);
+    const mapping = propRes.body.data.mapping;
+    await request(app)
+      .put(`/api/v1/gads/projects/${projectId}/mapping`)
+      .send({ elevators: mapping.elevators, sheetPairs: mapping.sheetPairs, lock: true });
+
+    // Reject before GAD-F7 extraction
+    const earlyHunt = await request(app).post(
+      `/api/v1/gads/projects/${projectId}/redlines/hunt`
+    );
+    assert.strictEqual(earlyHunt.status, 400);
+    assert.strictEqual(earlyHunt.body.error.code, 'EXTRACTION_NOT_RUN');
+
+    // Run extraction -> stage EXTRACTED
+    await request(app).post(`/api/v1/gads/projects/${projectId}/extract`);
+
+    // Hunt redlines -> stage REDLINES_HUNTED
+    const huntRes = await request(app).post(
+      `/api/v1/gads/projects/${projectId}/redlines/hunt`
+    );
+    assert.strictEqual(huntRes.status, 200);
+    assert.strictEqual(huntRes.body.data.project.stage, 'REDLINES_HUNTED');
+    assert.strictEqual(huntRes.body.data.project.redlineSummary.totalCandidates, 1);
+    assert.strictEqual(huntRes.body.data.project.redlineSummary.noiseFilteredCount, 1);
+    assert.strictEqual(huntRes.body.data.project.redlineSummary.requiresReviewCount, 1);
+
+    // GET redlines returns persisted data
+    const getRedRes = await request(app).get(
+      `/api/v1/gads/projects/${projectId}/redlines`
+    );
+    assert.strictEqual(getRedRes.status, 200);
+    assert.strictEqual(getRedRes.body.data.redlines.candidates[0].inkColor, 'RED');
+
+    // Crop PNG serving works and blocks traversal
+    const cropRes = await request(app).get(
+      `/api/v1/gads/projects/${projectId}/crops/redline_pair-1_p1_001_app.png`
+    );
+    assert.strictEqual(cropRes.status, 200);
+    assert.ok(cropRes.headers['content-type'].includes('image/png'));
+
+    const badCropRes = await request(app).get(
+      `/api/v1/gads/projects/${projectId}/crops/..%2Fevil.png`
+    );
+    assert.strictEqual(badCropRes.status, 400);
+
+    const missingCropRes = await request(app).get(
+      `/api/v1/gads/projects/${projectId}/crops/missing_crop.png`
+    );
+    assert.strictEqual(missingCropRes.status, 404);
+
+    // Re-running extraction invalidates redlines.json cleanly
+    const reExt = await request(app).post(`/api/v1/gads/projects/${projectId}/extract`);
+    assert.strictEqual(reExt.status, 200);
+    assert.strictEqual(reExt.body.data.project.stage, 'EXTRACTED');
+    assert.strictEqual(reExt.body.data.project.redlineSummary, undefined);
+
+    const postInvGet = await request(app).get(
+      `/api/v1/gads/projects/${projectId}/redlines`
+    );
+    assert.strictEqual(postInvGet.status, 404);
+  });
+});

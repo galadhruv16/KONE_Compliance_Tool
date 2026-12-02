@@ -11,9 +11,17 @@ import {
 } from '../services/gads/pdfInventory.service.js';
 import { SheetDiscoveryWorker } from '../services/gads/sheetDiscovery.service.js';
 import {
+  PythonRedlineHunterWorker,
+  RedlineHunterWorker,
+} from '../services/gads/redlineHunt.service.js';
+import {
   PythonSpecExtractionWorker,
   SpecExtractionWorker,
 } from '../services/gads/specExtraction.service.js';
+import {
+  createDefaultVisionReader,
+  VisionReader,
+} from '../services/gads/visionReader.service.js';
 import {
   GadWorkspaceStore,
   InvalidWorkspaceIdError,
@@ -155,7 +163,9 @@ export function createGadWorkspacesController(
   inspector: PdfInventoryInspector,
   triageWorker: PageTriageWorker,
   discoveryWorker: SheetDiscoveryWorker,
-  specWorker: SpecExtractionWorker = new PythonSpecExtractionWorker()
+  specWorker: SpecExtractionWorker = new PythonSpecExtractionWorker(),
+  huntWorker: RedlineHunterWorker = new PythonRedlineHunterWorker(),
+  visionReader: VisionReader = createDefaultVisionReader()
 ) {
   return {
     listProjects: async (req: Request, res: Response, next: NextFunction): Promise<void> => {
@@ -591,6 +601,102 @@ export function createGadWorkspacesController(
           success: true,
           data: { extraction },
         });
+      } catch (err) {
+        if (handleKnownWorkspaceError(err, req, res)) return;
+        next(err);
+      }
+    },
+
+    huntRedlines: async (
+      req: Request,
+      res: Response,
+      next: NextFunction
+    ): Promise<void> => {
+      const startedAt = Date.now();
+      try {
+        const { project, redlines } = await store.runRedlineHunt(
+          req.params.projectId,
+          huntWorker,
+          visionReader
+        );
+
+        logger.info('Completed scanned red-pen markup & cross-out hunt', {
+          event: 'gad.workspace.redlines_hunted',
+          correlationId: req.correlationId,
+          projectId: project.projectId,
+          visionReaderMode: redlines.summary.visionReaderMode,
+          pagesScanned: redlines.summary.pagesScanned,
+          totalCandidates: redlines.summary.totalCandidates,
+          colorInkCount: redlines.summary.colorInkCount,
+          crossOutDiffCount: redlines.summary.crossOutDiffCount,
+          noiseFilteredCount: redlines.summary.noiseFilteredCount,
+          requiresReviewCount: redlines.summary.requiresReviewCount,
+          durationMs: Date.now() - startedAt,
+        });
+
+        res.status(200).json({
+          success: true,
+          data: { project, redlines },
+        });
+      } catch (err) {
+        if (handleKnownWorkspaceError(err, req, res)) return;
+        next(err);
+      }
+    },
+
+    getRedlines: async (
+      req: Request,
+      res: Response,
+      next: NextFunction
+    ): Promise<void> => {
+      try {
+        const redlines = await store.getProjectRedlines(req.params.projectId);
+        if (!redlines) {
+          const payload: ApiResponse = {
+            success: false,
+            error: {
+              code: 'REDLINES_NOT_FOUND',
+              message: 'Red-pen markup hunt has not been run yet for this project.',
+            },
+          };
+          res.status(404).json(payload);
+          return;
+        }
+
+        res.status(200).json({
+          success: true,
+          data: { redlines },
+        });
+      } catch (err) {
+        if (handleKnownWorkspaceError(err, req, res)) return;
+        next(err);
+      }
+    },
+
+    getRedlineCrop: async (
+      req: Request,
+      res: Response,
+      next: NextFunction
+    ): Promise<void> => {
+      try {
+        const cropPath = await store.resolveCropPath(
+          req.params.projectId,
+          req.params.filename
+        );
+        if (!cropPath) {
+          res.status(404).json({
+            success: false,
+            error: {
+              code: 'CROP_NOT_FOUND',
+              message: 'Requested redline crop image does not exist.',
+            },
+          });
+          return;
+        }
+
+        res.setHeader('Content-Type', 'image/png');
+        res.setHeader('Cache-Control', 'no-store');
+        res.sendFile(cropPath);
       } catch (err) {
         if (handleKnownWorkspaceError(err, req, res)) return;
         next(err);

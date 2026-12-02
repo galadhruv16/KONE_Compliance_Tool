@@ -18,9 +18,17 @@ import {
   SheetDiscoveryWorker,
 } from './services/gads/sheetDiscovery.service.js';
 import {
+  PythonRedlineHunterWorker,
+  RedlineHunterWorker,
+} from './services/gads/redlineHunt.service.js';
+import {
   PythonSpecExtractionWorker,
   SpecExtractionWorker,
 } from './services/gads/specExtraction.service.js';
+import {
+  createDefaultVisionReader,
+  VisionReader,
+} from './services/gads/visionReader.service.js';
 import { GadWorkspaceStore } from './services/gads/workspace.store.js';
 
 export interface CreateAppOptions {
@@ -29,6 +37,8 @@ export interface CreateAppOptions {
   gadPageTriageWorker?: PageTriageWorker;
   gadSheetDiscoveryWorker?: SheetDiscoveryWorker;
   gadSpecExtractionWorker?: SpecExtractionWorker;
+  gadRedlineHunterWorker?: RedlineHunterWorker;
+  gadVisionReader?: VisionReader;
 }
 
 export function createApp(options: CreateAppOptions = {}): Express {
@@ -38,6 +48,8 @@ export function createApp(options: CreateAppOptions = {}): Express {
   const gadTriageWorker = options.gadPageTriageWorker ?? new PythonPageTriageWorker();
   const gadDiscoveryWorker = options.gadSheetDiscoveryWorker ?? new PythonSheetDiscoveryWorker();
   const gadSpecWorker = options.gadSpecExtractionWorker ?? new PythonSpecExtractionWorker();
+  const gadHuntWorker = options.gadRedlineHunterWorker ?? new PythonRedlineHunterWorker();
+  const gadVisionReader = options.gadVisionReader ?? createDefaultVisionReader();
 
   app.use(cors({ origin: true, credentials: true }));
   app.use(express.json());
@@ -53,7 +65,9 @@ export function createApp(options: CreateAppOptions = {}): Express {
       gadInspector,
       gadTriageWorker,
       gadDiscoveryWorker,
-      gadSpecWorker
+      gadSpecWorker,
+      gadHuntWorker,
+      gadVisionReader
     )
   );
 

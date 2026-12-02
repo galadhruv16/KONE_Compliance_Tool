@@ -13,7 +13,9 @@ import {
   GadPdfSlotKey,
   GadProjectExtractionData,
   GadProjectMapping,
+  GadProjectRedlineData,
   GadProjectWorkspace,
+  GadRedlineSummary,
   GadSheetCategory,
   GadSheetPairMapping,
   GadTriageSummary,
@@ -23,9 +25,14 @@ import {
   proposeProjectMapping,
 } from './mappingProposal.service.js';
 import {
+  RedlineHunterWorker,
+  RedlineHuntPairInput,
+} from './redlineHunt.service.js';
+import {
   SpecExtractionPageInput,
   SpecExtractionWorker,
 } from './specExtraction.service.js';
+import { VisionReader } from './visionReader.service.js';
 import { PageTriageWorker } from './pageTriage.service.js';
 import {
   assertValidPdfBuffer,
@@ -199,6 +206,10 @@ export class GadWorkspaceStore {
     return path.join(projectDir, 'extraction.json');
   }
 
+  private getRedlinesPath(projectDir: string): string {
+    return path.join(projectDir, 'redlines.json');
+  }
+
   private async ensureBaseDir(): Promise<void> {
     await fs.mkdir(this.baseDir, { recursive: true });
   }
@@ -219,6 +230,7 @@ export class GadWorkspaceStore {
   private async clearDownstreamResultsOnly(projectDir: string): Promise<void> {
     await Promise.all([
       fs.rm(this.getExtractionPath(projectDir), { force: true }),
+      fs.rm(this.getRedlinesPath(projectDir), { force: true }),
       fs.rm(path.join(projectDir, 'results.json'), { force: true }),
       fs.rm(path.join(projectDir, 'crops'), { recursive: true, force: true }),
       fs.rm(path.join(projectDir, 'reports'), { recursive: true, force: true }),
@@ -381,6 +393,7 @@ export class GadWorkspaceStore {
       delete workspace.discoverySummary;
       delete workspace.mappingSummary;
       delete workspace.extractionSummary;
+      delete workspace.redlineSummary;
 
       workspace.stage =
         workspace.files.slPdf && workspace.files.approvedPdf ? 'FILES_UPLOADED' : 'CREATED';
@@ -449,6 +462,7 @@ export class GadWorkspaceStore {
       delete workspace.discoverySummary;
       delete workspace.mappingSummary;
       delete workspace.extractionSummary;
+      delete workspace.redlineSummary;
       workspace.triageSummary = computeTriageSummary(slTriage, approvedTriage, now);
       workspace.stage = 'TRIAGED';
       workspace.ms2Verdict = 'PENDING';
@@ -550,6 +564,7 @@ export class GadWorkspaceStore {
       workspace.stage === 'DISCOVERED' ||
       workspace.stage === 'MAPPED' ||
       workspace.stage === 'EXTRACTED' ||
+      workspace.stage === 'REDLINES_HUNTED' ||
       workspace.stage === 'COMPARED'
     ) {
       await this.clearDownstreamMappingAndResults(projectDir);
@@ -558,6 +573,7 @@ export class GadWorkspaceStore {
       delete workspace.discoverySummary;
       delete workspace.mappingSummary;
       delete workspace.extractionSummary;
+      delete workspace.redlineSummary;
       workspace.stage = 'TRIAGED';
     }
     workspace.ms2Verdict = 'PENDING';
@@ -628,6 +644,7 @@ export class GadWorkspaceStore {
     workspace.discoverySummary = computeDiscoverySummary(slDiscovery, approvedDiscovery, now);
     delete workspace.mappingSummary;
     delete workspace.extractionSummary;
+    delete workspace.redlineSummary;
     workspace.stage = 'DISCOVERED';
     workspace.ms2Verdict = 'PENDING';
     workspace.findingCounts = {
@@ -697,6 +714,7 @@ export class GadWorkspaceStore {
 
     workspace.mappingSummary = computeMappingSummary(mapping, now);
     delete workspace.extractionSummary;
+    delete workspace.redlineSummary;
     workspace.stage = 'DISCOVERED';
     workspace.ms2Verdict = 'PENDING';
     workspace.findingCounts = {
@@ -867,6 +885,7 @@ export class GadWorkspaceStore {
 
     workspace.mappingSummary = computeMappingSummary(mapping, now);
     delete workspace.extractionSummary;
+    delete workspace.redlineSummary;
     workspace.stage = input.lock ? 'MAPPED' : 'DISCOVERED';
     workspace.ms2Verdict = 'PENDING';
     workspace.findingCounts = {
@@ -1020,7 +1039,14 @@ export class GadWorkspaceStore {
     };
 
     await this.writeJsonAtomic(this.getExtractionPath(projectDir), extractionData);
+    await Promise.all([
+      fs.rm(this.getRedlinesPath(projectDir), { force: true }),
+      fs.rm(path.join(projectDir, 'crops'), { recursive: true, force: true }),
+    ]);
+    await fs.mkdir(path.join(projectDir, 'crops'), { recursive: true });
+
     workspace.extractionSummary = summary;
+    delete workspace.redlineSummary;
     workspace.stage = 'EXTRACTED';
     workspace.ms2Verdict = 'PENDING';
     workspace.updatedAt = now;
@@ -1045,6 +1071,186 @@ export class GadWorkspaceStore {
         return null;
       }
       throw err;
+    }
+  }
+
+  async runRedlineHunt(
+    projectId: string,
+    huntWorker: RedlineHunterWorker,
+    visionReader: VisionReader
+  ): Promise<{
+    project: GadProjectWorkspace;
+    redlines: GadProjectRedlineData;
+  }> {
+    const projectDir = this.resolveProjectDir(projectId);
+    const workspace = await this.getProject(projectId);
+    if (!workspace) {
+      throw new ProjectNotFoundError();
+    }
+
+    const slFile = workspace.files.slPdf;
+    const appFile = workspace.files.approvedPdf;
+    if (!slFile || !appFile) {
+      throw new PdfValidationError(
+        'MISSING_PDF_FILES',
+        'Both Supply-Line and Customer-Approved PDFs are required to hunt redlines.',
+        400
+      );
+    }
+
+    const mapping = await this.getProjectMapping(projectId);
+    if (!mapping || !mapping.locked) {
+      throw new PdfValidationError(
+        'MAPPING_NOT_LOCKED',
+        'Confirm and lock the Mapping Gate before hunting scanned redlines.',
+        400
+      );
+    }
+
+    const extraction = await this.getProjectExtraction(projectId);
+    if (!extraction) {
+      throw new PdfValidationError(
+        'EXTRACTION_NOT_RUN',
+        'Run structured spec and floor-chart extraction (GAD-F7) before hunting scanned redlines.',
+        400
+      );
+    }
+
+    const slTriageMap = new Map(
+      (slFile.triage ?? []).map((t) => [t.pageNumber, t])
+    );
+    const appTriageMap = new Map(
+      (appFile.triage ?? []).map((t) => [t.pageNumber, t])
+    );
+
+    const huntPairs: RedlineHuntPairInput[] = [];
+    for (const pair of mapping.sheetPairs) {
+      if (pair.resolutionStatus === 'INTENTIONALLY_OMITTED') continue;
+      if (pair.approvedPageNumbers.length === 0) continue;
+
+      const primarySlNum = pair.slPageNumbers[0] ?? null;
+      const slTri = primarySlNum ? slTriageMap.get(primarySlNum) : undefined;
+
+      for (const appPageNum of pair.approvedPageNumbers) {
+        const appTri = appTriageMap.get(appPageNum);
+        huntPairs.push({
+          pairId: pair.pairId,
+          sheetCategory: pair.sheetCategory,
+          sheetCode: pair.label,
+          elevatorIds: pair.coveredElevators,
+          slPage: primarySlNum
+            ? {
+                pageNumber: primarySlNum,
+                rotationDeg: slTri?.effectiveRotationDeg ?? 0,
+                skewDeg: slTri?.skewDeg ?? 0,
+              }
+            : null,
+          approvedPage: {
+            pageNumber: appPageNum,
+            rotationDeg: appTri?.effectiveRotationDeg ?? 0,
+            skewDeg: appTri?.skewDeg ?? 0,
+          },
+        });
+      }
+    }
+
+    const cropsDir = path.join(projectDir, 'crops');
+    await fs.rm(cropsDir, { recursive: true, force: true });
+    await fs.mkdir(cropsDir, { recursive: true });
+
+    const filesDir = path.join(projectDir, 'files');
+    const raw = await huntWorker.huntRedlines({
+      slPdfPath: path.join(filesDir, slFile.storedFilename),
+      approvedPdfPath: path.join(filesDir, appFile.storedFilename),
+      cropsDir,
+      pairs: huntPairs,
+    });
+
+    const enrichedCandidates = await visionReader.enrichCandidates(
+      raw.candidates,
+      cropsDir
+    );
+
+    const existing = await this.getProjectRedlines(projectId);
+    const now = new Date().toISOString();
+
+    const colorInkCount = enrichedCandidates.filter(
+      (c) => c.detectorKind === 'COLOR_INK_HSV'
+    ).length;
+    const crossOutDiffCount = enrichedCandidates.filter(
+      (c) => c.detectorKind === 'BLACK_CROSSOUT_DIFF'
+    ).length;
+    const requiresReviewCount = enrichedCandidates.filter(
+      (c) => c.requiresHumanReview
+    ).length;
+
+    const summary: GadRedlineSummary = {
+      huntedAt: now,
+      visionReaderMode: visionReader.mode,
+      pagesScanned: raw.pagesScanned,
+      totalCandidates: enrichedCandidates.length,
+      colorInkCount,
+      crossOutDiffCount,
+      noiseFilteredCount: raw.filteredNoise.length,
+      requiresReviewCount,
+    };
+
+    const redlinesData: GadProjectRedlineData = {
+      version: (existing?.version ?? 0) + 1,
+      extractionVersion: extraction.version,
+      huntedAt: now,
+      visionReaderMode: visionReader.mode,
+      candidates: enrichedCandidates,
+      filteredNoise: raw.filteredNoise,
+      summary,
+    };
+
+    await this.writeJsonAtomic(this.getRedlinesPath(projectDir), redlinesData);
+    workspace.redlineSummary = summary;
+    workspace.stage = 'REDLINES_HUNTED';
+    workspace.ms2Verdict = 'PENDING';
+    workspace.updatedAt = now;
+
+    await this.writeWorkspaceJsonAtomic(projectDir, workspace);
+    return { project: workspace, redlines: redlinesData };
+  }
+
+  async getProjectRedlines(projectId: string): Promise<GadProjectRedlineData | null> {
+    const projectDir = this.resolveProjectDir(projectId);
+    const workspace = await this.getProject(projectId);
+    if (!workspace) {
+      throw new ProjectNotFoundError();
+    }
+
+    try {
+      const raw = await fs.readFile(this.getRedlinesPath(projectDir), 'utf8');
+      return JSON.parse(raw) as GadProjectRedlineData;
+    } catch (err) {
+      const nodeErr = err as NodeJS.ErrnoException;
+      if (nodeErr?.code === 'ENOENT') {
+        return null;
+      }
+      throw err;
+    }
+  }
+
+  async resolveCropPath(projectId: string, filename: string): Promise<string | null> {
+    const projectDir = this.resolveProjectDir(projectId);
+    if (!/^[a-zA-Z0-9_.-]+\.png$/.test(filename)) {
+      throw new InvalidWorkspaceIdError('Invalid crop image filename.');
+    }
+
+    const cropsDir = path.resolve(projectDir, 'crops');
+    const resolvedCrop = path.resolve(cropsDir, filename);
+    if (!resolvedCrop.startsWith(`${cropsDir}${path.sep}`)) {
+      throw new InvalidWorkspaceIdError('Crop path escapes project directory.');
+    }
+
+    try {
+      await fs.access(resolvedCrop);
+      return resolvedCrop;
+    } catch {
+      return null;
     }
   }
 
