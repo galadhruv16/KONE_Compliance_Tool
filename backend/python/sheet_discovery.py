@@ -116,7 +116,7 @@ def ocr_crop(engine: RapidOCR, crop_bgr: np.ndarray) -> List[str]:
     return [str(t).strip() for t in txts if str(t).strip()]
 
 
-def expand_lift_token_or_range(raw_text: str) -> List[str]:
+def expand_lift_token_or_range(raw_text: str, from_equipment_field: bool = False) -> List[str]:
     """
     Dynamically discover elevator identifiers and expand ranges such as:
     - PL01, PL02
@@ -135,7 +135,7 @@ def expand_lift_token_or_range(raw_text: str) -> List[str]:
         if not v:
             return
         compact = v.replace("-", "")
-        if compact in NON_LIFT_TOKENS or v in NON_LIFT_TOKENS:
+        if not from_equipment_field and (compact in NON_LIFT_TOKENS or v in NON_LIFT_TOKENS):
             return
         if re.match(r"^(M|P)\d{5,}$", compact):
             return
@@ -389,20 +389,29 @@ def extract_equipment_and_towers(
     equipment_raw: Optional[str] = None
     tower_tags: List[str] = []
 
-    # 1. Locate line right after "Equipment number(s)" / OCR variants ("Equpment number(s)")
-    for idx, line in enumerate(title_block_lines):
-        if re.search(r"equ[iprnuae]*m[ae]nt\s*number", line, re.IGNORECASE):
-            window = title_block_lines[idx : min(len(title_block_lines), idx + 7)]
-            candidates: List[str] = []
-            for cand in window[1:]:
-                clow = cand.lower()
-                if any(stop in clow for stop in ("fl ref", "fl ret", "drg", "drawing", "issue", "page")):
-                    break
-                if re.search(r"\b[A-Z]{2,4}0?\d{1,2}\b", cand, re.IGNORECASE):
-                    candidates.append(cand.strip())
-            if candidates:
-                equipment_raw = ", ".join(candidates)
-                break
+    # 1. Locate line right after "Equipment number(s)" / "Equipment Number" / OCR variants
+    def scan_equipment_lines(lines_src: List[str]) -> Optional[str]:
+        for idx, line in enumerate(lines_src):
+            if re.search(r"equ[iprnuae]*m[ae]nt\s*number", line, re.IGNORECASE):
+                window = lines_src[idx : min(len(lines_src), idx + 7)]
+                candidates: List[str] = []
+                # Also check inline after "Equipment Number:" on same line
+                inline_after = re.split(r"equ[iprnuae]*m[ae]nt\s*number(?:\(s\))?\s*[:|-]*", line, flags=re.IGNORECASE)
+                if len(inline_after) > 1 and inline_after[1].strip():
+                    for tok in re.split(r"[,;/|\s]+", inline_after[1].strip()):
+                        if re.fullmatch(r"(?:[A-Z]{1,3}\d{0,2}-)?(?:[A-Z]{1,4}\d{1,2})", tok, re.IGNORECASE):
+                            candidates.append(tok.upper())
+                for cand in window[1:]:
+                    clow = cand.lower()
+                    if any(stop in clow for stop in ("fl ref", "fl ret", "drg", "drawing", "issue", "page", "all the items", "rated")):
+                        break
+                    if re.search(r"\b(?:[A-Z]{1,3}\d{0,2}-)?(?:[A-Z]{2,4}0?\d{1,2}|[A-Z]\d{1,2})\b", cand, re.IGNORECASE):
+                        candidates.append(cand.strip())
+                if candidates:
+                    return ", ".join(candidates)
+        return None
+
+    equipment_raw = scan_equipment_lines(title_block_lines) or scan_equipment_lines(all_lines)
 
     if not equipment_raw:
         tb_flat = " ".join(title_block_lines)
@@ -414,9 +423,9 @@ def extract_equipment_and_towers(
         if m_grp:
             equipment_raw = ", ".join(m_grp)
         else:
-            # Look inside title block lines for explicit comma/period separated lift lists like "PL01. PL02"
+            # Look inside title block lines for explicit comma/period separated lift lists like "PL01. PL02" or "A1, A2"
             for line in title_block_lines:
-                if re.search(r"\b[A-Z]{2,3}\d{2}(?:\s*[,./]\s*[A-Z]{2,3}\d{2})+\b", line, re.IGNORECASE):
+                if re.search(r"\b[A-Z]{1,3}\d{1,2}(?:\s*[,./]\s*[A-Z]{1,3}\d{1,2})+\b", line, re.IGNORECASE):
                     equipment_raw = line.strip()
                     break
 
@@ -427,7 +436,7 @@ def extract_equipment_and_towers(
             tower_tags.append(t)
 
     # Extract lift IDs strictly from equipment_raw + similar_rules first to avoid stray dimension/part tags
-    lifts = expand_lift_token_or_range(equipment_raw or "")
+    lifts = expand_lift_token_or_range(equipment_raw or "", from_equipment_field=True)
     for rule in similar_rules:
         for lid in rule.get("coveredLiftIds") or []:
             if lid not in lifts:
@@ -530,6 +539,19 @@ def discover_pages(spec_path: Path) -> Dict[str, Any]:
             use_native_only = has_shx and len(annot_lines) >= 20
             reasons: List[str] = []
 
+            def run_rapidocr_regions() -> Tuple[List[str], List[str]]:
+                engine = get_ocr()
+                bgr_norm = render_normalized_page_bgr(page, rot_deg, skew_deg)
+                tb_corner_crop = crop_norm_box(bgr_norm, (0.79, 0.87, 0.99, 0.99), MAX_TB_OCR_WIDTH)
+                tb_res = ocr_crop(engine, tb_corner_crop) + ([native_text] if native_text else [])
+                tb_joined_preview = "\n".join(tb_res).lower()
+                if "drawing title" not in tb_joined_preview and "equipment" not in tb_joined_preview:
+                    tb_mid_crop = crop_norm_box(bgr_norm, (0.48, 0.84, 0.83, 0.99), MAX_TB_OCR_WIDTH)
+                    tb_res = ocr_crop(engine, tb_mid_crop) + tb_res
+                top_crop = crop_norm_box(bgr_norm, (0.03, 0.02, 0.96, 0.17), MAX_TOP_OCR_WIDTH)
+                top_res = ocr_crop(engine, top_crop)
+                return tb_res, top_res
+
             if use_native_only:
                 tb_lines = title_annot_lines if title_annot_lines else annot_lines
                 top_lines = top_annot_lines if top_annot_lines else annot_lines[:35]
@@ -537,19 +559,7 @@ def discover_pages(spec_path: Path) -> Dict[str, Any]:
                 source_method = "NATIVE_AND_SHX"
                 reasons.append("Extracted directly from embedded AutoCAD SHX text annotations")
             else:
-                engine = get_ocr()
-                bgr_norm = render_normalized_page_bgr(page, rot_deg, skew_deg)
-                # Read crisp zoomed bottom-right KONE title corner first (Equipment, Title, Drg no, Page)
-                tb_corner_crop = crop_norm_box(bgr_norm, (0.79, 0.87, 0.99, 0.99), MAX_TB_OCR_WIDTH)
-                tb_lines = ocr_crop(engine, tb_corner_crop) + ([native_text] if native_text else [])
-                # If older/custom India layout places Drg no / Equipment in mid-bottom strip, read left-adjacent bar too
-                tb_joined_preview = "\n".join(tb_lines).lower()
-                if "drawing title" not in tb_joined_preview and "equipment" not in tb_joined_preview:
-                    tb_mid_crop = crop_norm_box(bgr_norm, (0.48, 0.84, 0.83, 0.99), MAX_TB_OCR_WIDTH)
-                    tb_lines = ocr_crop(engine, tb_mid_crop) + tb_lines
-                # Read top header strip for Floor Chart columns & "Similar To" captions
-                top_crop = crop_norm_box(bgr_norm, (0.03, 0.02, 0.96, 0.17), MAX_TOP_OCR_WIDTH)
-                top_lines = ocr_crop(engine, top_crop)
+                tb_lines, top_lines = run_rapidocr_regions()
                 body_lines = annot_lines
                 source_method = "HYBRID" if (native_text or annot_lines) else "RAPIDOCR_REGIONS"
                 reasons.append("Read normalized title block and top header with RapidOCR")
@@ -563,6 +573,23 @@ def discover_pages(spec_path: Path) -> Dict[str, Any]:
             sheet_cat, conf, cat_reasons = classify_sheet_category(
                 tb_joined, top_joined, "\n".join(body_lines), sheet_code
             )
+
+            # Fallback: if SHX annotations missed the title block (yielding UNKNOWN or no equipment), run RapidOCR regions
+            if use_native_only and (sheet_cat == "UNKNOWN_NEEDS_REVIEW" or not drawing_no):
+                ocr_tb, ocr_top = run_rapidocr_regions()
+                tb_lines = ocr_tb + tb_lines
+                top_lines = ocr_top + top_lines
+                all_lines = tb_lines + top_lines + body_lines
+                tb_joined = "\n".join(tb_lines)
+                top_joined = "\n".join(top_lines)
+                all_joined = "\n".join(all_lines)
+                drawing_no, sheet_code = extract_drawing_and_sheet_code(tb_joined + "\n" + all_joined)
+                sheet_cat, conf, cat_reasons = classify_sheet_category(
+                    tb_joined, top_joined, "\n".join(body_lines), sheet_code
+                )
+                source_method = "HYBRID"
+                reasons.append("AutoCAD SHX title block incomplete; supplemented with RapidOCR regions")
+
             reasons.extend(cat_reasons)
 
             if sheet_cat == "FLOOR_CHART" and sheet_code and "Floor Chart" not in sheet_code:

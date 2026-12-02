@@ -478,6 +478,11 @@ def parse_spec_table_from_tokens(
             continue
 
         canon_key = match_spec_canonical_key(raw_label)
+        if canon_key is None:
+            # Skip non-spec prose clauses (e.g. numbered builder notes, legal disclaimers)
+            continue
+        if len(raw_label) > 65 or re.match(r"^\d+\.", raw_label):
+            continue
         right_vals = [t for t in grp_sorted if t.cx > label_x_max]
         if not right_vals:
             continue
@@ -950,10 +955,13 @@ def extract_page_structured(
                 table_tokens, page_number, default_elevators, "RAPIDOCR_CROP"
             )
 
-    # 2. Floor Charts (supports combined 1 chart/page & multi-chart 2-3 strips/page)
-    if sheet_category == "FLOOR_CHART" or any(
-        re.search(r"floor\s*n[o0]|landing call and", t.text, re.I) for t in all_tokens
-    ):
+    # 2. Floor Charts (supports combined 1 chart/page & multi-chart 2-3 strips/page,
+    # including scanned I_SHEET / G_SHEET pages that embed floor-chart strips)
+    should_check_floor_chart = (
+        sheet_category in ("FLOOR_CHART", "I_SHEET", "G_SHEET")
+        or any(re.search(r"floor\s*n[o0]|landing call and", t.text, re.I) for t in all_tokens)
+    )
+    if should_check_floor_chart:
         if has_dense_cad_tokens:
             fc_method = "CAD_ANNOT_TEXT" if bulk_cad_square else "NATIVE_TEXT"
             hdrs = [t for t in all_tokens if re.search(r"^\s*floor\s*n[o0]\s*$", t.text, re.I)]

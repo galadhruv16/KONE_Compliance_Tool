@@ -23,6 +23,14 @@ STAMP_OR_GRID_KEYWORDS = (
     "LODHA",
     "DMS",
     "L&T",
+    "LARSEN",
+    "TOUBRO",
+    "TOUB",
+    "TOBRR",
+    "BROLIM",
+    "CONSTRUCTION-MUMBAI",
+    "IS THE PROPERTY",
+    "PERMISSION IN WRITING",
     "SIGNATURE/STAMP",
     "LAYOUT APPROVED",
     "CHECKED BY",
@@ -64,26 +72,28 @@ def build_noise_mask_and_log(
     mask = np.zeros((h, w), dtype=np.uint8)
     filtered: List[Dict[str, Any]] = []
 
-    # 1. Outer drawing frame & grid coordinate margins (X1..X12, Y1..Y8)
-    top_m = int(round(h * 0.032))
-    bot_m = int(round(h * 0.968))
-    left_m = int(round(w * 0.025))
-    right_m = int(round(w * 0.975))
+    # 1. Outer drawing frame, title-block & grid coordinate margins (1..8, A..F, X1..X12)
+    top_m = int(round(h * 0.052))
+    bot_m = int(round(h * 0.948))
+    left_m = int(round(w * 0.046))
+    right_m = int(round(w * 0.954))
 
     mask[:top_m, :] = 255
     mask[bot_m:, :] = 255
     mask[:, :left_m] = 255
     mask[:, right_m:] = 255
+    # Bottom-right KONE / client title-block corner
+    mask[int(round(h * 0.85)) :, int(round(w * 0.72)) :] = 255
     filtered.append(
         {
             "sourcePage": page_number,
             "category": "BORDER_FRAME",
-            "label": "Outer CAD frame & axis grid index margins",
-            "rectNorm": [0.0, 0.0, 1.0, 0.032],
+            "label": "Outer CAD frame, title block & axis grid index margins",
+            "rectNorm": [0.0, 0.0, 1.0, 0.052],
         }
     )
 
-    # 2. Circular grid bubbles & circular/seal stamps in outer grid strips or stamp zone
+    # 2. Circular grid bubbles & circular/seal stamps in outer grid strips or stamp zones
     gray = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2GRAY)
     blurred = cv2.GaussianBlur(gray, (5, 5), 1.2)
     circles = cv2.HoughCircles(
@@ -94,16 +104,16 @@ def build_noise_mask_and_log(
         param1=90,
         param2=32,
         minRadius=max(10, int(min(h, w) * 0.008)),
-        maxRadius=max(48, int(min(h, w) * 0.055)),
+        maxRadius=max(64, int(min(h, w) * 0.095)),
     )
     if circles is not None:
         for c in np.round(circles[0, :]).astype(int):
             cx, cy, r = int(c[0]), int(c[1]), int(c[2])
             nx, ny = cx / float(w), cy / float(h)
-            in_grid_strip = nx < 0.065 or nx > 0.935 or ny < 0.075 or ny > 0.925
-            in_stamp_corner = nx > 0.72 and ny > 0.52 and r >= int(min(h, w) * 0.018)
-            if in_grid_strip or in_stamp_corner:
-                pad_r = int(r * 1.15)
+            in_grid_strip = nx < 0.068 or nx > 0.932 or ny < 0.075 or ny > 0.925
+            in_stamp_zone = nx > 0.68 and ny > 0.48 and r >= int(min(h, w) * 0.022)
+            if in_grid_strip or in_stamp_zone:
+                pad_r = int(r * 1.25)
                 cv2.circle(mask, (cx, cy), pad_r, 255, -1)
                 cat = "GRID_BUBBLE" if in_grid_strip else "APPROVAL_STAMP"
                 filtered.append(
@@ -197,6 +207,20 @@ def detect_color_ink_regions(
             [("RED", r_cnt), ("BLUE", b_cnt), ("MAGENTA", m_cnt), ("HIGHLIGHTER", hl_cnt)],
             key=lambda kv: kv[1],
         )[0]
+        if dominant == "BLUE" and bw >= 70 and bh >= 70 and 0.72 <= (bw / float(max(bh, 1))) <= 1.38:
+            blue_crop = (blue_mask[y:y1, x:x1].astype(np.uint8)) * 255
+            seal_circles = cv2.HoughCircles(
+                cv2.GaussianBlur(blue_crop, (5, 5), 1.0),
+                cv2.HOUGH_GRADIENT,
+                dp=1.2,
+                minDist=max(30, min(bw, bh) // 2),
+                param1=80,
+                param2=24,
+                minRadius=max(24, min(bw, bh) // 5),
+                maxRadius=max(30, min(bw, bh) // 2 + 10),
+            )
+            if seal_circles is not None:
+                continue
         raw_boxes.append((int(x), int(y), int(x1), int(y1), dominant))
 
     return merge_nearby_boxes(raw_boxes, pad_px=28)
@@ -217,6 +241,29 @@ def detect_black_crossout_diffs(
 
     app_gray = cv2.cvtColor(app_bgr, cv2.COLOR_BGR2GRAY)
     sl_gray = cv2.cvtColor(sl_resized, cv2.COLOR_BGR2GRAY)
+
+    # Global affine alignment (compensates 1-3% scan scale/shift between CAD SL and scanned Approved)
+    try:
+        ds = 0.25
+        app_ds = cv2.resize(app_gray, (0, 0), fx=ds, fy=ds, interpolation=cv2.INTER_AREA)
+        sl_ds = cv2.resize(sl_gray, (0, 0), fx=ds, fy=ds, interpolation=cv2.INTER_AREA)
+        warp_mat = np.eye(2, 3, dtype=np.float32)
+        criteria = (cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, 40, 1e-4)
+        _, warp_mat = cv2.findTransformECC(
+            app_ds, sl_ds, warp_mat, cv2.MOTION_AFFINE, criteria
+        )
+        warp_full = warp_mat.copy()
+        warp_full[0, 2] /= ds
+        warp_full[1, 2] /= ds
+        sl_gray = cv2.warpAffine(
+            sl_gray,
+            warp_full,
+            (w, h),
+            flags=cv2.INTER_LINEAR + cv2.WARP_INVERSE_MAP,
+            borderValue=255,
+        )
+    except Exception:
+        pass
 
     app_bin = cv2.adaptiveThreshold(
         app_gray, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY_INV, 25, 14
@@ -265,9 +312,17 @@ def detect_black_crossout_diffs(
                 aligned_sl = sl_bin[y0:y1, x0:x1]
 
             sl_dilated = cv2.dilate(
-                aligned_sl, cv2.getStructuringElement(cv2.MORPH_RECT, (9, 9)), iterations=1
+                aligned_sl, cv2.getStructuringElement(cv2.MORPH_RECT, (17, 17)), iterations=1
             )
             novel = cv2.bitwise_and(app_tile, cv2.bitwise_not(sl_dilated))
+            # Subtract long axis-aligned horizontal/vertical CAD table & border lines
+            h_lines = cv2.morphologyEx(
+                novel, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (35, 1))
+            )
+            v_lines = cv2.morphologyEx(
+                novel, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (1, 35))
+            )
+            novel = cv2.bitwise_and(novel, cv2.bitwise_not(cv2.bitwise_or(h_lines, v_lines)))
             # Remove thin single-pixel scan jitter via morphological open then group blobs
             novel = cv2.morphologyEx(
                 novel,
@@ -287,14 +342,14 @@ def detect_black_crossout_diffs(
     candidates: List[Tuple[int, int, int, int, str]] = []
     for idx in range(1, num_labels):
         x, y, bw, bh, area = stats[idx]
-        if area < 420 or bw < 16 or bh < 12:
+        if area < 750 or bw < 22 or bh < 14:
             continue
         # Ignore full-page shift artifacts spanning >35% of sheet width
         if bw > w * 0.35 or bh > h * 0.35:
             continue
         x1, y1 = x + bw, y + bh
         novel_px = int(np.count_nonzero(diff_accum[y:y1, x:x1]))
-        if novel_px < 110:
+        if novel_px < 220:
             continue
 
         overlaps_existing = False
@@ -310,6 +365,24 @@ def detect_black_crossout_diffs(
             candidates.append((int(x), int(y), int(x1), int(y1), "BLACK_INK"))
 
     return merge_nearby_boxes(candidates, pad_px=22)
+
+
+def isolate_color_ink_for_ocr(crop_bgr: np.ndarray) -> np.ndarray:
+    """Mask out neutral black/gray CAD print so OCR reads only colored pen annotations."""
+    hsv = cv2.cvtColor(crop_bgr, cv2.COLOR_BGR2HSV)
+    s_ch = hsv[:, :, 1]
+    v_ch = hsv[:, :, 2]
+    ink_mask = (s_ch >= 45) & (v_ch >= 35)
+    if int(np.count_nonzero(ink_mask)) < 40:
+        return crop_bgr
+    ink_u8 = cv2.dilate(
+        ink_mask.astype(np.uint8) * 255,
+        cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3)),
+        iterations=1,
+    )
+    out = np.full_like(crop_bgr, 255)
+    out[ink_u8 > 0] = crop_bgr[ink_u8 > 0]
+    return out
 
 
 def run_ocr_on_crop(
@@ -458,13 +531,17 @@ def hunt_redlines_for_project(payload: Dict[str, Any]) -> Dict[str, Any]:
                         base_name,
                     )
                 )
-                ocr_txt, ocr_conf, ctx_lines = run_ocr_on_crop(ocr_engine, app_crop_img)
+                if det_kind == "COLOR_INK_HSV":
+                    ink_only_crop = isolate_color_ink_for_ocr(app_crop_img)
+                    ocr_txt, ocr_conf, ctx_lines = run_ocr_on_crop(ocr_engine, ink_only_crop)
+                    if not ocr_txt.strip():
+                        ocr_txt, ocr_conf, ctx_lines = run_ocr_on_crop(ocr_engine, app_crop_img)
+                else:
+                    ocr_txt, ocr_conf, ctx_lines = run_ocr_on_crop(ocr_engine, app_crop_img)
 
-                # Filter out obvious stamp/titleblock false positives caught by OCR keywords
+                # Filter out obvious stamp/titleblock/legal-disclaimer false positives caught by OCR keywords
                 upper_txt = ocr_txt.upper()
-                if any(kw in upper_txt for kw in STAMP_OR_GRID_KEYWORDS) and (
-                    rect_norm[0] > 0.65 and rect_norm[1] > 0.50
-                ):
+                if any(kw in upper_txt for kw in STAMP_OR_GRID_KEYWORDS):
                     filtered_noise.append(
                         {
                             "sourcePage": app_pno,

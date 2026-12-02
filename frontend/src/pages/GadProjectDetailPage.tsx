@@ -933,6 +933,7 @@ export const GadProjectDetailPage: React.FC<GadProjectDetailPageProps> = ({
                 <GadExtractionSummaryPanel
                   extraction={extraction}
                   isExtracting={isExtractingSpecs}
+                  hasRedlines={Boolean(project.redlineSummary && redlines)}
                   onReExtract={() => void handleRunSpecExtraction()}
                 />
               )}

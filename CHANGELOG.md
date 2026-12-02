@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Improved (Trial-Run Hardening: SHX Discovery, Spec Whitelisting & Redline Precision)
+- **Sheet Discovery & Elevator Parsing ([sheet_discovery.py](file:///c:/Users/Dhruv%20Gala/Desktop/KONE_Compliance_Tool/backend/python/sheet_discovery.py)):**
+  - Added automatic `RAPIDOCR_REGIONS` title-block fallback when `AUTOCAD_SHX` annotations are incomplete or yield `UNKNOWN_NEEDS_REVIEW`, eliminating `6/7` unknown SL sheets on `L&T Manora A1,A2` (`0` unknown).
+  - Supported singular `Equipment Number` headers and kept explicit lift IDs (`A1`, `A2`) when parsed directly from the `Equipment Number` field instead of dropping them as paper-size tokens.
+- **Spec & Floor-Chart Extraction ([spec_extractor.py](file:///c:/Users/Dhruv%20Gala/Desktop/KONE_Compliance_Tool/backend/python/spec_extractor.py)):**
+  - Whitelisted canonical elevator spec rows (`canon_key` required) and filtered numbered builder prose/disclaimers on G-sheets.
+  - Enabled floor-chart strip detection across scanned `G_SHEET` and `I_SHEET` pages (`Floor Charts (2)`).
+- **Redline Noise Filtering & Ink-Isolated OCR ([redline_hunter.py](file:///c:/Users/Dhruv%20Gala/Desktop/KONE_Compliance_Tool/backend/python/redline_hunter.py)):**
+  - Widened outer CAD frame & axis grid index masking (`5.2%` top/bottom, `4.6%` left/right, bottom-right title-block corner) and added blue circular approval-seal detection + expanded L&T stamp keywords (`TOUB`, `TOBRR`, `BROLIM`, `LARSEN`, `TOUBRO`).
+  - Added global `cv2.findTransformECC` affine alignment, axis-aligned H/V CAD line subtraction, and stricter black-diff thresholds to eliminate printed-table & border false positives.
+  - Added `isolate_color_ink_for_ocr` so RapidOCR reads only handwritten colored ink (`2225 mm | 200 mm`, `4000mm | available | Req.4030 | mm`, `.02m²`) instead of surrounding CAD print.
+- **UI Messaging ([GadExtractionSummaryPanel.tsx](file:///c:/Users/Dhruv%20Gala/Desktop/KONE_Compliance_Tool/frontend/src/components/GadExtractionSummaryPanel.tsx), [GadProjectDetailPage.tsx](file:///c:/Users/Dhruv%20Gala/Desktop/KONE_Compliance_Tool/frontend/src/pages/GadProjectDetailPage.tsx)):**
+  - Updated the Digital Annotations empty-state notice to reflect when `GAD-F8` Scanned Redline Hunt has already completed.
+
 ### Added (`GAD-F10`: MS2 Red-Pen Review Dashboard, Engineer Sign-Off & Checklist Export)
 - Created `backend/src/services/gads/checklistExport.service.ts` using `exceljs` to generate:
   - **4-Sheet MS2 Excel Workbook (`buildGadChecklistWorkbookBuffer`):** `MS2 Summary` (verdict, counts, project metadata), `Red-Pen Findings` (all findings with initial & effective classification, engineer sign-off decision, comment, timestamp, and rationale), `Floor-Chart Diff Matrix` (per-elevator stop-by-stop SL vs Approved comparison), and `Skipped Admin & Audit` (all skipped administrative pages and `"Similar To"` inheritance audit trail).
