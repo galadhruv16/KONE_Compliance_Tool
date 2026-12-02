@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added (`GAD-F9`: Fleet Normalization, Three-Layer Diff & MS2 Gate Engine)
+- Extended `backend/src/types/gad.ts` with `GadFindingLayer`, `GadMs2Classification`, `GadEngineerSignOff`, `GadComparisonFinding`, `GadFloorDiffCell`, `GadElevatorFloorDiffMatrix`, and `GadProjectComparisonResult`.
+- Created `backend/src/services/gads/comparisonEngine.service.ts`:
+  - **Virtual Fleet Hydration (`GAD-F9.1`):** Expands `"Similar To"` / `"MIRROR"` / `"All Elevators"` rules across `mapping.elevators` while letting explicit per-lift parameters/exceptions override group defaults cleanly.
+  - **Three-Layer Deterministic Diff (`GAD-F9.2`):** Diffs Layer 1 canonical Spec/Clearance/Hardware parameters (`SPEC_DIMENSION_DIFF`), Layer 2 normalized Floor Chart stop schedules (`FLOOR_CHART_DIFF` + `GadElevatorFloorDiffMatrix`), and Layer 3 Adobe annotations, scanned redline crops, cross-sheet pointers, and unmatched SL sheets (`MARKUP_OR_COVERAGE`).
+  - **MS2 Gate Rule Engine (`GAD-F9.3`):** Deterministically classifies findings into `SUPPLY_LINE_IMPACT` (blocks MS2), `LOCAL_CONSTRUCTION_ONLY`, or `REQUIRES_ENGINEERING_REVIEW` (`DEC-010` / `DEC-011`) and computes `ms2Verdict` (`BLOCKED` / `REQUIRES_REVIEW` / `CLEAR_WITH_LOCAL_NOTES`).
+- Extended `backend/src/services/gads/workspace.store.ts`, `backend/src/controllers/gadWorkspaces.controller.ts`, and `backend/src/routes/gadWorkspaces.routes.ts` to persist `results.json`, advance stage to `COMPARED`, log `gad.workspace.compared`, and expose `POST /api/v1/gads/projects/:projectId/compare` and `GET /api/v1/gads/projects/:projectId/results`.
+- Added unit and REST API integration tests in `backend/tests/gadComparisonEngine.test.ts`, and wired `runGadProjectComparison` / `getGadProjectResults` + **`Run Fleet Diff & MS2 Gate →`** trigger into `frontend/src/services/gadApi.ts` and `frontend/src/pages/GadProjectDetailPage.tsx`.
+
+### Verified (`GAD-F9`)
+- Backend `tsc` build and `npm test` passed (**`31/31` tests across `16/16` suites**).
+- Frontend `tsc -b && vite build` passed cleanly.
+
 ### Added (`GAD-F8`: Scanned Red-Pen Markup Hunting, Noise Filtering & Pluggable `VisionReader`)
 - Extended `backend/src/types/gad.ts` with `REDLINES_HUNTED` stage, `GadRedlineDetectorKind`, `GadVisionReaderMode`, `GadRedlineFindingCandidate`, `GadRedlineNoiseFilteredItem`, `GadRedlineSummary`, and `GadProjectRedlineData`.
 - Added `backend/python/redline_hunter.py`:

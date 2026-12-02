@@ -11,6 +11,7 @@ import {
   GadPageTriageState,
   GadPdfSlot,
   GadPdfSlotKey,
+  GadProjectComparisonResult,
   GadProjectExtractionData,
   GadProjectMapping,
   GadProjectRedlineData,
@@ -24,6 +25,7 @@ import {
   computeMappingSummary,
   proposeProjectMapping,
 } from './mappingProposal.service.js';
+import { runDeterministicComparison } from './comparisonEngine.service.js';
 import {
   RedlineHunterWorker,
   RedlineHuntPairInput,
@@ -208,6 +210,10 @@ export class GadWorkspaceStore {
 
   private getRedlinesPath(projectDir: string): string {
     return path.join(projectDir, 'redlines.json');
+  }
+
+  private getResultsPath(projectDir: string): string {
+    return path.join(projectDir, 'results.json');
   }
 
   private async ensureBaseDir(): Promise<void> {
@@ -1041,6 +1047,7 @@ export class GadWorkspaceStore {
     await this.writeJsonAtomic(this.getExtractionPath(projectDir), extractionData);
     await Promise.all([
       fs.rm(this.getRedlinesPath(projectDir), { force: true }),
+      fs.rm(this.getResultsPath(projectDir), { force: true }),
       fs.rm(path.join(projectDir, 'crops'), { recursive: true, force: true }),
     ]);
     await fs.mkdir(path.join(projectDir, 'crops'), { recursive: true });
@@ -1049,6 +1056,11 @@ export class GadWorkspaceStore {
     delete workspace.redlineSummary;
     workspace.stage = 'EXTRACTED';
     workspace.ms2Verdict = 'PENDING';
+    workspace.findingCounts = {
+      supplyLineImpact: 0,
+      localConstructionOnly: 0,
+      requiresReview: 0,
+    };
     workspace.updatedAt = now;
 
     await this.writeWorkspaceJsonAtomic(projectDir, workspace);
@@ -1205,10 +1217,18 @@ export class GadWorkspaceStore {
       summary,
     };
 
-    await this.writeJsonAtomic(this.getRedlinesPath(projectDir), redlinesData);
+    await Promise.all([
+      this.writeJsonAtomic(this.getRedlinesPath(projectDir), redlinesData),
+      fs.rm(this.getResultsPath(projectDir), { force: true }),
+    ]);
     workspace.redlineSummary = summary;
     workspace.stage = 'REDLINES_HUNTED';
     workspace.ms2Verdict = 'PENDING';
+    workspace.findingCounts = {
+      supplyLineImpact: 0,
+      localConstructionOnly: 0,
+      requiresReview: 0,
+    };
     workspace.updatedAt = now;
 
     await this.writeWorkspaceJsonAtomic(projectDir, workspace);
@@ -1251,6 +1271,87 @@ export class GadWorkspaceStore {
       return resolvedCrop;
     } catch {
       return null;
+    }
+  }
+
+  async runProjectComparison(projectId: string): Promise<{
+    project: GadProjectWorkspace;
+    results: GadProjectComparisonResult;
+  }> {
+    const projectDir = this.resolveProjectDir(projectId);
+    const workspace = await this.getProject(projectId);
+    if (!workspace) {
+      throw new ProjectNotFoundError();
+    }
+
+    const slFile = workspace.files.slPdf;
+    const appFile = workspace.files.approvedPdf;
+    if (!slFile?.discovery || !appFile?.discovery) {
+      throw new PdfValidationError(
+        'DISCOVERY_NOT_RUN',
+        'Sheet discovery must be completed before running comparison.',
+        400
+      );
+    }
+
+    const mapping = await this.getProjectMapping(projectId);
+    if (!mapping || !mapping.locked) {
+      throw new PdfValidationError(
+        'MAPPING_NOT_LOCKED',
+        'Confirm and lock the Elevator & Sheet Mapping Gate before running comparison.',
+        400
+      );
+    }
+
+    const extraction = await this.getProjectExtraction(projectId);
+    if (!extraction) {
+      throw new PdfValidationError(
+        'EXTRACTION_NOT_RUN',
+        'Run structured spec and floor-chart extraction (GAD-F7) before running comparison.',
+        400
+      );
+    }
+
+    const redlines = await this.getProjectRedlines(projectId);
+    const existing = await this.getProjectResults(projectId);
+
+    const results = runDeterministicComparison({
+      mapping,
+      extraction,
+      redlines,
+      slDiscovery: slFile.discovery,
+      approvedDiscovery: appFile.discovery,
+      previousVersion: existing?.version ?? 0,
+    });
+
+    await this.writeJsonAtomic(this.getResultsPath(projectDir), results);
+
+    const now = new Date().toISOString();
+    workspace.stage = 'COMPARED';
+    workspace.ms2Verdict = results.ms2Verdict;
+    workspace.findingCounts = results.findingCounts;
+    workspace.updatedAt = now;
+
+    await this.writeWorkspaceJsonAtomic(projectDir, workspace);
+    return { project: workspace, results };
+  }
+
+  async getProjectResults(projectId: string): Promise<GadProjectComparisonResult | null> {
+    const projectDir = this.resolveProjectDir(projectId);
+    const workspace = await this.getProject(projectId);
+    if (!workspace) {
+      throw new ProjectNotFoundError();
+    }
+
+    try {
+      const raw = await fs.readFile(this.getResultsPath(projectDir), 'utf8');
+      return JSON.parse(raw) as GadProjectComparisonResult;
+    } catch (err) {
+      const nodeErr = err as NodeJS.ErrnoException;
+      if (nodeErr?.code === 'ENOENT') {
+        return null;
+      }
+      throw err;
     }
   }
 

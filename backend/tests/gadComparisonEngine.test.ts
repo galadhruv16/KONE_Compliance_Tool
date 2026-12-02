@@ -1,0 +1,593 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { after, describe, it } from 'node:test';
+import request from 'supertest';
+import { createApp } from '../src/app.js';
+import { runDeterministicComparison } from '../src/services/gads/comparisonEngine.service.js';
+import { PageTriageWorker } from '../src/services/gads/pageTriage.service.js';
+import {
+  PdfInspectionResult,
+  PdfInventoryInspector,
+} from '../src/services/gads/pdfInventory.service.js';
+import { RedlineHunterWorker } from '../src/services/gads/redlineHunt.service.js';
+import { SheetDiscoveryWorker } from '../src/services/gads/sheetDiscovery.service.js';
+import {
+  SpecExtractionInput,
+  SpecExtractionWorker,
+} from '../src/services/gads/specExtraction.service.js';
+import { OfflineRapidOcrVisionReader } from '../src/services/gads/visionReader.service.js';
+import { GadWorkspaceStore } from '../src/services/gads/workspace.store.js';
+import {
+  GadPageDiscovery,
+  GadPageTriageState,
+  GadProjectExtractionData,
+  GadProjectMapping,
+  GadProjectRedlineData,
+  GadSheetCategory,
+} from '../src/types/gad.js';
+
+function makeDiscoveryPage(
+  pageNumber: number,
+  sheetCategory: GadSheetCategory,
+  overrides: Partial<GadPageDiscovery> = {}
+): GadPageDiscovery {
+  return {
+    pageNumber,
+    sheetCategory,
+    sheetCode: null,
+    drawingNumber: null,
+    revisionTag: null,
+    sheetPageLabel: null,
+    towerOrGroupTags: [],
+    equipmentRaw: null,
+    elevatorIds: [],
+    similarToRules: [],
+    exceptionNotes: [],
+    sourceMethod: 'NATIVE_AND_SHX',
+    confidence: 0.94,
+    reasons: ['test'],
+    ...overrides,
+  };
+}
+
+function makeFakePdfBuffer(): Buffer {
+  return Buffer.from('%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF');
+}
+
+describe('GAD-F9 Fleet Normalization, 3-Layer Diff & MS2 Gate Engine', () => {
+  it('hydrates Similar-To lifts with per-lift overrides, diffs 3 layers, and enforces DEC-010/011 MS2 rules', () => {
+    const mapping: GadProjectMapping = {
+      version: 1,
+      locked: true,
+      generatedAt: '2026-12-02T00:00:00.000Z',
+      lockedAt: '2026-12-02T00:01:00.000Z',
+      elevators: [
+        {
+          elevatorId: 'TE1',
+          inSl: true,
+          inApproved: true,
+          status: 'MATCHED',
+          similarToElevatorId: null,
+          notes: '',
+        },
+        {
+          elevatorId: 'TE2',
+          inSl: true,
+          inApproved: true,
+          status: 'MATCHED',
+          similarToElevatorId: 'TE1',
+          notes: 'Similar To TE1',
+        },
+      ],
+      sheetPairs: [
+        {
+          pairId: 'pair-1',
+          pairKind: 'EXACT_MATCH',
+          sheetCategory: 'G_SHEET',
+          label: 'G-1',
+          slPageNumbers: [1],
+          approvedPageNumbers: [1],
+          coveredElevators: ['TE1', 'TE2'],
+          resolutionStatus: 'CONFIRMED',
+          notes: '',
+        },
+        {
+          pairId: 'pair-2',
+          pairKind: 'UNMATCHED_SL_SHEET',
+          sheetCategory: 'LAYOUT_B_SHEET',
+          label: 'B-1',
+          slPageNumbers: [2],
+          approvedPageNumbers: [],
+          coveredElevators: ['TE2'],
+          resolutionStatus: 'FLAGGED_MISSING',
+          notes: '',
+        },
+      ],
+    };
+
+    const extraction: GadProjectExtractionData = {
+      version: 1,
+      mappingVersion: 1,
+      extractedAt: '2026-12-02T00:02:00.000Z',
+      slPages: [
+        {
+          slot: 'slPdf',
+          pageNumber: 1,
+          sheetCategory: 'G_SHEET',
+          sheetCode: 'G-1',
+          extractionMethod: 'CAD_ANNOT_TEXT',
+          specParams: [
+            {
+              parameterName: 'Rated load',
+              canonicalKey: 'rated_load',
+              elevatorScope: ['TE1'],
+              rawValue: '1360 kg',
+              numericValue: 1360,
+              unit: 'kg',
+              sourcePage: 1,
+              sourceRegion: 'SPEC_TABLE',
+              extractionMethod: 'CAD_ANNOT_TEXT',
+              confidence: 0.96,
+            },
+            {
+              parameterName: 'Rated load',
+              canonicalKey: 'rated_load',
+              elevatorScope: ['TE2'],
+              rawValue: '1972 kg',
+              numericValue: 1972,
+              unit: 'kg',
+              sourcePage: 1,
+              sourceRegion: 'SPEC_TABLE',
+              extractionMethod: 'CAD_ANNOT_TEXT',
+              confidence: 0.96,
+            },
+          ],
+          dimensionCallouts: [
+            {
+              parameterName: 'SH Dimension',
+              canonicalKey: 'shaft_headroom_sh',
+              elevatorScope: ['TE1'],
+              rawValue: '5100 SH',
+              numericValue: 5100,
+              unit: 'mm',
+              sourcePage: 1,
+              sourceRegion: 'DIMENSION_CALLOUT',
+              extractionMethod: 'CAD_ANNOT_TEXT',
+              confidence: 0.94,
+            },
+          ],
+          floorCharts: [
+            {
+              scheduleId: 'fc-sl-1',
+              elevatorIds: ['TE1', 'TE2'],
+              sourcePage: 1,
+              totalRows: 2,
+              signalizationSeries: 'KDS330',
+              fixtureBindings: [],
+              stops: [
+                {
+                  floorNo: 2,
+                  floorMark: '1',
+                  serviceSideA: 'X',
+                  serviceSideC: null,
+                  floorDistanceMm: 3450,
+                  cumulativeLevelMm: 4200,
+                  landingDevices: ['LCS5'],
+                },
+                {
+                  floorNo: 1,
+                  floorMark: 'G',
+                  serviceSideA: 'M',
+                  serviceSideC: null,
+                  floorDistanceMm: 4200,
+                  cumulativeLevelMm: 0,
+                  landingDevices: ['FRD'],
+                },
+              ],
+              extractionMethod: 'CAD_ANNOT_TEXT',
+              confidence: 0.94,
+            },
+          ],
+          digitalAnnotations: [],
+          warnings: [],
+        },
+      ],
+      approvedPages: [
+        {
+          slot: 'approvedPdf',
+          pageNumber: 1,
+          sheetCategory: 'G_SHEET',
+          sheetCode: 'G-1',
+          extractionMethod: 'HYBRID',
+          specParams: [
+            {
+              parameterName: 'Rated load',
+              canonicalKey: 'rated_load',
+              elevatorScope: ['TE1'],
+              rawValue: '1360 kg',
+              numericValue: 1360,
+              unit: 'kg',
+              sourcePage: 1,
+              sourceRegion: 'SPEC_TABLE',
+              extractionMethod: 'CAD_ANNOT_TEXT',
+              confidence: 0.96,
+            },
+            {
+              parameterName: 'Rated load',
+              canonicalKey: 'rated_load',
+              elevatorScope: ['TE2'],
+              rawValue: '1972 kg',
+              numericValue: 1972,
+              unit: 'kg',
+              sourcePage: 1,
+              sourceRegion: 'SPEC_TABLE',
+              extractionMethod: 'CAD_ANNOT_TEXT',
+              confidence: 0.96,
+            },
+          ],
+          dimensionCallouts: [
+            {
+              parameterName: 'SH Dimension',
+              canonicalKey: 'shaft_headroom_sh',
+              elevatorScope: ['TE1'],
+              rawValue: '5400 SH',
+              numericValue: 5400,
+              unit: 'mm',
+              sourcePage: 1,
+              sourceRegion: 'DIMENSION_CALLOUT',
+              extractionMethod: 'CAD_ANNOT_TEXT',
+              confidence: 0.94,
+            },
+          ],
+          floorCharts: [
+            {
+              scheduleId: 'fc-app-1',
+              elevatorIds: ['TE1'],
+              sourcePage: 1,
+              totalRows: 2,
+              signalizationSeries: 'KDS330',
+              fixtureBindings: [],
+              stops: [
+                {
+                  floorNo: 2,
+                  floorMark: '1',
+                  serviceSideA: 'X',
+                  serviceSideC: null,
+                  floorDistanceMm: 3600,
+                  cumulativeLevelMm: 4200,
+                  landingDevices: ['LCS5'],
+                },
+                {
+                  floorNo: 1,
+                  floorMark: 'G',
+                  serviceSideA: 'M',
+                  serviceSideC: null,
+                  floorDistanceMm: 4200,
+                  cumulativeLevelMm: 0,
+                  landingDevices: ['FRD'],
+                },
+              ],
+              extractionMethod: 'CAD_ANNOT_TEXT',
+              confidence: 0.94,
+            },
+          ],
+          digitalAnnotations: [
+            {
+              annotId: 'da-1',
+              sourcePage: 1,
+              subtype: 'FreeText',
+              author: 'Architect',
+              subject: 'Note',
+              content: 'Shift call station to right side of door',
+              modifiedAt: null,
+              rectNorm: [0.3, 0.3, 0.5, 0.4],
+              nearestCadContext: ['Brick masonry wall'],
+            },
+          ],
+          warnings: [],
+        },
+      ],
+      summary: {
+        extractedAt: '2026-12-02T00:02:00.000Z',
+        mappingVersion: 1,
+        slPagesExtracted: 1,
+        approvedPagesExtracted: 1,
+        specParamCount: 4,
+        dimensionCalloutCount: 2,
+        floorChartCount: 2,
+        digitalAnnotationCount: 1,
+      },
+    };
+
+    const redlines: GadProjectRedlineData = {
+      version: 1,
+      extractionVersion: 1,
+      huntedAt: '2026-12-02T00:03:00.000Z',
+      visionReaderMode: 'OFFLINE_OCR',
+      candidates: [
+        {
+          findingId: 'red-001',
+          pairId: 'pair-1',
+          slPageNumber: 1,
+          approvedPageNumber: 1,
+          sheetCategory: 'G_SHEET',
+          sheetCode: 'G-1',
+          elevatorIds: ['TE1'],
+          detectorKind: 'BLACK_CROSSOUT_DIFF',
+          inkColor: 'BLACK_INK',
+          approvedRectNorm: [0.2, 0.2, 0.4, 0.4],
+          slRectNorm: [0.2, 0.2, 0.4, 0.4],
+          approvedCropFilename: 'red_001_app.png',
+          slCropFilename: 'red_001_sl.png',
+          ocrText: 'remove -> TO KEEP',
+          nearestCadContext: ['FIREMAN SWITCH'],
+          ocrConfidence: 0.65,
+          visionReaderMode: 'OFFLINE_OCR',
+          requiresHumanReview: true,
+          reviewReason: 'Black-ink cross-out requires engineer confirmation.',
+        },
+      ],
+      filteredNoise: [],
+      summary: {
+        huntedAt: '2026-12-02T00:03:00.000Z',
+        visionReaderMode: 'OFFLINE_OCR',
+        pagesScanned: 1,
+        totalCandidates: 1,
+        colorInkCount: 0,
+        crossOutDiffCount: 1,
+        noiseFilteredCount: 0,
+        requiresReviewCount: 1,
+      },
+    };
+
+    const slDisc = [makeDiscoveryPage(1, 'G_SHEET', { elevatorIds: ['TE1', 'TE2'] })];
+    const appDisc = [
+      makeDiscoveryPage(1, 'G_SHEET', {
+        elevatorIds: ['TE1'],
+        exceptionNotes: ['Comments as per Tower A'],
+      }),
+    ];
+
+    const res1 = runDeterministicComparison({
+      mapping,
+      extraction,
+      redlines,
+      slDiscovery: slDisc,
+      approvedDiscovery: appDisc,
+    });
+    const res2 = runDeterministicComparison({
+      mapping,
+      extraction,
+      redlines,
+      slDiscovery: slDisc,
+      approvedDiscovery: appDisc,
+    });
+
+    // Determinism check
+    assert.deepStrictEqual(res1.findingCounts, res2.findingCounts);
+    assert.strictEqual(res1.ms2Verdict, 'BLOCKED');
+    assert.strictEqual(res1.similarToExpansions.length, 1);
+    assert.strictEqual(res1.similarToExpansions[0].elevatorId, 'TE2');
+
+    // TE2 per-lift rated_load override matched (1972 === 1972 -> NOT a false mismatch!)
+    assert.strictEqual(
+      res1.findings.some((f) => f.parameterKey === 'rated_load'),
+      false
+    );
+
+    // SH mismatch expanded to BOTH TE1 and TE2 as SUPPLY_LINE_IMPACT
+    const shDiff = res1.findings.find((f) => f.parameterKey === 'shaft_headroom_sh');
+    assert.ok(shDiff);
+    assert.strictEqual(shDiff.classification, 'SUPPLY_LINE_IMPACT');
+    assert.deepStrictEqual(shDiff.elevatorIds, ['TE1', 'TE2']);
+
+    // Floor chart slab distance mismatch (3450 -> 3600) captured for both lifts
+    assert.strictEqual(res1.floorDiffMatrices.length, 2);
+    assert.strictEqual(res1.floorDiffMatrices[0].diffCount, 1);
+
+    // Local site positioning annotation classified LOCAL_CONSTRUCTION_ONLY
+    const localNote = res1.findings.find((f) => f.parameterKey === 'adobe_digital_annotation');
+    assert.ok(localNote);
+    assert.strictEqual(localNote.classification, 'LOCAL_CONSTRUCTION_ONLY');
+
+    // Scanned cross-out, unmatched SL sheet, and cross-sheet pointer note MUST block under REQUIRES_ENGINEERING_REVIEW
+    const crossFinding = res1.findings.find((f) => f.findingId === 'red-001');
+    const unmatchedFinding = res1.findings.find((f) => f.parameterKey === 'unmatched_sl_sheet');
+    const pointerFinding = res1.findings.find((f) => f.parameterKey === 'cross_sheet_pointer');
+    assert.strictEqual(crossFinding?.classification, 'REQUIRES_ENGINEERING_REVIEW');
+    assert.strictEqual(unmatchedFinding?.classification, 'REQUIRES_ENGINEERING_REVIEW');
+    assert.strictEqual(pointerFinding?.classification, 'REQUIRES_ENGINEERING_REVIEW');
+  });
+});
+
+describe('GAD-F9 Comparison REST API (/api/v1/gads/projects/:id/compare)', () => {
+  const tempRoots: string[] = [];
+
+  after(async () => {
+    await Promise.all(
+      tempRoots.map((dir) => fs.rm(dir, { recursive: true, force: true }))
+    );
+  });
+
+  async function buildMockedApp() {
+    const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'kone-gad-f9-api-'));
+    tempRoots.push(tempRoot);
+    const store = new GadWorkspaceStore(tempRoot);
+
+    const inspector: PdfInventoryInspector = {
+      async inspectAndRender(_p, thumbsDir): Promise<PdfInspectionResult> {
+        await fs.mkdir(thumbsDir, { recursive: true });
+        await fs.writeFile(path.join(thumbsDir, 'page_0001.png'), Buffer.from('PNG'));
+        return {
+          pageCount: 1,
+          producer: 'Test',
+          creator: 'Test',
+          documentEncodingSummary: 'ADOBE_ANNOTATED_TEXT',
+          pages: [
+            {
+              pageNumber: 1,
+              widthPt: 1190,
+              heightPt: 842,
+              orientation: 'LANDSCAPE',
+              pdfRotationDeg: 0,
+              textCharCount: 100,
+              vectorPathCount: 100,
+              imageCount: 0,
+              annotCount: 1,
+              hasShxAnnotations: false,
+              hasAdobeMarkups: true,
+              encodingKind: 'ADOBE_ANNOTATED_TEXT',
+              thumbFilename: 'page_0001.png',
+            },
+          ],
+        };
+      },
+    };
+
+    const triageWorker: PageTriageWorker = {
+      async triagePdf(_p, normDir): Promise<GadPageTriageState[]> {
+        await fs.mkdir(normDir, { recursive: true });
+        await fs.writeFile(path.join(normDir, 'page_0001_norm.png'), Buffer.from('PNG'));
+        return [
+          {
+            pageNumber: 1,
+            pageClass: 'CAD_DRAWING',
+            autoSkipped: false,
+            effectiveSkipped: false,
+            manualOverride: null,
+            detectedRotationFixDeg: 0,
+            effectiveRotationDeg: 0,
+            skewDeg: 0,
+            confidence: 0.99,
+            reasons: ['test'],
+            normThumbFilename: 'page_0001_norm.png',
+          },
+        ];
+      },
+      async renderSingleNormalizedThumb(_p, _n, outPng) {
+        await fs.writeFile(outPng, Buffer.from('PNG'));
+      },
+    };
+
+    const discoveryWorker: SheetDiscoveryWorker = {
+      async discoverPages(): Promise<GadPageDiscovery[]> {
+        return [makeDiscoveryPage(1, 'G_SHEET', { sheetCode: 'G-1', elevatorIds: ['PE01'] })];
+      },
+    };
+
+    const specWorker: SpecExtractionWorker = {
+      async extractSpecs(input: SpecExtractionInput) {
+        return {
+          slPages: input.slPages.map((pg) => ({
+            slot: 'slPdf',
+            pageNumber: pg.pageNumber,
+            sheetCategory: pg.sheetCategory,
+            sheetCode: pg.sheetCode,
+            extractionMethod: 'NATIVE_TEXT',
+            specParams: [],
+            dimensionCallouts: [],
+            floorCharts: [],
+            digitalAnnotations: [],
+            warnings: [],
+          })),
+          approvedPages: input.approvedPages.map((pg) => ({
+            slot: 'approvedPdf',
+            pageNumber: pg.pageNumber,
+            sheetCategory: pg.sheetCategory,
+            sheetCode: pg.sheetCode,
+            extractionMethod: 'HYBRID',
+            specParams: [],
+            dimensionCallouts: [],
+            floorCharts: [],
+            digitalAnnotations: [
+              {
+                annotId: 'a-1',
+                sourcePage: pg.pageNumber,
+                subtype: 'FreeText',
+                author: 'Customer',
+                subject: 'Note',
+                content: 'Place sign on right side of door',
+                modifiedAt: null,
+                rectNorm: [0.2, 0.2, 0.4, 0.3],
+                nearestCadContext: ['wall'],
+              },
+            ],
+            warnings: [],
+          })),
+        };
+      },
+    };
+
+    const huntWorker: RedlineHunterWorker = {
+      async huntRedlines() {
+        return { pagesScanned: 1, candidates: [], filteredNoise: [] };
+      },
+    };
+
+    const app = createApp({
+      gadWorkspaceStore: store,
+      gadPdfInspector: inspector,
+      gadPageTriageWorker: triageWorker,
+      gadSheetDiscoveryWorker: discoveryWorker,
+      gadSpecExtractionWorker: specWorker,
+      gadRedlineHunterWorker: huntWorker,
+      gadVisionReader: new OfflineRapidOcrVisionReader(),
+    });
+
+    return { app };
+  }
+
+  it('guards prerequisites, persists results.json with MS2 verdict, and invalidates cleanly on re-extract', async () => {
+    const { app } = await buildMockedApp();
+
+    const createRes = await request(app)
+      .post('/api/v1/gads/projects')
+      .send({ projectName: 'Tower Compare Gate', towerOrScope: 'PE01' });
+    const projectId = createRes.body.data.project.projectId as string;
+
+    await request(app)
+      .post(`/api/v1/gads/projects/${projectId}/files`)
+      .attach('slPdf', makeFakePdfBuffer(), 'sl.pdf')
+      .attach('approvedPdf', makeFakePdfBuffer(), 'app.pdf');
+    await request(app).post(`/api/v1/gads/projects/${projectId}/triage`);
+    await request(app).post(`/api/v1/gads/projects/${projectId}/discover`);
+    const propRes = await request(app).post(`/api/v1/gads/projects/${projectId}/mapping/propose`);
+    const mapping = propRes.body.data.mapping;
+    await request(app)
+      .put(`/api/v1/gads/projects/${projectId}/mapping`)
+      .send({ elevators: mapping.elevators, sheetPairs: mapping.sheetPairs, lock: true });
+
+    const earlyCompare = await request(app).post(
+      `/api/v1/gads/projects/${projectId}/compare`
+    );
+    assert.strictEqual(earlyCompare.status, 400);
+    assert.strictEqual(earlyCompare.body.error.code, 'EXTRACTION_NOT_RUN');
+
+    await request(app).post(`/api/v1/gads/projects/${projectId}/extract`);
+    await request(app).post(`/api/v1/gads/projects/${projectId}/redlines/hunt`);
+
+    const compareRes = await request(app).post(
+      `/api/v1/gads/projects/${projectId}/compare`
+    );
+    assert.strictEqual(compareRes.status, 200);
+    assert.strictEqual(compareRes.body.data.project.stage, 'COMPARED');
+    assert.strictEqual(compareRes.body.data.project.ms2Verdict, 'CLEAR_WITH_LOCAL_NOTES');
+    assert.strictEqual(compareRes.body.data.results.findingCounts.localConstructionOnly, 1);
+
+    const getRes = await request(app).get(`/api/v1/gads/projects/${projectId}/results`);
+    assert.strictEqual(getRes.status, 200);
+    assert.strictEqual(getRes.body.data.results.ms2Verdict, 'CLEAR_WITH_LOCAL_NOTES');
+
+    // Re-extracting resets stage back to EXTRACTED and clears results.json
+    const reExt = await request(app).post(`/api/v1/gads/projects/${projectId}/extract`);
+    assert.strictEqual(reExt.status, 200);
+    assert.strictEqual(reExt.body.data.project.stage, 'EXTRACTED');
+
+    const postInvGet = await request(app).get(
+      `/api/v1/gads/projects/${projectId}/results`
+    );
+    assert.strictEqual(postInvGet.status, 404);
+  });
+});

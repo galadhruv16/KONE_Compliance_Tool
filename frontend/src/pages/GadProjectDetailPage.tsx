@@ -15,6 +15,7 @@ import {
   GadPdfSlotKey,
   GadProjectExtractionData,
   GadProjectMapping,
+  GadProjectComparisonResult,
   GadProjectRedlineData,
   GadProjectWorkspace,
   GadSheetCategory,
@@ -23,10 +24,12 @@ import {
   getGadProject,
   getGadProjectExtraction,
   getGadProjectRedlines,
+  getGadProjectResults,
   getGadThumbnailUrl,
   huntGadProjectRedlines,
   proposeGadMapping,
   runGadPageTriage,
+  runGadProjectComparison,
   saveGadMapping,
   updateGadPageTriageOverride,
   uploadGadProjectFiles,
@@ -391,6 +394,8 @@ export const GadProjectDetailPage: React.FC<GadProjectDetailPageProps> = ({
   const [isExtractingSpecs, setIsExtractingSpecs] = useState(false);
   const [redlines, setRedlines] = useState<GadProjectRedlineData | null>(null);
   const [isHuntingRedlines, setIsHuntingRedlines] = useState(false);
+  const [results, setResults] = useState<GadProjectComparisonResult | null>(null);
+  const [isComparing, setIsComparing] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [showSkippedTray, setShowSkippedTray] = useState(true);
 
@@ -415,6 +420,7 @@ export const GadProjectDetailPage: React.FC<GadProjectDetailPageProps> = ({
         let fetchedMapping: GadProjectMapping | null = null;
         let fetchedExtraction: GadProjectExtractionData | null = null;
         let fetchedRedlines: GadProjectRedlineData | null = null;
+        let fetchedResults: GadProjectComparisonResult | null = null;
         if (fetched.discoverySummary) {
           fetchedMapping = await getGadMapping(projectId);
         }
@@ -424,11 +430,15 @@ export const GadProjectDetailPage: React.FC<GadProjectDetailPageProps> = ({
         if (fetched.redlineSummary) {
           fetchedRedlines = await getGadProjectRedlines(projectId);
         }
+        if (fetched.stage === 'COMPARED') {
+          fetchedResults = await getGadProjectResults(projectId);
+        }
         if (active) {
           setProject(fetched);
           setMapping(fetchedMapping);
           setExtraction(fetchedExtraction);
           setRedlines(fetchedRedlines);
+          setResults(fetchedResults);
         }
       } catch (err) {
         if (active) {
@@ -569,12 +579,29 @@ export const GadProjectDetailPage: React.FC<GadProjectDetailPageProps> = ({
       const res = await huntGadProjectRedlines(projectId);
       setProject(res.project);
       setRedlines(res.redlines);
+      setResults(null);
     } catch (err) {
       setActionError(
         err instanceof Error ? err.message : 'Scanned red-pen markup hunting failed.'
       );
     } finally {
       setIsHuntingRedlines(false);
+    }
+  };
+
+  const handleRunComparison = async () => {
+    setIsComparing(true);
+    setActionError(null);
+    try {
+      const res = await runGadProjectComparison(projectId);
+      setProject(res.project);
+      setResults(res.results);
+    } catch (err) {
+      setActionError(
+        err instanceof Error ? err.message : 'Fleet diff and MS2 gate evaluation failed.'
+      );
+    } finally {
+      setIsComparing(false);
     }
   };
 
@@ -634,6 +661,7 @@ export const GadProjectDetailPage: React.FC<GadProjectDetailPageProps> = ({
     project?.stage === 'COMPARED';
   const isExtracted = Boolean(project?.extractionSummary);
   const isRedlinesHunted = Boolean(project?.redlineSummary);
+  const isCompared = project?.stage === 'COMPARED' && Boolean(results);
   const cacheVersion = project?.updatedAt || '';
 
   const skippedEntries: Array<{
@@ -1018,7 +1046,15 @@ export const GadProjectDetailPage: React.FC<GadProjectDetailPageProps> = ({
 
               <div style={styles.bottomBar}>
                 <div style={styles.bottomStatus}>
-                  {isRedlinesHunted ? (
+                  {isCompared ? (
+                    <span style={styles.statusReadyText}>
+                      <span style={styles.dotGreen} />
+                      MS2 Gate Verdict: <strong>{results?.ms2Verdict}</strong> (
+                      {results?.findingCounts.supplyLineImpact ?? 0} SL Impact,{' '}
+                      {results?.findingCounts.requiresReview ?? 0} Review Required,{' '}
+                      {results?.findingCounts.localConstructionOnly ?? 0} Local Only)
+                    </span>
+                  ) : isRedlinesHunted ? (
                     <span style={styles.statusReadyText}>
                       <span style={styles.dotGreen} />
                       Redlines Hunted ({project.redlineSummary?.totalCandidates ?? 0} crops,{' '}
@@ -1175,19 +1211,35 @@ export const GadProjectDetailPage: React.FC<GadProjectDetailPageProps> = ({
                       ? 'Hunting Ink & Cross-Out Markups...'
                       : 'Hunt Scanned Redlines & Cross-Outs →'}
                   </button>
+                ) : !isCompared ? (
+                  <button
+                    type="button"
+                    disabled={isComparing}
+                    onClick={() => void handleRunComparison()}
+                    style={{
+                      ...styles.nextStageBtn,
+                      backgroundColor: '#0055D4',
+                      color: '#FFFFFF',
+                      cursor: isComparing ? 'wait' : 'pointer',
+                    }}
+                  >
+                    {isComparing
+                      ? 'Evaluating Fleet Diff & MS2 Gate...'
+                      : 'Run Fleet Diff & MS2 Gate →'}
+                  </button>
                 ) : (
                   <button
                     type="button"
-                    disabled
-                    title="Next step: Feature GAD-F9 (Fleet Normalization & MS2 Gate Engine)"
+                    disabled={isComparing}
+                    onClick={() => void handleRunComparison()}
                     style={{
                       ...styles.nextStageBtn,
-                      backgroundColor: '#CBD5E1',
-                      color: '#334155',
-                      cursor: 'not-allowed',
+                      backgroundColor: '#0F172A',
+                      color: '#FFFFFF',
+                      cursor: isComparing ? 'wait' : 'pointer',
                     }}
                   >
-                    Run Fleet Diff &amp; MS2 Gate (Next: GAD-F9)
+                    {isComparing ? 'Re-Evaluating...' : 'Re-Run MS2 Comparison'}
                   </button>
                 )}
               </div>

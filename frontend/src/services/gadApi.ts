@@ -366,6 +366,87 @@ export interface GadProjectRedlineData {
   summary: GadRedlineSummary;
 }
 
+export type GadFindingLayer =
+  | 'SPEC_DIMENSION_DIFF'
+  | 'FLOOR_CHART_DIFF'
+  | 'MARKUP_OR_COVERAGE';
+
+export type GadMs2Classification =
+  | 'SUPPLY_LINE_IMPACT'
+  | 'LOCAL_CONSTRUCTION_ONLY'
+  | 'REQUIRES_ENGINEERING_REVIEW';
+
+export interface GadEngineerSignOff {
+  decision: 'CONFIRMED_SL_IMPACT' | 'CONFIRMED_LOCAL_ONLY' | 'FLAGGED_CUSTOMER_CLARIFICATION';
+  effectiveClassification: GadMs2Classification;
+  comment: string;
+  signedOffAt: string;
+}
+
+export interface GadComparisonFinding {
+  findingId: string;
+  layer: GadFindingLayer;
+  classification: GadMs2Classification;
+  elevatorIds: string[];
+  sheetCategory: GadSheetCategory;
+  sheetCode: string | null;
+  slPageNumber: number | null;
+  approvedPageNumber: number | null;
+  parameterKey: string;
+  title: string;
+  slValue: string | null;
+  approvedValue: string | null;
+  rationale: string;
+  slCropFilename: string | null;
+  approvedCropFilename: string | null;
+  similarToExpanded: boolean;
+  signOff: GadEngineerSignOff | null;
+}
+
+export interface GadFloorDiffCell {
+  floorNo: number | null;
+  floorMarkSl: string | null;
+  floorMarkApproved: string | null;
+  serviceSideASl: string | null;
+  serviceSideAApproved: string | null;
+  serviceSideCSl: string | null;
+  serviceSideCApproved: string | null;
+  distanceMmSl: number | null;
+  distanceMmApproved: number | null;
+  devicesSl: string[];
+  devicesApproved: string[];
+  hasDifference: boolean;
+  classification: GadMs2Classification | null;
+  diffReasons: string[];
+}
+
+export interface GadElevatorFloorDiffMatrix {
+  elevatorId: string;
+  slSourcePage: number | null;
+  approvedSourcePage: number | null;
+  totalStopsSl: number;
+  totalStopsApproved: number;
+  diffCount: number;
+  rows: GadFloorDiffCell[];
+}
+
+export interface GadProjectComparisonResult {
+  version: number;
+  comparedAt: string;
+  extractionVersion: number;
+  redlineVersion: number | null;
+  ms2Verdict: GadMs2Verdict;
+  findingCounts: GadFindingCounts;
+  hydratedElevators: string[];
+  similarToExpansions: Array<{
+    elevatorId: string;
+    inheritedFrom: string;
+    note: string;
+  }>;
+  findings: GadComparisonFinding[];
+  floorDiffMatrices: GadElevatorFloorDiffMatrix[];
+}
+
 export interface CreateGadProjectPayload {
   projectName: string;
   towerOrScope?: string;
@@ -567,6 +648,29 @@ export function getGadRedlineCropUrl(
     projectId
   )}/crops/${encodeURIComponent(filename)}`;
   return cacheVersion ? `${base}?v=${encodeURIComponent(cacheVersion)}` : base;
+}
+
+export async function runGadProjectComparison(
+  projectId: string
+): Promise<{ project: GadProjectWorkspace; results: GadProjectComparisonResult }> {
+  const res = await fetch(
+    `${API_BASE_URL}/gads/projects/${encodeURIComponent(projectId)}/compare`,
+    { method: 'POST' }
+  );
+  return parseApiJson<{ project: GadProjectWorkspace; results: GadProjectComparisonResult }>(res);
+}
+
+export async function getGadProjectResults(
+  projectId: string
+): Promise<GadProjectComparisonResult | null> {
+  const res = await fetch(
+    `${API_BASE_URL}/gads/projects/${encodeURIComponent(projectId)}/results`
+  );
+  if (res.status === 404) {
+    return null;
+  }
+  const data = await parseApiJson<{ results: GadProjectComparisonResult }>(res);
+  return data.results;
 }
 
 export function getGadThumbnailUrl(

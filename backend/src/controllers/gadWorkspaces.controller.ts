@@ -703,6 +703,68 @@ export function createGadWorkspacesController(
       }
     },
 
+    compareProject: async (
+      req: Request,
+      res: Response,
+      next: NextFunction
+    ): Promise<void> => {
+      const startedAt = Date.now();
+      try {
+        const { project, results } = await store.runProjectComparison(
+          req.params.projectId
+        );
+
+        logger.info('Completed deterministic GAD fleet diff and MS2 gate evaluation', {
+          event: 'gad.workspace.compared',
+          correlationId: req.correlationId,
+          projectId: project.projectId,
+          ms2Verdict: results.ms2Verdict,
+          supplyLineImpact: results.findingCounts.supplyLineImpact,
+          localConstructionOnly: results.findingCounts.localConstructionOnly,
+          requiresReview: results.findingCounts.requiresReview,
+          totalFindings: results.findings.length,
+          durationMs: Date.now() - startedAt,
+        });
+
+        res.status(200).json({
+          success: true,
+          data: { project, results },
+        });
+      } catch (err) {
+        if (handleKnownWorkspaceError(err, req, res)) return;
+        next(err);
+      }
+    },
+
+    getResults: async (
+      req: Request,
+      res: Response,
+      next: NextFunction
+    ): Promise<void> => {
+      try {
+        const results = await store.getProjectResults(req.params.projectId);
+        if (!results) {
+          const payload: ApiResponse = {
+            success: false,
+            error: {
+              code: 'RESULTS_NOT_FOUND',
+              message: 'Comparison has not been executed yet for this project.',
+            },
+          };
+          res.status(404).json(payload);
+          return;
+        }
+
+        res.status(200).json({
+          success: true,
+          data: { results },
+        });
+      } catch (err) {
+        if (handleKnownWorkspaceError(err, req, res)) return;
+        next(err);
+      }
+    },
+
     getPageThumbnail: async (
       req: Request,
       res: Response,
