@@ -36,6 +36,9 @@ export type GadSheetCategory =
   | 'LAYOUT_A_SHEET'
   | 'LAYOUT_B_SHEET'
   | 'FLOOR_CHART'
+  | 'LANDING_DRAWING'
+  | 'CAR_INTERIOR_DRAWING'
+  | 'COP_DRAWING'
   | 'UNKNOWN_NEEDS_REVIEW';
 
 export type GadSimilarToRuleType =
@@ -340,7 +343,7 @@ export interface GadRedlineFindingCandidate {
 
 export interface GadRedlineNoiseFilteredItem {
   sourcePage: number;
-  category: 'GRID_BUBBLE' | 'APPROVAL_STAMP' | 'BORDER_FRAME';
+  category: 'GRID_BUBBLE' | 'APPROVAL_STAMP' | 'BORDER_FRAME' | 'SHIFTED_CAD_BLOCK';
   label: string;
   rectNorm: [number, number, number, number];
 }
@@ -746,13 +749,13 @@ export function getGadThumbnailUrl(
   slotKey: GadPdfSlotKey,
   pageNumber: number,
   cacheVersion?: string,
-  variant: 'raw' | 'normalized' = 'raw'
+  variant: 'raw' | 'normalized' | 'hires' = 'raw'
 ): string {
   const base = `${API_BASE_URL}/gads/projects/${encodeURIComponent(
     projectId
   )}/files/${slotKey}/pages/${pageNumber}/thumbnail`;
   const params = new URLSearchParams();
-  if (variant === 'normalized') params.set('variant', 'normalized');
+  if (variant !== 'raw') params.set('variant', variant);
   if (cacheVersion) params.set('v', cacheVersion);
   const qs = params.toString();
   return qs ? `${base}?${qs}` : base;

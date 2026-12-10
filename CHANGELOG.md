@@ -7,6 +7,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added & Improved (Current: M/S/L Signalization Sheets, 500% Hi-Res Proof Viewer & Template-Aligned Redline Hunter)
+- **Documentation, Agent Instructions & Privacy Controls:**
+  - Created root `AGENTS.md` instructing future AI agents to read local documentation, follow architectural/offline guardrails (`DEC-001`..`DEC-013`), preserve local `backend/workspaces/` state, and run build/test verification before finishing.
+  - Updated `CHANGELOG.md`, `README.md`, and local `Docs/*.md` (`PRD.md`, `SYSTEM_DESIGN.md`, `API_DESIGN.md`, `IMPLEMENTATION_PLAN.md`, `DOMAIN_RULES.md`, `SECURITY.md`, `TESTING.md`, `Docs/AGENTS.md`) to match implemented code and remove stale Phase 5 / `Planned` markers.
+  - Hardened `.gitignore` and removed `Docs/` from Git tracking (`git rm -r --cached Docs`) so private engineering documentation, customer uploads, workspaces, and `.env*` files remain strictly local and never push to GitHub.
+- **M/S/L Signalization Sheet Support, `"DESCRIPTION OF ITEMS"` Table Parser & Sheet-Scoped Diff (`page_triage.py`, `sheet_discovery.py`, `spec_extractor.py`, `mappingProposal.service.ts`, `comparisonEngine.service.ts`, `pageTriage.service.ts`, `types/gad.ts`):**
+  - Added dedicated M/S/L sheet categories (`LANDING_DRAWING`, `CAR_INTERIOR_DRAWING`, `COP_DRAWING`), recognized `M-`/`S-`/`L-` title-block codes (`L-1`, `S-1`, `M-1`, `M-2`, `M-3`), prioritized `M`/`S`/`L` sheet codes over bare page indices in pairing (`mappingProposal.service.ts`), and exempted visual builder-finish rows in `page_triage.py`.
+  - Added 4x resolution OCR parsing for `"DESCRIPTION OF ITEMS"` specification tables (`extract_description_of_items_table`) and geometric `COP Position` callout extraction (`Center` / `Left` / `Right`, avoiding false `"DOP"` misreads) in `spec_extractor.py`.
+  - Scoped Layer 1 spec comparison strictly per mapped sheet pair in `comparisonEngine.service.ts` with OCR-resilient token/prose normalization, eliminating cross-sheet (`P7 vs P1`) spec mismatches and false prose diffs (`backend/tests/gadComparisonEngine.test.ts`, `gadMappingProposal.test.ts`, `gadSpecExtraction.test.ts`).
+- **Cached 2600px Hi-Res Preview Endpoint & Interactive 500% Proof Modal (`gadWorkspaces.controller.ts`, `workspace.store.ts`, `HighResProofViewerModal.tsx`, `GadMappingWorkbench.tsx`, `GadMs2DashboardPanel.tsx`, `GadRedlineGalleryPanel.tsx`, `GadProjectDetailPage.tsx`, `gadApi.ts`):**
+  - Extended `GET /api/v1/gads/projects/:projectId/files/:slotKey/pages/:pageNumber/thumbnail?variant=hires` to render on-demand cached 2600px PNG proofs (`sl_hires` / `approved_hires`) via PyMuPDF (`zoom = 2600 / max(w, h)`).
+  - Created `frontend/src/components/HighResProofViewerModal.tsx` supporting `100%`–`500%` zoom, drag-to-pan, and synchronized Side-by-Side SL vs. Approved inspection across Mapping Workbench, Redline Gallery, Project Detail thumbnails, and MS2 Checklist cards.
+- **Whole-Sheet SL Template Alignment & Checkmark Suppression (`redline_hunter.py`, `gadRedlineHunt.test.ts`):**
+  - Replaced coordinate-blind SL reference crops with multi-scale whole-sheet template alignment (`find_aligned_sl_box`), pairing shifted Approved markups to the matching visual feature anywhere on the SL sheet.
+  - Added aligned residual stroke verification (`evaluate_aligned_residual`) to suppress hand-drawn verification checkmarks (`✓`, e.g., `HLI ✓`, `LCS ✓`, `FRD AE ✓`) that add no changed specification or strike-through content.
+- **Verified (`M/S/L`, `Hi-Res`, `Template Alignment`):**
+  - `npm test`: `43 / 43` tests passed across `17 / 17` suites (`backend/tests/*.test.ts`).
+  - Live API & browser verification on `godrej-reserve-comparison-1-7a463e84`: `5` redline findings (`red-001`–`red-005` cleanly template-aligned; verification checkmarks suppressed) and `MS2 BLOCKED` verdict (`57` total findings).
+
+### Fixed & Added (P1–P3 QA Hardening, Python/UI Optimizations & Root `npm start` Runner — `b5bcbd6`, `33187c4`)
+- **Embedded Floor-Chart Discovery (`33187c4`, `sheet_discovery.py`, `spec_extractor.py`):** Enabled detection of embedded floor charts appearing on scanned Approved `LAYOUT_B_SHEET` pages.
+- **Offline Policy Alignment & De-Hardcoding (`b5bcbd6`, `backend/package.json`, `services/groq/`, `parsers/`, `compliance.engine.ts`):**
+  - Removed legacy `groq-sdk` dependency and `backend/src/services/groq/groq.service.ts`; refactored `MockGroqProvider` (`groq.mock.ts`) into a clean offline dynamic token/suffix normalizer without hardcoded lift maps or silent `ktocElevatorIds[0]` fallback.
+  - Enforced exact numeric value equality in `compliance.engine.ts` (car height, rated speed, numeric parsing fallback fixes), removed hardcoded dates/overrides from `excel.parser.ts` and `pdf.parser.ts`, added structured error handling instead of silent swallowing, and fixed large-PDF node heap usage.
+- **Python Shared Helpers & Backend/UI Hardening (`pdf_utils.py`, `redline_hunter.py`, `sheet_discovery.py`, `spec_extractor.py`, `workspace.store.ts`, `GadMs2DashboardPanel.tsx`, `ResultsDashboard.tsx`):**
+  - Extracted common Python PDF/OCR utilities into `backend/python/pdf_utils.py` (`resolve_page_size`, OCR/image helpers).
+  - Updated port configuration (`5050` backend, `3030` frontend dev / CORS), responsive layout fixes across dashboards, and export reliability improvements (`backend/tests/compliance.engine.test.ts`, `health.test.ts`, `pdf.parser.test.ts`, `gadRedlineHunt.test.ts`, `groq.service.test.ts`).
+- **One-Command Workspace Runner (`package.json`, `scripts/bootstrap.mjs`):**
+  - Added root `scripts/bootstrap.mjs` supporting `npm start`, `npm run dev`, `npm run setup`, `npm run build`, and `npm test` to provision Python `.venv` dependencies, install npm packages, build TypeScript/Vite assets, and launch both frontend (`3030`) and backend (`5050`).
+
 ### Improved (Trial-Run Hardening: SHX Discovery, Spec Whitelisting & Redline Precision)
 - **Sheet Discovery & Elevator Parsing ([sheet_discovery.py](file:///c:/Users/Dhruv%20Gala/Desktop/KONE_Compliance_Tool/backend/python/sheet_discovery.py)):**
   - Added automatic `RAPIDOCR_REGIONS` title-block fallback when `AUTOCAD_SHX` annotations are incomplete or yield `UNKNOWN_NEEDS_REVIEW`, eliminating `6/7` unknown SL sheets on `L&T Manora A1,A2` (`0` unknown).

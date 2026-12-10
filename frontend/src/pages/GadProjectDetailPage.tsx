@@ -4,6 +4,7 @@ import { GadExtractionSummaryPanel } from '../components/GadExtractionSummaryPan
 import { GadMappingWorkbench } from '../components/GadMappingWorkbench.js';
 import { GadMs2DashboardPanel } from '../components/GadMs2DashboardPanel.js';
 import { GadRedlineGalleryPanel } from '../components/GadRedlineGalleryPanel.js';
+import { HighResProofViewerModal } from '../components/HighResProofViewerModal.js';
 import {
   discoverGadSheets,
   extractGadProjectSpecs,
@@ -66,6 +67,9 @@ const SHEET_CATEGORY_LABELS: Record<GadSheetCategory, string> = {
   LAYOUT_A_SHEET: 'A-Layout',
   LAYOUT_B_SHEET: 'B-Layout',
   FLOOR_CHART: 'Floor Chart',
+  LANDING_DRAWING: 'L-Landing',
+  CAR_INTERIOR_DRAWING: 'M-Car Interior',
+  COP_DRAWING: 'S-COP',
   UNKNOWN_NEEDS_REVIEW: 'Check Sheet',
 };
 
@@ -1295,44 +1299,57 @@ export const GadProjectDetailPage: React.FC<GadProjectDetailPageProps> = ({
         </div>
       </main>
 
-      {previewModal && (
-        <div
-          style={styles.modalBackdrop}
-          onClick={() => setPreviewModal(null)}
-          role="dialog"
-          aria-modal="true"
-        >
-          <div style={styles.modalCard} onClick={(e) => e.stopPropagation()}>
-            <div style={styles.modalHeader}>
-              <span style={styles.modalTitle}>
-                {previewModal.slotKey === 'sl' ? 'Supply-Line PDF' : 'Customer-Approved PDF'} —
-                Page {previewModal.pageNumber}
-                {previewModal.variant === 'normalized' ? ' (Normalized View)' : ''}
-              </span>
-              <button
-                type="button"
-                style={styles.modalCloseBtn}
-                onClick={() => setPreviewModal(null)}
-              >
-                Close
-              </button>
-            </div>
-            <div style={styles.modalImgContainer}>
-              <img
-                src={getGadThumbnailUrl(
-                  projectId,
-                  previewModal.slotKey,
-                  previewModal.pageNumber,
-                  cacheVersion,
-                  previewModal.variant
-                )}
-                alt={`Page ${previewModal.pageNumber} Preview`}
-                style={styles.modalImg}
-              />
-            </div>
-          </div>
-        </div>
-      )}
+      {previewModal && (() => {
+        const pairedRow = mapping?.sheetPairs.find((p) =>
+          previewModal.slotKey === 'sl'
+            ? p.slPageNumbers.includes(previewModal.pageNumber)
+            : p.approvedPageNumbers.includes(previewModal.pageNumber)
+        );
+        const slPageNum =
+          previewModal.slotKey === 'sl'
+            ? previewModal.pageNumber
+            : pairedRow?.slPageNumbers[0] ?? null;
+        const appPageNum =
+          previewModal.slotKey === 'approved'
+            ? previewModal.pageNumber
+            : pairedRow?.approvedPageNumbers[0] ?? null;
+
+        const leftPane = slPageNum
+          ? {
+              label: `Supply-Line PDF — Page ${slPageNum} (Hi-Res)`,
+              src: getGadThumbnailUrl(projectId, 'sl', slPageNum, cacheVersion, 'hires'),
+            }
+          : null;
+        const rightPane = appPageNum
+          ? {
+              label: `Customer-Approved PDF — Page ${appPageNum} (Hi-Res)`,
+              src: getGadThumbnailUrl(projectId, 'approved', appPageNum, cacheVersion, 'hires'),
+            }
+          : null;
+
+        return (
+          <HighResProofViewerModal
+            title={`${
+              previewModal.slotKey === 'sl' ? 'Supply-Line PDF' : 'Customer-Approved PDF'
+            } — Page ${previewModal.pageNumber}`}
+            subtitle={
+              pairedRow
+                ? `Paired sheet: ${pairedRow.label} — Hi-Res 2600px view`
+                : 'Hi-Res 2600px normalized CAD inspection'
+            }
+            leftPane={leftPane}
+            rightPane={rightPane}
+            initialFocusPane={
+              leftPane && rightPane
+                ? 'split'
+                : previewModal.slotKey === 'sl'
+                  ? 'left'
+                  : 'right'
+            }
+            onClose={() => setPreviewModal(null)}
+          />
+        );
+      })()}
     </div>
   );
 };
@@ -1973,60 +1990,5 @@ const styles: Record<string, React.CSSProperties> = {
     fontWeight: 600,
     padding: '10px 18px',
     borderRadius: '8px',
-  },
-  modalBackdrop: {
-    position: 'fixed',
-    inset: 0,
-    backgroundColor: 'rgba(15, 23, 42, 0.55)',
-    display: 'flex',
-    alignItems: 'center',
-    justifyContent: 'center',
-    padding: '24px',
-    zIndex: 50,
-  },
-  modalCard: {
-    backgroundColor: '#FFFFFF',
-    borderRadius: '12px',
-    maxWidth: '760px',
-    width: '100%',
-    overflow: 'hidden',
-    boxShadow: '0 20px 50px rgba(0,0,0,0.2)',
-  },
-  modalHeader: {
-    padding: '14px 20px',
-    borderBottom: '1px solid #E2E8F0',
-    display: 'flex',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-  },
-  modalTitle: {
-    fontSize: '14px',
-    fontWeight: 700,
-    color: '#0F172A',
-  },
-  modalCloseBtn: {
-    backgroundColor: '#F1F5F9',
-    border: '1px solid #CBD5E1',
-    color: '#334155',
-    fontSize: '12px',
-    fontWeight: 600,
-    padding: '5px 12px',
-    borderRadius: '6px',
-    cursor: 'pointer',
-  },
-  modalImgContainer: {
-    padding: '20px',
-    backgroundColor: '#F8FAFC',
-    display: 'flex',
-    justifyContent: 'center',
-    maxHeight: '75vh',
-    overflow: 'auto',
-  },
-  modalImg: {
-    maxWidth: '100%',
-    height: 'auto',
-    border: '1px solid #CBD5E1',
-    borderRadius: '6px',
-    backgroundColor: '#FFFFFF',
   },
 };

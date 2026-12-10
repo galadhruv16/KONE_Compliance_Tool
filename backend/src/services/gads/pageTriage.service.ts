@@ -10,7 +10,8 @@ export interface PageTriageWorker {
     pageNumber: number,
     outPngPath: string,
     rotationDeg: 0 | 90 | 180 | 270,
-    skewDeg: number
+    skewDeg: number,
+    maxDimPx?: number
   ): Promise<void>;
 }
 
@@ -66,18 +67,23 @@ export class PythonPageTriageWorker implements PageTriageWorker {
     pageNumber: number,
     outPngPath: string,
     rotationDeg: 0 | 90 | 180 | 270,
-    skewDeg: number
+    skewDeg: number,
+    maxDimPx?: number
   ): Promise<void> {
     let parsed: RenderSingleRawOutput;
+    const args = [
+      '--render-single',
+      pdfPath,
+      String(pageNumber),
+      outPngPath,
+      String(rotationDeg),
+      String(skewDeg),
+    ];
+    if (maxDimPx !== undefined) {
+      args.push(String(maxDimPx));
+    }
     try {
-      parsed = await runPythonWorkerJson<RenderSingleRawOutput>(this.scriptPath, [
-        '--render-single',
-        pdfPath,
-        String(pageNumber),
-        outPngPath,
-        String(rotationDeg),
-        String(skewDeg),
-      ]);
+      parsed = await runPythonWorkerJson<RenderSingleRawOutput>(this.scriptPath, args);
     } catch (err) {
       if (err instanceof PythonWorkerError) {
         throw new PdfValidationError(err.code, err.message, err.httpStatus);

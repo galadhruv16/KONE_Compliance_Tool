@@ -94,7 +94,7 @@ def extract_drawing_and_sheet_code(text_joined: str) -> Tuple[Optional[str], Opt
         drawing_number = f"T-{core}-{sheet_code}"
         return drawing_number, sheet_code
 
-    fallback_code = re.search(r"\b([GABI]-\d{1,2})\b", text_joined, re.IGNORECASE)
+    fallback_code = re.search(r"\b([GABIMSL]-\d{1,2})\b", text_joined, re.IGNORECASE)
     if fallback_code:
         sheet_code = fallback_code.group(1).upper()
 
@@ -164,6 +164,30 @@ def classify_sheet_category(
         reasons.append("Matched Layout for Builder (B-sheet)")
         return "LAYOUT_B_SHEET", 0.9, reasons
 
+    if (
+        "landing drawing" in tb_lower
+        or "landlng drawing" in tb_lower
+        or (sheet_code or "").startswith("L-")
+    ):
+        reasons.append("Matched Landing Drawing (L-sheet)")
+        return "LANDING_DRAWING", 0.93, reasons
+
+    if (
+        "car interior" in tb_lower
+        or "car lnterior" in tb_lower
+        or (sheet_code or "").startswith("M-")
+    ):
+        reasons.append("Matched Car Interior Drawing (M-sheet)")
+        return "CAR_INTERIOR_DRAWING", 0.93, reasons
+
+    if (
+        "cop drawing" in tb_lower
+        or "car operating panel" in tb_lower
+        or (sheet_code or "").startswith("S-")
+    ):
+        reasons.append("Matched COP Drawing (S-sheet)")
+        return "COP_DRAWING", 0.93, reasons
+
     if "general" in tb_lower:
         reasons.append("Matched General sheet header")
         return "G_SHEET", 0.78, reasons
@@ -214,17 +238,22 @@ def extract_similar_to_and_exceptions(text_all: str) -> Tuple[List[Dict[str, Any
         elif "typical" in low:
             add_rule("TYPICAL_FOR", line)
 
-        if any(
-            kw in low
-            for kw in (
-                "except",
-                "only for",
-                "keep",
-                "remove",
-                "refer comment",
-                "comments as per",
-                "not applicable",
+        if (
+            any(
+                kw in low
+                for kw in (
+                    "except",
+                    "only for",
+                    "keep",
+                    "remove",
+                    "refer comment",
+                    "refer note",
+                    "comments as per",
+                    "not applicable",
+                )
             )
+            or re.search(r"re[fl]e?r\s*(?:comment|n[o0][lt]e)", low)
+            or re.search(r"m[ao]rked\s+(?:on|in)\s+t\d", low)
         ):
             if line[:160] not in exceptions and len(line) >= 6:
                 exceptions.append(line[:160])

@@ -50,6 +50,7 @@ import { SheetDiscoveryWorker } from './sheetDiscovery.service.js';
 
 const PROJECT_ID_PATTERN = /^[a-z0-9][a-z0-9_-]{2,63}$/;
 const WORKSPACE_SUBDIRS = ['files', 'pages', 'crops', 'reports'] as const;
+const HIRES_PREVIEW_DIM_PX = 2600;
 
 export class InvalidWorkspaceIdError extends Error {
   readonly code = 'INVALID_PROJECT_ID';
@@ -125,6 +126,9 @@ function emptySheetCategoryCounts(): Record<GadSheetCategory, number> {
     LAYOUT_A_SHEET: 0,
     LAYOUT_B_SHEET: 0,
     FLOOR_CHART: 0,
+    LANDING_DRAWING: 0,
+    CAR_INTERIOR_DRAWING: 0,
+    COP_DRAWING: 0,
     UNKNOWN_NEEDS_REVIEW: 0,
   };
 }
@@ -177,6 +181,7 @@ function computeDiscoverySummary(
 
 export class GadWorkspaceStore {
   readonly baseDir: string;
+  private readonly inFlightHiRes = new Map<string, Promise<string | null>>();
 
   constructor(baseDir: string = resolveDefaultWorkspacesDir()) {
     this.baseDir = path.resolve(baseDir);
@@ -383,10 +388,12 @@ export class GadWorkspaceStore {
       await fs.rm(targetThumbsDir, { recursive: true, force: true });
       await fs.rename(tmpThumbsDir, targetThumbsDir);
 
-      // Clear prior normalized triage thumbnails when source PDFs change
+      // Clear prior normalized & hi-res triage thumbnails when source PDFs change
       await Promise.all([
         fs.rm(path.join(pagesDir, 'sl_norm'), { recursive: true, force: true }),
         fs.rm(path.join(pagesDir, 'approved_norm'), { recursive: true, force: true }),
+        fs.rm(path.join(pagesDir, 'sl_hires'), { recursive: true, force: true }),
+        fs.rm(path.join(pagesDir, 'approved_hires'), { recursive: true, force: true }),
         this.clearDownstreamMappingAndResults(projectDir),
       ]);
 
@@ -474,6 +481,10 @@ export class GadWorkspaceStore {
       await fs.rename(slTmpDir, slTargetDir);
       await fs.rm(approvedTargetDir, { recursive: true, force: true });
       await fs.rename(approvedTmpDir, approvedTargetDir);
+      await Promise.all([
+        fs.rm(path.join(pagesDir, 'sl_hires'), { recursive: true, force: true }),
+        fs.rm(path.join(pagesDir, 'approved_hires'), { recursive: true, force: true }),
+      ]);
 
       await this.clearDownstreamMappingAndResults(projectDir);
 
@@ -570,6 +581,11 @@ export class GadWorkspaceStore {
           targetPage.skewDeg
         );
         await fs.rename(tmpPngPath, outPngPath);
+        await fs
+          .rm(path.join(projectDir, 'pages', `${slotKey}_hires`, targetPage.normThumbFilename), {
+            force: true,
+          })
+          .catch(() => undefined);
         targetPage.effectiveRotationDeg = input.rotationDeg;
       } finally {
         await fs.rm(tmpPngPath, { force: true }).catch(() => undefined);
@@ -1454,18 +1470,22 @@ export class GadWorkspaceStore {
     return { project: updatedWorkspace, results: updatedResults };
   }
 
-  async resolveThumbnailPath(
-    projectId: string,
+  private buildContainedThumbnailPath(
+    projectDir: string,
     slotKey: GadPdfSlotKey,
     pageNumber: number,
-    variant: 'raw' | 'normalized' = 'raw'
-  ): Promise<string | null> {
-    const projectDir = this.resolveProjectDir(projectId);
+    variant: 'raw' | 'normalized' | 'hires'
+  ): string {
     if (!Number.isInteger(pageNumber) || pageNumber < 1 || pageNumber > 5000) {
       throw new InvalidWorkspaceIdError('Invalid page number for thumbnail.');
     }
 
-    const subdirName = variant === 'normalized' ? `${slotKey}_norm` : slotKey;
+    const subdirName =
+      variant === 'hires'
+        ? `${slotKey}_hires`
+        : variant === 'normalized'
+          ? `${slotKey}_norm`
+          : slotKey;
     const slotThumbsDir = path.resolve(projectDir, 'pages', subdirName);
     const thumbFile = `page_${String(pageNumber).padStart(4, '0')}.png`;
     const resolvedThumb = path.resolve(slotThumbsDir, thumbFile);
@@ -1473,12 +1493,108 @@ export class GadWorkspaceStore {
     if (!resolvedThumb.startsWith(`${slotThumbsDir}${path.sep}`)) {
       throw new InvalidWorkspaceIdError('Thumbnail path escapes project directory.');
     }
+    return resolvedThumb;
+  }
+
+  async resolveThumbnailPath(
+    projectId: string,
+    slotKey: GadPdfSlotKey,
+    pageNumber: number,
+    variant: 'raw' | 'normalized' | 'hires' = 'raw'
+  ): Promise<string | null> {
+    const projectDir = this.resolveProjectDir(projectId);
+    const resolvedThumb = this.buildContainedThumbnailPath(
+      projectDir,
+      slotKey,
+      pageNumber,
+      variant
+    );
 
     try {
       await fs.access(resolvedThumb);
       return resolvedThumb;
     } catch {
       return null;
+    }
+  }
+
+  /**
+   * Serve cached high-resolution page PNG (2600px) or render & cache it on demand
+   * from the stored PDF with the page's normalized rotation and deskew applied.
+   */
+  async ensureHiResPageImage(
+    projectId: string,
+    slotKey: GadPdfSlotKey,
+    pageNumber: number,
+    triageWorker: PageTriageWorker
+  ): Promise<string | null> {
+    const projectDir = this.resolveProjectDir(projectId);
+    const resolvedHires = this.buildContainedThumbnailPath(
+      projectDir,
+      slotKey,
+      pageNumber,
+      'hires'
+    );
+
+    try {
+      await fs.access(resolvedHires);
+      return resolvedHires;
+    } catch {
+      // Cache miss: render and persist below
+    }
+
+    const existingJob = this.inFlightHiRes.get(resolvedHires);
+    if (existingJob) {
+      return existingJob;
+    }
+
+    const renderJob = (async (): Promise<string | null> => {
+      const workspace = await this.getProject(projectId);
+      if (!workspace) {
+        throw new ProjectNotFoundError();
+      }
+      const slotField: GadPdfSlot = slotKey === 'sl' ? 'slPdf' : 'approvedPdf';
+      const slotMeta = workspace.files[slotField];
+      if (!slotMeta) {
+        return null;
+      }
+      const maxPages = slotMeta.pageCount ?? slotMeta.pages?.length ?? 0;
+      if (pageNumber < 1 || pageNumber > maxPages) {
+        return null;
+      }
+
+      const pdfPath = path.join(projectDir, 'files', slotMeta.storedFilename);
+      const triageEntry = slotMeta.triage?.find((t) => t.pageNumber === pageNumber);
+      const rotDeg = triageEntry?.effectiveRotationDeg ?? 0;
+      const skewDeg = triageEntry?.skewDeg ?? 0;
+
+      const hiresDir = path.dirname(resolvedHires);
+      await fs.mkdir(hiresDir, { recursive: true });
+      const tmpPath = path.join(
+        hiresDir,
+        `${path.basename(resolvedHires)}.${crypto.randomBytes(3).toString('hex')}.tmp.png`
+      );
+      try {
+        await triageWorker.renderSingleNormalizedThumb(
+          pdfPath,
+          pageNumber,
+          tmpPath,
+          rotDeg,
+          skewDeg,
+          HIRES_PREVIEW_DIM_PX
+        );
+        await fs.rename(tmpPath, resolvedHires);
+        return resolvedHires;
+      } finally {
+        await fs.rm(tmpPath, { force: true }).catch(() => undefined);
+      }
+    })();
+
+    this.inFlightHiRes.set(resolvedHires, renderJob);
+    try {
+      return await renderJob;
+    } finally {
+      this.inFlightHiRes.delete(resolvedHires);
     }
   }
 

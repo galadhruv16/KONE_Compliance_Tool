@@ -65,19 +65,133 @@ const SUPPLY_LINE_IMPACT_KEYS = new Set<string>([
   'finish_spec',
   'fireman_switch',
   'signalization_hardware',
+  // M / S / L Sheet Description-of-Items & geometry keys
+  'item_1_button',
+  'item_2_display',
+  'item_3_faceplate',
+  'item_1_floor_decoration',
+  'item_2_roof',
+  'item_3_car_door',
+  'item_4_front_wall',
+  'item_5_side_wall',
+  'item_6_rear_wall',
+  'item_7_car_operating_panel',
+  'item_8_skirting',
+  'item_9_handrail',
+  'item_10_mirror',
+  'item_11_ventilation_hole',
+  'item_1_display',
+  'item_1_1_display',
+  'item_2_intercom',
+  'item_4_key_switch',
+  'item_5_faceplate',
+  'item_6_top_panel',
+  'item_7_mini_usb',
+  'item_8_equipment_mark',
+  'cop_wall_position',
+  'ceiling_trap_door',
+  'cop_main_width_mm',
+  'cop_ext_width_mm',
+  'cop_lower_plate_width_mm',
+  'cop_ext_display_width_mm',
 ]);
 
 const BOM_IMPACT_REGEX =
-  /\b(SH|PH|CH|BB|DD|WW|WD|LL|HH|LR|HR|DBG|LOAD|SPEED|TRAVEL|STOPS?|HANDRAIL|CEILING|FINISH|FIREMAN|FRD|DCS|DOP|COP|LOP|LCS|LCI|HLI|KDS|(?:LANDING\s*|CAR\s*)?DOOR\s*(?:TYPE|WIDTH|HEIGHT|FINISH|MODEL|OPENING|SIZE)|CAR\s*HEIGHT|MACHINE|DRIVE|ADD|REMOVE)\b/i;
+  /\b(SH|PH|CH|BB|DD|WW|WD|LL|HH|LR|HR|DBG|LOAD|SPEED|TRAVEL|STOPS?|HANDRAIL|CEILING|FINISH|FIREMAN|FRD|DCS|DOP|COP|LOP|LCS|LCI|HLI|KDS|(?:LANDING\s*|CAR\s*)?DOOR\s*(?:TYPE|WIDTH|HEIGHT|FINISH|MODEL|OPENING|SIZE)|CAR\s*HEIGHT|MACHINE|DRIVE|ADD|REMOVE|ROSE\s*GOLD|DOT\s*MATRIX|TRAP\s*DOOR)\b/i;
 
 const LOCAL_POSITION_ONLY_REGEX =
   /\b(left\s*side|right\s*side|on\s*left|on\s*right|wall\s*filling|masonry|builder\s*work|site\s*note|illumination|pit\s*clean)\b/i;
 
 const CROSS_SHEET_POINTER_REGEX =
-  /\b(comments?\s+as\s+per|refer\s+(?:comments?|sheet|page|tower|drawing)|see\s+sheet)\b/i;
+  /\b(comments?\s+as\s+per|refer\s+(?:comments?|n[o0][lt]e|sheet|page|tower|drawing)|see\s+sheet)\b/i;
 
 function normalizeText(value: string): string {
   return value.trim().replace(/\s+/g, ' ').toUpperCase();
+}
+
+function normalizeScanProse(value: string): string {
+  return value
+    .toUpperCase()
+    .replace(/[;,.]+/g, ' ')
+    .replace(/\bCLB2\b/g, 'CL82')
+    .replace(/\bPP1OFT\b/g, 'PP10FT')
+    .replace(/\b(SISI|SISL|STSI|STSL)\b/g, 'STST')
+    .replace(/\b(WHLLE|WHILE)\b/g, 'WHITE')
+    .replace(/\bSIVER\b/g, 'SILVER')
+    .replace(/\b(BRUSHIED|BRUSHED\.?)\b/g, 'BRUSHED')
+    .replace(/\b(FINIAF|FIMISH|FLNISH)\b/g, 'FINISH')
+    .replace(/\bTEXLURED\b/g, 'TEXTURED')
+    .replace(/\bPAINLED\b/g, 'PAINTED')
+    .replace(/\bSTEAL\b/g, 'STEEL')
+    .replace(/\bFNE\b/g, 'FINE')
+    .replace(/\b(GOID|GOLID)\b/g, 'GOLD')
+    .replace(/\b(RELER|REIER)\b/g, 'REFER')
+    .replace(/\bNOLE\b/g, 'NOTE')
+    .replace(/\bDOCAMENT\b/g, 'DOCUMENT')
+    .replace(/([A-Z])[-–]([A-Z0-9])/g, '$1 $2')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function levenshteinSimilarity(a: string, b: string): number {
+  const la = a.length;
+  const lb = b.length;
+  if (la === 0 && lb === 0) return 1;
+  if (la === 0 || lb === 0) return 0;
+  let prev = Array.from({ length: lb + 1 }, (_, i) => i);
+  for (let i = 1; i <= la; i++) {
+    const curr = [i];
+    const ca = a.charCodeAt(i - 1);
+    for (let j = 1; j <= lb; j++) {
+      const cost = ca === b.charCodeAt(j - 1) ? 0 : 1;
+      curr[j] = Math.min(curr[j - 1] + 1, prev[j] + 1, prev[j - 1] + cost);
+    }
+    prev = curr;
+  }
+  return 1 - prev[lb] / Math.max(la, lb);
+}
+
+function extractCriticalTokenSignature(normalizedProse: string): string {
+  const codeMatches =
+    normalizedProse.match(
+      /\b(ST\d+(?:AFP)?|CL\d+|HR\d+|PP\d+FT|FB-\d+[A-Z0-9]*|KM\d+|FRD\s*AE|ATS\s*C|OCL\s*AF|OCV\s*AF|ROSE\s*GOLD|SILVER|BRONZE|PURE\s*WHITE|BLACK|BRUSHED|MIRROR|HAIRLINE|TEXTURED|PAINTED|STAINLESS|GLASS|NOT\s*ORDERED|BY\s*CUSTOMER|INCLUDED|FOLLOW\s*PO|DOT\s*MATRIX|LCD|ROUND|SURFACE|FLUSH|BRAILLE|TRAP\s*DOOR)\b/g
+    ) ?? [];
+  const numMatches = normalizedProse.match(/\b\d+(?:\.\d+)?\b/g) ?? [];
+  const uniqCodes = Array.from(new Set(codeMatches.map((m) => m.replace(/\s+/g, '_')))).sort();
+  const uniqNums = Array.from(new Set(numMatches)).sort();
+  return `${uniqCodes.join(',')}|${uniqNums.join(',')}`;
+}
+
+/** Compare SL vs Approved values strictly for codes/numbers while tolerating benign scan typos in prose. */
+function areSpecValuesEquivalent(
+  canonKey: string,
+  slParam: GadSpecParamEntry,
+  appParam: GadSpecParamEntry
+): boolean {
+  if (
+    slParam.numericValue !== null &&
+    appParam.numericValue !== null &&
+    areUnitsCompatible(slParam.unit, appParam.unit)
+  ) {
+    return Math.abs(slParam.numericValue - appParam.numericValue) <= 1e-6;
+  }
+  const n1 = normalizeText(slParam.rawValue);
+  const n2 = normalizeText(appParam.rawValue);
+  if (n1 === n2) return true;
+
+  if (canonKey.startsWith('item_') || canonKey === 'customer_table_note') {
+    const p1 = normalizeScanProse(slParam.rawValue);
+    const p2 = normalizeScanProse(appParam.rawValue);
+    if (p1 === p2) return true;
+    const compact1 = p1.replace(/\s+/g, '');
+    const compact2 = p2.replace(/\s+/g, '');
+    if (compact1 === compact2) return true;
+    const sig1 = extractCriticalTokenSignature(p1);
+    const sig2 = extractCriticalTokenSignature(p2);
+    if (sig1 !== sig2 || sig1 === '|') return false;
+    return levenshteinSimilarity(compact1, compact2) >= 0.86;
+  }
+  return false;
 }
 
 function areUnitsCompatible(u1: string | null, u2: string | null): boolean {
@@ -393,44 +507,186 @@ export function runDeterministicComparison(input: {
       note: `Hydrated ${id} from ${inheritanceMap.get(id)!} ("Similar To" baseline + per-lift overrides).`,
     }));
 
-  // Layer 1 & Layer 2 per hydrated elevator
+  // Layer 1 (sheet-pair-scoped when paired sheets exist, with legacy cross-sheet fallback for unpaired G/B/I setups) & Layer 2 per hydrated elevator
   const specDiffBuckets = new Map<string, GadComparisonFinding>();
+  const pairedSheetPairs = mapping.sheetPairs.filter(
+    (p) => p.slPageNumbers.length > 0 && p.approvedPageNumbers.length > 0
+  );
+  const slPagesByNo = new Map(extraction.slPages.map((p) => [p.pageNumber, p]));
+  const appPagesByNo = new Map(extraction.approvedPages.map((p) => [p.pageNumber, p]));
 
-  for (const liftId of hydratedElevators) {
-    const inheritedFrom = inheritanceMap.get(liftId) ?? null;
-    const slSpecs = collectSpecMapForLift(extraction.slPages, liftId, inheritedFrom);
-    const appSpecs = collectSpecMapForLift(extraction.approvedPages, liftId, inheritedFrom);
+  const pushSpecBucket = (
+    bucketKey: string,
+    payload: {
+      liftId: string;
+      inheritedFrom: string | null;
+      sheetCategory: GadComparisonFinding['sheetCategory'];
+      sheetCode: string | null;
+      slPageNumber: number | null;
+      approvedPageNumber: number | null;
+      parameterKey: string;
+      title: string;
+      slValue: string | null;
+      approvedValue: string | null;
+      rationale: string;
+      classification?: GadMs2Classification;
+    }
+  ) => {
+    const existing = specDiffBuckets.get(bucketKey);
+    if (existing) {
+      if (!existing.elevatorIds.includes(payload.liftId)) {
+        existing.elevatorIds.push(payload.liftId);
+      }
+      if (payload.inheritedFrom) existing.similarToExpanded = true;
+      return;
+    }
+    const cls = payload.classification ?? classifySpecKeyMs2(payload.parameterKey);
+    specDiffBuckets.set(bucketKey, {
+      findingId: `spec-${specDiffBuckets.size + 1}`,
+      layer: 'SPEC_DIMENSION_DIFF',
+      classification: cls,
+      elevatorIds: [payload.liftId],
+      sheetCategory: payload.sheetCategory,
+      sheetCode: payload.sheetCode,
+      slPageNumber: payload.slPageNumber,
+      approvedPageNumber: payload.approvedPageNumber,
+      parameterKey: payload.parameterKey,
+      title: payload.title,
+      slValue: payload.slValue,
+      approvedValue: payload.approvedValue,
+      rationale: payload.rationale,
+      slCropFilename: null,
+      approvedCropFilename: null,
+      similarToExpanded: Boolean(payload.inheritedFrom),
+      signOff: null,
+    });
+  };
 
-    for (const [canonKey, slParam] of slSpecs.entries()) {
-      const appParam = appSpecs.get(canonKey);
-      if (!appParam) continue;
+  for (const pair of pairedSheetPairs) {
+    const slPairPages = pair.slPageNumbers
+      .map((n) => slPagesByNo.get(n))
+      .filter((p): p is GadPageExtractionResult => Boolean(p));
+    const appPairPages = pair.approvedPageNumbers
+      .map((n) => appPagesByNo.get(n))
+      .filter((p): p is GadPageExtractionResult => Boolean(p));
+    if (slPairPages.length === 0 || appPairPages.length === 0) continue;
 
-      let differs = false;
-      if (
-        slParam.numericValue !== null &&
-        appParam.numericValue !== null &&
-        areUnitsCompatible(slParam.unit, appParam.unit)
-      ) {
-        differs = Math.abs(slParam.numericValue - appParam.numericValue) > 0.01;
-      } else {
-        differs = normalizeText(slParam.rawValue) !== normalizeText(appParam.rawValue);
+    const pairLifts =
+      pair.coveredElevators.length > 0 ? pair.coveredElevators : hydratedElevators;
+    const sheetCodeLabel =
+      appPairPages[0]?.sheetCode ?? slPairPages[0]?.sheetCode ?? null;
+
+    for (const liftId of pairLifts) {
+      const inheritedFrom = inheritanceMap.get(liftId) ?? null;
+      const slSpecs = collectSpecMapForLift(slPairPages, liftId, inheritedFrom);
+      const appSpecs = collectSpecMapForLift(appPairPages, liftId, inheritedFrom);
+
+      const slHasTable = Array.from(slSpecs.keys()).some((k) => k.startsWith('item_'));
+      const appHasTable = Array.from(appSpecs.keys()).some((k) => k.startsWith('item_'));
+      const hasItem4 = slSpecs.has('item_4_key_switch') || appSpecs.has('item_4_key_switch');
+      const hasItem9 = slSpecs.has('item_9_handrail') || appSpecs.has('item_9_handrail');
+
+      for (const [canonKey, slParam] of slSpecs.entries()) {
+        if (hasItem4 && canonKey === 'fireman_switch') continue;
+        if (hasItem9 && canonKey === 'handrail') continue;
+
+        const appParam = appSpecs.get(canonKey);
+        if (!appParam) {
+          if (slHasTable && appHasTable && canonKey.startsWith('item_')) {
+            const cls = classifySpecKeyMs2(canonKey);
+            pushSpecBucket(`${pair.pairId}|removed|${canonKey}|${slParam.rawValue}`, {
+              liftId,
+              inheritedFrom,
+              sheetCategory: pair.sheetCategory,
+              sheetCode: sheetCodeLabel,
+              slPageNumber: slParam.sourcePage,
+              approvedPageNumber: appPairPages[0].pageNumber,
+              parameterKey: canonKey,
+              title: `${slParam.parameterName} Removed`,
+              slValue: slParam.rawValue,
+              approvedValue: 'Removed / Not listed in Approved',
+              classification: cls,
+              rationale: `${slParam.parameterName} ("${slParam.rawValue}") is present on SL p${slParam.sourcePage} (${sheetCodeLabel ?? pair.label}) but removed on Approved p${appPairPages[0].pageNumber}.`,
+            });
+          }
+          continue;
+        }
+
+        if (!areSpecValuesEquivalent(canonKey, slParam, appParam)) {
+          const cls = classifySpecKeyMs2(canonKey);
+          pushSpecBucket(
+            `${pair.pairId}|${canonKey}|${slParam.rawValue}|${appParam.rawValue}`,
+            {
+              liftId,
+              inheritedFrom,
+              sheetCategory: pair.sheetCategory,
+              sheetCode: sheetCodeLabel,
+              slPageNumber: slParam.sourcePage,
+              approvedPageNumber: appParam.sourcePage,
+              parameterKey: canonKey,
+              title: `${slParam.parameterName} Mismatch`,
+              slValue: slParam.rawValue,
+              approvedValue: appParam.rawValue,
+              classification: cls,
+              rationale:
+                cls === 'SUPPLY_LINE_IMPACT'
+                  ? `${slParam.parameterName} changed from "${slParam.rawValue}" (SL) to "${appParam.rawValue}" (Approved), impacting factory specification.`
+                  : `Specification difference detected on ${slParam.parameterName}; verify engineering impact.`,
+            }
+          );
+        }
       }
 
-      if (differs) {
-        const groupBucketKey = `${canonKey}|${slParam.rawValue}|${appParam.rawValue}`;
-        const existing = specDiffBuckets.get(groupBucketKey);
-        if (existing) {
-          if (!existing.elevatorIds.includes(liftId)) {
-            existing.elevatorIds.push(liftId);
-          }
-          if (inheritedFrom) existing.similarToExpanded = true;
-        } else {
+      // Detect items / features added in Approved on paired sheets
+      for (const [canonKey, appParam] of appSpecs.entries()) {
+        if (slSpecs.has(canonKey)) continue;
+        const isAddedTableRow = slHasTable && appHasTable && canonKey.startsWith('item_');
+        const isAddedNote = slHasTable && appHasTable && canonKey === 'customer_table_note';
+        const isAddedCopCutout =
+          (slSpecs.has('cop_main_width_mm') || slSpecs.has('cop_ext_width_mm')) &&
+          canonKey === 'cop_ext_display_width_mm';
+        if (!isAddedTableRow && !isAddedNote && !isAddedCopCutout) continue;
+
+        const cls = classifySpecKeyMs2(canonKey);
+        pushSpecBucket(`${pair.pairId}|added|${canonKey}|${appParam.rawValue}`, {
+          liftId,
+          inheritedFrom,
+          sheetCategory: pair.sheetCategory,
+          sheetCode: sheetCodeLabel,
+          slPageNumber: slPairPages[0].pageNumber,
+          approvedPageNumber: appParam.sourcePage,
+          parameterKey: canonKey,
+          title:
+            canonKey === 'customer_table_note'
+              ? 'Reference Note Added in Description Table'
+              : `${appParam.parameterName} Added`,
+          slValue: 'Not specified in SL',
+          approvedValue: appParam.rawValue,
+          classification: cls,
+          rationale:
+            cls === 'SUPPLY_LINE_IMPACT'
+              ? `${appParam.parameterName} ("${appParam.rawValue}") was added on Approved p${appParam.sourcePage} (${sheetCodeLabel ?? pair.label}), impacting factory BOM.`
+              : `Note/annotation "${appParam.rawValue}" was added below Description of Items on Approved p${appParam.sourcePage}; verify against referenced document.`,
+        });
+      }
+    }
+  }
+
+  // Fallback for elevators without paired G/I sheets (e.g. partial mapping or cross-sheet G-sheet Similar-To)
+  if (pairedSheetPairs.length === 0) {
+    for (const liftId of hydratedElevators) {
+      const inheritedFrom = inheritanceMap.get(liftId) ?? null;
+      const slSpecs = collectSpecMapForLift(extraction.slPages, liftId, inheritedFrom);
+      const appSpecs = collectSpecMapForLift(extraction.approvedPages, liftId, inheritedFrom);
+
+      for (const [canonKey, slParam] of slSpecs.entries()) {
+        const appParam = appSpecs.get(canonKey);
+        if (!appParam) continue;
+        if (!areSpecValuesEquivalent(canonKey, slParam, appParam)) {
           const cls = classifySpecKeyMs2(canonKey);
-          specDiffBuckets.set(groupBucketKey, {
-            findingId: `spec-${specDiffBuckets.size + 1}`,
-            layer: 'SPEC_DIMENSION_DIFF',
-            classification: cls,
-            elevatorIds: [liftId],
+          pushSpecBucket(`${canonKey}|${slParam.rawValue}|${appParam.rawValue}`, {
+            liftId,
+            inheritedFrom,
             sheetCategory: 'G_SHEET',
             sheetCode: null,
             slPageNumber: slParam.sourcePage,
@@ -439,20 +695,20 @@ export function runDeterministicComparison(input: {
             title: `${slParam.parameterName} Mismatch`,
             slValue: slParam.rawValue,
             approvedValue: appParam.rawValue,
+            classification: cls,
             rationale:
               cls === 'SUPPLY_LINE_IMPACT'
                 ? `${slParam.parameterName} changed from "${slParam.rawValue}" (SL) to "${appParam.rawValue}" (Approved), impacting factory specification.`
                 : `Specification difference detected on ${slParam.parameterName}; verify engineering impact.`,
-            slCropFilename: null,
-            approvedCropFilename: null,
-            similarToExpanded: Boolean(inheritedFrom),
-            signOff: null,
           });
         }
       }
     }
+  }
 
-    // Layer 2: Floor Chart Diff per elevator
+  // Layer 2: Floor Chart Diff per hydrated elevator
+  for (const liftId of hydratedElevators) {
+    const inheritedFrom = inheritanceMap.get(liftId) ?? null;
     const slChart = selectFloorChartForLift(extraction.slPages, liftId, inheritedFrom);
     const appChart = selectFloorChartForLift(extraction.approvedPages, liftId, inheritedFrom);
     const fcDiff = buildFloorDiffForLift(liftId, slChart, appChart);

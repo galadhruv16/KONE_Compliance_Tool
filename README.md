@@ -2,16 +2,18 @@
 
 Internal, strictly offline compliance-assistance tool for verifying KONE elevator engineering documents:
 
-1. **TDS ↔ KTOC Order Form** *(Implemented Baseline)*: Compare Customer Excel TDS workbooks against KONE KTOC order PDFs.
-2. **Supply-Line Drawing ↔ Customer-Approved Drawing (Red-Pen Checklist & MS2 Gate)** *(Planned — Top Priority)*: Detect per-group and per-elevator discrepancies across `G-sheet`, `I-sheet`, `A/B`, and `Floor Chart` PDFs (including scanned/handwritten customer returns and shifted views) and classify `SUPPLY_LINE_IMPACT` vs. `LOCAL_CONSTRUCTION_ONLY` prior to Milestone 2 (`MS2`).
-3. **KTOC ↔ AutoCAD Group PDFs** *(Planned)*: Verify system-generated AutoCAD group drawing PDFs against KTOC specifications.
+1. **TDS ↔ KTOC Order Form (`Branch A` — Implemented):** Compare Customer Excel TDS workbooks against KONE KTOC order PDFs (`/ktoc-tds`).
+2. **Compare GADs (`Branch B` — Implemented):** Supply-Line Drawing (VariPDM) ↔ Customer-Approved Drawing comparison inside isolated local project workspaces (`/gads`), supporting `G`/`I`/`A`/`B`/`M`/`S`/`L`/Floor-Chart sheets, `"Similar To"` fleet hydration, 2600px Hi-Res side-by-side proof zoom, template-aligned red-pen & cross-out hunting, MS2 Release Gate sign-offs, and 4-sheet Excel / CSV export.
+3. **KTOC ↔ AutoCAD Group PDFs (`Branch C` — Future / Deferred):** Verify system-generated AutoCAD group drawing PDFs against KTOC specifications.
 
 ## Architecture & Security Policy
 
 - **100% Local & Offline:** Zero third-party cloud APIs (no Groq SDK, Gemini, OpenAI, or cloud OCR). Built to run on standard CPU-only workstations without a dedicated GPU.
 - **Modular Monolith:**
-  - `Docs/`: Architecture, PRD, API design, security, logging, testing, domain rules, decisions, and roadmap.
-  - `backend/`: Node.js, Express, and TypeScript API server (`backend/python/`: offline PyMuPDF + OpenCV + RapidOCR worker pipeline).
+  - [`AGENTS.md`](AGENTS.md): Mandatory operating guide, tools, and guardrails for AI agents and contributors.
+  - [`CHANGELOG.md`](CHANGELOG.md): Full step-by-step development log.
+  - `Docs/` *(Local-only, gitignored)*: Private architecture, PRD, API design, security, logging, testing, domain rules, and decision logs.
+  - `backend/`: Node.js, Express, and TypeScript API server (`backend/python/`: offline PyMuPDF + OpenCV + RapidOCR + ONNX Runtime worker pipeline).
   - `frontend/`: React, TypeScript, and Vite single-page application.
 
 ## Prerequisites

@@ -400,6 +400,381 @@ describe('GAD-F9 Fleet Normalization, 3-Layer Diff & MS2 Gate Engine', () => {
     assert.strictEqual(unmatchedFinding?.classification, 'REQUIRES_ENGINEERING_REVIEW');
     assert.strictEqual(pointerFinding?.classification, 'REQUIRES_ENGINEERING_REVIEW');
   });
+
+  it('scopes diffs per sheetPair, tolerates benign OCR prose typos, and catches removed items and finish code changes', () => {
+    const slDisc: GadPageDiscovery[] = [
+      makeDiscoveryPage(1, 'LANDING_DRAWING', { sheetCode: 'L-1', elevatorIds: ['T3-PE01', 'T3-FE01'] }),
+      makeDiscoveryPage(6, 'CAR_INTERIOR_DRAWING', { sheetCode: 'M-1', elevatorIds: ['T3-FE01'] }),
+      makeDiscoveryPage(7, 'COP_DRAWING', { sheetCode: 'S-1', elevatorIds: ['T3-FE01'] }),
+    ];
+    const appDisc = slDisc;
+
+    const mapping: GadProjectMapping = {
+      version: 1,
+      proposedAt: new Date().toISOString(),
+      locked: true,
+      lockedAt: new Date().toISOString(),
+      elevators: [
+        {
+          elevatorId: 'T3-FE01',
+          slPages: [1, 6, 7],
+          approvedPages: [1, 6, 7],
+          similarToElevatorId: null,
+          status: 'MATCHED',
+          notes: [],
+        },
+      ],
+      sheetPairs: [
+        {
+          pairId: 'pair-l1',
+          pairKind: 'EXACT_MATCH',
+          sheetCategory: 'LANDING_DRAWING',
+          label: 'L-1 P1',
+          slPageNumbers: [1],
+          approvedPageNumbers: [1],
+          coveredElevators: ['T3-FE01'],
+          resolutionStatus: 'CONFIRMED',
+          notes: [],
+        },
+        {
+          pairId: 'pair-m1',
+          pairKind: 'EXACT_MATCH',
+          sheetCategory: 'CAR_INTERIOR_DRAWING',
+          label: 'M-1 P6',
+          slPageNumbers: [6],
+          approvedPageNumbers: [6],
+          coveredElevators: ['T3-FE01'],
+          resolutionStatus: 'CONFIRMED',
+          notes: [],
+        },
+        {
+          pairId: 'pair-s1',
+          pairKind: 'EXACT_MATCH',
+          sheetCategory: 'COP_DRAWING',
+          label: 'S-1 P7',
+          slPageNumbers: [7],
+          approvedPageNumbers: [7],
+          coveredElevators: ['T3-FE01'],
+          resolutionStatus: 'CONFIRMED',
+          notes: [],
+        },
+      ],
+    };
+
+    const extraction: GadProjectExtractionData = {
+      version: 1,
+      mappingVersion: 1,
+      extractedAt: new Date().toISOString(),
+      slPages: [
+        {
+          slot: 'slPdf',
+          pageNumber: 1,
+          sheetCategory: 'LANDING_DRAWING',
+          sheetCode: 'L-1',
+          extractionMethod: 'RAPIDOCR_CROP',
+          specParams: [],
+          dimensionCallouts: [
+            {
+              parameterName: 'Fireman Switch',
+              canonicalKey: 'fireman_switch',
+              elevatorScope: ['T3-FE01'],
+              rawValue: 'FRD AE',
+              numericValue: null,
+              unit: null,
+              sourcePage: 1,
+              sourceRegion: 'NOTE_BLOCK',
+              extractionMethod: 'RAPIDOCR_CROP',
+              confidence: 0.9,
+            },
+          ],
+          floorCharts: [],
+          digitalAnnotations: [],
+          warnings: [],
+        },
+        {
+          slot: 'slPdf',
+          pageNumber: 6,
+          sheetCategory: 'CAR_INTERIOR_DRAWING',
+          sheetCode: 'M-1',
+          extractionMethod: 'RAPIDOCR_CROP',
+          specParams: [
+            {
+              parameterName: '5 Side Wall',
+              canonicalKey: 'item_5_side_wall',
+              elevatorScope: ['T3-FE01'],
+              rawValue: 'PP10FT Pure white fine textured Painted steel',
+              numericValue: null,
+              unit: null,
+              sourcePage: 6,
+              sourceRegion: 'SPEC_TABLE',
+              extractionMethod: 'RAPIDOCR_CROP',
+              confidence: 0.9,
+            },
+            {
+              parameterName: '8 Skirting',
+              canonicalKey: 'item_8_skirting',
+              elevatorScope: ['T3-FE01'],
+              rawValue: 'Silver brushed StSt-ST4',
+              numericValue: null,
+              unit: null,
+              sourcePage: 6,
+              sourceRegion: 'SPEC_TABLE',
+              extractionMethod: 'RAPIDOCR_CROP',
+              confidence: 0.9,
+            },
+            {
+              parameterName: '7 Car Operating Panel',
+              canonicalKey: 'item_7_car_operating_panel',
+              elevatorScope: ['T3-FE01'],
+              rawValue: 'Bronze brushed stainless steel with AFP-ST6AFP',
+              numericValue: null,
+              unit: null,
+              sourcePage: 6,
+              sourceRegion: 'SPEC_TABLE',
+              extractionMethod: 'RAPIDOCR_CROP',
+              confidence: 0.9,
+            },
+            {
+              parameterName: '9 Handrail',
+              canonicalKey: 'item_9_handrail',
+              elevatorScope: ['T3-FE01'],
+              rawValue: 'HR61',
+              numericValue: null,
+              unit: null,
+              sourcePage: 6,
+              sourceRegion: 'SPEC_TABLE',
+              extractionMethod: 'RAPIDOCR_CROP',
+              confidence: 0.9,
+            },
+            {
+              parameterName: 'Ceiling Trap Door',
+              canonicalKey: 'ceiling_trap_door',
+              elevatorScope: ['T3-FE01'],
+              rawValue: 'Not specified',
+              numericValue: null,
+              unit: null,
+              sourcePage: 6,
+              sourceRegion: 'CEILING_PLAN',
+              extractionMethod: 'RAPIDOCR_CROP',
+              confidence: 0.9,
+            },
+          ],
+          dimensionCallouts: [],
+          floorCharts: [],
+          digitalAnnotations: [],
+          warnings: [],
+        },
+        {
+          slot: 'slPdf',
+          pageNumber: 7,
+          sheetCategory: 'COP_DRAWING',
+          sheetCode: 'S-1',
+          extractionMethod: 'RAPIDOCR_CROP',
+          specParams: [
+            {
+              parameterName: 'Main COP Width',
+              canonicalKey: 'cop_main_width_mm',
+              elevatorScope: ['T3-FE01'],
+              rawValue: '225 mm',
+              numericValue: 225,
+              unit: 'mm',
+              sourcePage: 7,
+              sourceRegion: 'COP_ELEVATION',
+              extractionMethod: 'RAPIDOCR_CROP',
+              confidence: 0.9,
+            },
+            {
+              parameterName: '4 Key switch',
+              canonicalKey: 'item_4_key_switch',
+              elevatorScope: ['T3-FE01'],
+              rawValue: 'ATS C;OCL AF;OCV AF;FRD AE;',
+              numericValue: null,
+              unit: null,
+              sourcePage: 7,
+              sourceRegion: 'SPEC_TABLE',
+              extractionMethod: 'RAPIDOCR_CROP',
+              confidence: 0.9,
+            },
+          ],
+          dimensionCallouts: [],
+          floorCharts: [],
+          digitalAnnotations: [],
+          warnings: [],
+        },
+      ],
+      approvedPages: [
+        {
+          slot: 'approvedPdf',
+          pageNumber: 1,
+          sheetCategory: 'LANDING_DRAWING',
+          sheetCode: 'L-1',
+          extractionMethod: 'RAPIDOCR_CROP',
+          specParams: [],
+          dimensionCallouts: [
+            {
+              parameterName: 'Fireman Switch',
+              canonicalKey: 'fireman_switch',
+              elevatorScope: ['T3-FE01'],
+              rawValue: 'FRD AE',
+              numericValue: null,
+              unit: null,
+              sourcePage: 1,
+              sourceRegion: 'NOTE_BLOCK',
+              extractionMethod: 'RAPIDOCR_CROP',
+              confidence: 0.9,
+            },
+          ],
+          floorCharts: [],
+          digitalAnnotations: [],
+          warnings: [],
+        },
+        {
+          slot: 'approvedPdf',
+          pageNumber: 6,
+          sheetCategory: 'CAR_INTERIOR_DRAWING',
+          sheetCode: 'M-1',
+          extractionMethod: 'RAPIDOCR_CROP',
+          specParams: [
+            {
+              parameterName: '5 Side Wall',
+              canonicalKey: 'item_5_side_wall',
+              elevatorScope: ['T3-FE01'],
+              rawValue: 'PP10FT Pure white finetexturedPainted steel',
+              numericValue: null,
+              unit: null,
+              sourcePage: 6,
+              sourceRegion: 'SPEC_TABLE',
+              extractionMethod: 'RAPIDOCR_CROP',
+              confidence: 0.9,
+            },
+            {
+              parameterName: '8 Skirting',
+              canonicalKey: 'item_8_skirting',
+              elevatorScope: ['T3-FE01'],
+              rawValue: 'Siver brushed SISI-ST4',
+              numericValue: null,
+              unit: null,
+              sourcePage: 6,
+              sourceRegion: 'SPEC_TABLE',
+              extractionMethod: 'RAPIDOCR_CROP',
+              confidence: 0.9,
+            },
+            {
+              parameterName: '7 Car Operating Panel',
+              canonicalKey: 'item_7_car_operating_panel',
+              elevatorScope: ['T3-FE01'],
+              rawValue: 'Silver brushed StSI with AFP-ST4AFP',
+              numericValue: null,
+              unit: null,
+              sourcePage: 6,
+              sourceRegion: 'SPEC_TABLE',
+              extractionMethod: 'RAPIDOCR_CROP',
+              confidence: 0.9,
+            },
+            {
+              parameterName: 'Ceiling Trap Door',
+              canonicalKey: 'ceiling_trap_door',
+              elevatorScope: ['T3-FE01'],
+              rawValue: 'Trap door',
+              numericValue: null,
+              unit: null,
+              sourcePage: 6,
+              sourceRegion: 'CEILING_PLAN',
+              extractionMethod: 'RAPIDOCR_CROP',
+              confidence: 0.9,
+            },
+          ],
+          dimensionCallouts: [],
+          floorCharts: [],
+          digitalAnnotations: [],
+          warnings: [],
+        },
+        {
+          slot: 'approvedPdf',
+          pageNumber: 7,
+          sheetCategory: 'COP_DRAWING',
+          sheetCode: 'S-1',
+          extractionMethod: 'RAPIDOCR_CROP',
+          specParams: [
+            {
+              parameterName: 'Main COP Width',
+              canonicalKey: 'cop_main_width_mm',
+              elevatorScope: ['T3-FE01'],
+              rawValue: '325 mm',
+              numericValue: 325,
+              unit: 'mm',
+              sourcePage: 7,
+              sourceRegion: 'COP_ELEVATION',
+              extractionMethod: 'RAPIDOCR_CROP',
+              confidence: 0.9,
+            },
+            {
+              parameterName: 'Ext. COP Display Cutout Width',
+              canonicalKey: 'cop_ext_display_width_mm',
+              elevatorScope: ['T3-FE01'],
+              rawValue: '64 mm',
+              numericValue: 64,
+              unit: 'mm',
+              sourcePage: 7,
+              sourceRegion: 'COP_ELEVATION',
+              extractionMethod: 'RAPIDOCR_CROP',
+              confidence: 0.9,
+            },
+            {
+              parameterName: '4 Key switch',
+              canonicalKey: 'item_4_key_switch',
+              elevatorScope: ['T3-FE01'],
+              rawValue: 'ATS C;OCL AF;OCV AF',
+              numericValue: null,
+              unit: null,
+              sourcePage: 7,
+              sourceRegion: 'SPEC_TABLE',
+              extractionMethod: 'RAPIDOCR_CROP',
+              confidence: 0.9,
+            },
+          ],
+          dimensionCallouts: [],
+          floorCharts: [],
+          digitalAnnotations: [],
+          warnings: [],
+        },
+      ],
+    };
+
+    const res = runDeterministicComparison({
+      mapping,
+      extraction,
+      redlines: null,
+      slDiscovery: slDisc,
+      approvedDiscovery: appDisc,
+    });
+
+    // Zero cross-page P7 vs P1 leakage on fireman_switch
+    assert.strictEqual(
+      res.findings.some((f) => f.parameterKey === 'fireman_switch'),
+      false
+    );
+    // Benign OCR typos on Side Wall & Skirting MUST match cleanly
+    assert.strictEqual(
+      res.findings.some((f) => f.parameterKey === 'item_5_side_wall' || f.parameterKey === 'item_8_skirting'),
+      false
+    );
+
+    const expectedKeys = [
+      'item_7_car_operating_panel',
+      'item_9_handrail',
+      'ceiling_trap_door',
+      'cop_main_width_mm',
+      'cop_ext_display_width_mm',
+      'item_4_key_switch',
+    ];
+    for (const k of expectedKeys) {
+      const hit = res.findings.find((f) => f.parameterKey === k);
+      assert.ok(hit, `Expected finding for ${k}`);
+      assert.strictEqual(hit.classification, 'SUPPLY_LINE_IMPACT');
+      assert.strictEqual(hit.slPageNumber, hit.approvedPageNumber);
+    }
+  });
 });
 
 describe('GAD-F9 Comparison REST API (/api/v1/gads/projects/:id/compare)', () => {

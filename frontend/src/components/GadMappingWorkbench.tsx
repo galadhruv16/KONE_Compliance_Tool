@@ -91,6 +91,9 @@ const SHEET_CATEGORY_OPTIONS: Array<{ value: GadSheetCategory; label: string }> 
   { value: 'LAYOUT_A_SHEET', label: 'A-Layout' },
   { value: 'LAYOUT_B_SHEET', label: 'B-Layout' },
   { value: 'FLOOR_CHART', label: 'Floor Chart' },
+  { value: 'LANDING_DRAWING', label: 'L-Landing' },
+  { value: 'CAR_INTERIOR_DRAWING', label: 'M-Car Interior' },
+  { value: 'COP_DRAWING', label: 'S-COP' },
   { value: 'UNKNOWN_NEEDS_REVIEW', label: 'Needs Review' },
 ];
 

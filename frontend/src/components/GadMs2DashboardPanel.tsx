@@ -10,6 +10,10 @@ import {
   getGadRedlineCropUrl,
   getGadThumbnailUrl,
 } from '../services/gadApi.js';
+import {
+  HighResProofViewerModal,
+  ProofPaneSource,
+} from './HighResProofViewerModal.js';
 
 interface GadMs2DashboardPanelProps {
   project: GadProjectWorkspace;
@@ -89,7 +93,13 @@ export const GadMs2DashboardPanel: React.FC<GadMs2DashboardPanelProps> = ({
   const [savingFindingId, setSavingFindingId] = useState<string | null>(null);
   const [downloadingFormat, setDownloadingFormat] = useState<'xlsx' | 'csv' | null>(null);
   const [exportError, setExportError] = useState<string | null>(null);
-  const [lightboxImage, setLightboxImage] = useState<{ src: string; title: string } | null>(null);
+  const [proofViewer, setProofViewer] = useState<{
+    title: string;
+    subtitle?: string;
+    leftPane?: ProofPaneSource | null;
+    rightPane?: ProofPaneSource | null;
+    initialFocusPane?: 'split' | 'left' | 'right';
+  } | null>(null);
 
   const skippedAdminCount = useMemo(() => {
     const slSkipped = project.files.slPdf?.triage?.filter((t) => t.effectiveSkipped).length ?? 0;
@@ -407,17 +417,28 @@ export const GadMs2DashboardPanel: React.FC<GadMs2DashboardPanelProps> = ({
                   draftComments[finding.findingId] ?? finding.signOff?.comment ?? '';
                 const isSaving = savingFindingId === finding.findingId;
 
+                const slHiResPageUrl = finding.slPageNumber
+                  ? getGadThumbnailUrl(
+                      project.projectId,
+                      'sl',
+                      finding.slPageNumber,
+                      cacheVersion,
+                      'hires'
+                    )
+                  : null;
+                const appHiResPageUrl = finding.approvedPageNumber
+                  ? getGadThumbnailUrl(
+                      project.projectId,
+                      'approved',
+                      finding.approvedPageNumber,
+                      cacheVersion,
+                      'hires'
+                    )
+                  : null;
+
                 const slImgSrc = finding.slCropFilename
                   ? getGadRedlineCropUrl(project.projectId, finding.slCropFilename, cacheVersion)
-                  : finding.slPageNumber
-                    ? getGadThumbnailUrl(
-                        project.projectId,
-                        'sl',
-                        finding.slPageNumber,
-                        cacheVersion,
-                        'normalized'
-                      )
-                    : null;
+                  : slHiResPageUrl;
 
                 const appImgSrc = finding.approvedCropFilename
                   ? getGadRedlineCropUrl(
@@ -425,15 +446,41 @@ export const GadMs2DashboardPanel: React.FC<GadMs2DashboardPanelProps> = ({
                       finding.approvedCropFilename,
                       cacheVersion
                     )
-                  : finding.approvedPageNumber
-                    ? getGadThumbnailUrl(
-                        project.projectId,
-                        'approved',
-                        finding.approvedPageNumber,
-                        cacheVersion,
-                        'normalized'
-                      )
+                  : appHiResPageUrl;
+
+                const openFindingProofViewer = (focusPane: 'split' | 'left' | 'right') => {
+                  const leftPane: ProofPaneSource | null = slImgSrc
+                    ? {
+                        label: `Supply-Line${finding.slPageNumber ? ` (p.${finding.slPageNumber})` : ''}`,
+                        src: slImgSrc,
+                        ...(finding.slCropFilename && slHiResPageUrl
+                          ? {
+                              altSrc: slHiResPageUrl,
+                              altLabel: `Supply-Line Full Hi-Res Sheet (p.${finding.slPageNumber})`,
+                            }
+                          : {}),
+                      }
                     : null;
+                  const rightPane: ProofPaneSource | null = appImgSrc
+                    ? {
+                        label: `Customer-Approved${finding.approvedPageNumber ? ` (p.${finding.approvedPageNumber})` : ''}`,
+                        src: appImgSrc,
+                        ...(finding.approvedCropFilename && appHiResPageUrl
+                          ? {
+                              altSrc: appHiResPageUrl,
+                              altLabel: `Customer-Approved Full Hi-Res Sheet (p.${finding.approvedPageNumber})`,
+                            }
+                          : {}),
+                      }
+                    : null;
+                  setProofViewer({
+                    title: `${finding.findingId.toUpperCase()} — ${finding.title}`,
+                    subtitle: `Sheet ${finding.sheetCode ?? finding.sheetCategory} • SL p.${finding.slPageNumber ?? '—'} vs Approved p.${finding.approvedPageNumber ?? '—'}`,
+                    leftPane,
+                    rightPane,
+                    initialFocusPane: focusPane,
+                  });
+                };
 
                 return (
                   <article key={finding.findingId} style={styles.findingCard}>
@@ -491,49 +538,57 @@ export const GadMs2DashboardPanel: React.FC<GadMs2DashboardPanelProps> = ({
                       </div>
                     </div>
 
-                    {/* Side-by-Side Visual Crop Proof */}
+                    {/* Side-by-Side Hi-Res Visual Proof */}
                     {(slImgSrc || appImgSrc) && (
-                      <div style={styles.proofGrid}>
-                        <div style={styles.proofPane}>
-                          <span style={styles.proofLabel}>
-                            SL Visual Proof {finding.slPageNumber ? `(p.${finding.slPageNumber})` : ''}
+                      <div style={styles.proofSection}>
+                        <div style={styles.proofTopRow}>
+                          <span style={styles.proofSectionHint}>
+                            Hi-Res Sheet &amp; Crop Proof — click either image to zoom &amp; compare side-by-side
                           </span>
-                          {slImgSrc ? (
-                            <img
-                              src={slImgSrc}
-                              alt={`SL proof for ${finding.findingId}`}
-                              style={styles.proofImg}
-                              onClick={() =>
-                                setLightboxImage({
-                                  src: slImgSrc,
-                                  title: `${finding.findingId} — Supply-Line Proof`,
-                                })
-                              }
-                            />
-                          ) : (
-                            <div style={styles.noImgBox}>No SL page crop</div>
-                          )}
+                          <button
+                            type="button"
+                            style={styles.compareZoomBtn}
+                            onClick={() => openFindingProofViewer('split')}
+                          >
+                            Compare Hi-Res Side-by-Side
+                          </button>
                         </div>
-                        <div style={styles.proofPane}>
-                          <span style={styles.proofLabel}>
-                            Approved Visual Proof{' '}
-                            {finding.approvedPageNumber ? `(p.${finding.approvedPageNumber})` : ''}
-                          </span>
-                          {appImgSrc ? (
-                            <img
-                              src={appImgSrc}
-                              alt={`Approved proof for ${finding.findingId}`}
-                              style={styles.proofImg}
-                              onClick={() =>
-                                setLightboxImage({
-                                  src: appImgSrc,
-                                  title: `${finding.findingId} — Customer-Approved Proof`,
-                                })
-                              }
-                            />
-                          ) : (
-                            <div style={styles.noImgBox}>No Approved page crop</div>
-                          )}
+                        <div style={styles.proofGrid}>
+                          <div style={styles.proofPane}>
+                            <span style={styles.proofLabel}>
+                              SL Visual Proof {finding.slPageNumber ? `(p.${finding.slPageNumber})` : ''}
+                            </span>
+                            {slImgSrc ? (
+                              <img
+                                src={slImgSrc}
+                                alt={`SL proof for ${finding.findingId}`}
+                                loading="lazy"
+                                decoding="async"
+                                style={styles.proofImg}
+                                onClick={() => openFindingProofViewer('split')}
+                              />
+                            ) : (
+                              <div style={styles.noImgBox}>No SL page crop</div>
+                            )}
+                          </div>
+                          <div style={styles.proofPane}>
+                            <span style={styles.proofLabel}>
+                              Approved Visual Proof{' '}
+                              {finding.approvedPageNumber ? `(p.${finding.approvedPageNumber})` : ''}
+                            </span>
+                            {appImgSrc ? (
+                              <img
+                                src={appImgSrc}
+                                alt={`Approved proof for ${finding.findingId}`}
+                                loading="lazy"
+                                decoding="async"
+                                style={styles.proofImg}
+                                onClick={() => openFindingProofViewer('split')}
+                              />
+                            ) : (
+                              <div style={styles.noImgBox}>No Approved page crop</div>
+                            )}
+                          </div>
                         </div>
                       </div>
                     )}
@@ -690,28 +745,16 @@ export const GadMs2DashboardPanel: React.FC<GadMs2DashboardPanelProps> = ({
         </div>
       )}
 
-      {/* Lightbox Modal for Crop Inspection */}
-      {lightboxImage && (
-        <div
-          style={styles.lightboxOverlay}
-          onClick={() => setLightboxImage(null)}
-          role="dialog"
-          aria-modal="true"
-        >
-          <div style={styles.lightboxBody} onClick={(e) => e.stopPropagation()}>
-            <div style={styles.lightboxHeader}>
-              <strong>{lightboxImage.title}</strong>
-              <button
-                type="button"
-                onClick={() => setLightboxImage(null)}
-                style={styles.lightboxClose}
-              >
-                Close ✕
-              </button>
-            </div>
-            <img src={lightboxImage.src} alt={lightboxImage.title} style={styles.lightboxImg} />
-          </div>
-        </div>
+      {/* High-Res Interactive Proof & Comparison Viewer */}
+      {proofViewer && (
+        <HighResProofViewerModal
+          title={proofViewer.title}
+          subtitle={proofViewer.subtitle}
+          leftPane={proofViewer.leftPane}
+          rightPane={proofViewer.rightPane}
+          initialFocusPane={proofViewer.initialFocusPane}
+          onClose={() => setProofViewer(null)}
+        />
       )}
     </section>
   );
@@ -1035,9 +1078,36 @@ const styles: Record<string, React.CSSProperties> = {
     color: '#0F172A',
     wordBreak: 'break-word',
   },
+  proofSection: {
+    display: 'flex',
+    flexDirection: 'column',
+    gap: '8px',
+  },
+  proofTopRow: {
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    flexWrap: 'wrap',
+    gap: '8px',
+  },
+  proofSectionHint: {
+    fontSize: '11px',
+    color: '#64748B',
+    fontWeight: 500,
+  },
+  compareZoomBtn: {
+    backgroundColor: '#EFF6FF',
+    border: '1px solid #BFDBFE',
+    color: '#0055D4',
+    fontSize: '12px',
+    fontWeight: 600,
+    padding: '5px 10px',
+    borderRadius: '6px',
+    cursor: 'pointer',
+  },
   proofGrid: {
     display: 'grid',
-    gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))',
+    gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))',
     gap: '10px',
   },
   proofPane: {
@@ -1056,7 +1126,7 @@ const styles: Record<string, React.CSSProperties> = {
   },
   proofImg: {
     width: '100%',
-    maxHeight: '220px',
+    height: '240px',
     objectFit: 'contain',
     borderRadius: '6px',
     backgroundColor: '#FFFFFF',
@@ -1187,44 +1257,5 @@ const styles: Record<string, React.CSSProperties> = {
   matchText: {
     color: '#047857',
     fontWeight: 600,
-  },
-  lightboxOverlay: {
-    position: 'fixed',
-    inset: 0,
-    backgroundColor: 'rgba(15, 23, 42, 0.72)',
-    display: 'flex',
-    alignItems: 'center',
-    justifyContent: 'center',
-    zIndex: 1000,
-    padding: '20px',
-  },
-  lightboxBody: {
-    backgroundColor: '#FFFFFF',
-    borderRadius: '12px',
-    maxWidth: '92vw',
-    maxHeight: '90vh',
-    padding: '16px',
-    display: 'flex',
-    flexDirection: 'column',
-    gap: '12px',
-  },
-  lightboxHeader: {
-    display: 'flex',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    gap: '12px',
-  },
-  lightboxClose: {
-    border: '1px solid #CBD5E1',
-    backgroundColor: '#FFFFFF',
-    borderRadius: '6px',
-    padding: '4px 10px',
-    cursor: 'pointer',
-    fontWeight: 600,
-  },
-  lightboxImg: {
-    maxWidth: '86vw',
-    maxHeight: '78vh',
-    objectFit: 'contain',
   },
 };

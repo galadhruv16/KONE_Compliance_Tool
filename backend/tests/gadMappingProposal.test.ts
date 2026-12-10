@@ -166,6 +166,73 @@ describe('GAD-F6 Dynamic Mapping Proposal Engine', () => {
     assert.strictEqual(summary.similarToLinkCount, 1);
     assert.strictEqual(summary.pairedCount, 3);
   });
+
+  it('pairs M/S/L sheets by drawingNumber and avoids false SIMILAR_TO_LINK when tower caption covers no extra lifts', () => {
+    const slSheets: GadPageDiscovery[] = [
+      makeDiscoveryPage(1, 'LANDING_DRAWING', {
+        sheetCode: 'L-1',
+        drawingNumber: 'T-0009440925-04-60-L-1',
+        elevatorIds: ['T3-PE01', 'T3-PE07', 'T3-FE01'],
+      }),
+      makeDiscoveryPage(2, 'CAR_INTERIOR_DRAWING', {
+        sheetCode: 'M-1',
+        drawingNumber: 'T-0009440925-04-60-M-1',
+        elevatorIds: ['T3-PE01'],
+      }),
+      makeDiscoveryPage(3, 'CAR_INTERIOR_DRAWING', {
+        sheetCode: 'M-1',
+        drawingNumber: 'T-0009440925-05-10-M-1',
+        elevatorIds: ['T3-PE07'],
+      }),
+      makeDiscoveryPage(4, 'COP_DRAWING', {
+        sheetCode: 'S-1',
+        drawingNumber: 'T-0009440925-06-10-S-1',
+        elevatorIds: ['T3-FE01'],
+      }),
+    ];
+
+    const approvedSheets: GadPageDiscovery[] = [
+      makeDiscoveryPage(1, 'LANDING_DRAWING', {
+        sheetCode: 'L-1',
+        drawingNumber: 'T-0009440925-04-60-L-1',
+        elevatorIds: ['T3-PE01', 'T3-PE07', 'T3-FE01'],
+      }),
+      makeDiscoveryPage(2, 'CAR_INTERIOR_DRAWING', {
+        sheetCode: 'M-1',
+        drawingNumber: 'T-0009440925-04-60-M-1',
+        elevatorIds: ['T3-PE01'],
+        similarToRules: [
+          {
+            rawText: 'Tower 3 similar to Tower 4 lift.',
+            ruleType: 'SIMILAR_TO',
+            primaryLiftId: null,
+            coveredLiftIds: [],
+          },
+        ],
+      }),
+      makeDiscoveryPage(3, 'CAR_INTERIOR_DRAWING', {
+        sheetCode: 'M-1',
+        drawingNumber: 'T-0009440925-05-10-M-1',
+        elevatorIds: ['T3-PE07'],
+      }),
+      makeDiscoveryPage(4, 'COP_DRAWING', {
+        sheetCode: 'S-1',
+        drawingNumber: 'T-0009440925-06-10-S-1',
+        elevatorIds: ['T3-FE01'],
+      }),
+    ];
+
+    const mapping = proposeProjectMapping(slSheets, approvedSheets);
+    assert.strictEqual(mapping.sheetPairs.length, 4);
+    for (const pair of mapping.sheetPairs) {
+      assert.strictEqual(pair.pairKind, 'EXACT_MATCH', `Expected EXACT_MATCH for ${pair.label}`);
+      assert.deepStrictEqual(pair.slPageNumbers, pair.approvedPageNumbers);
+    }
+    const summary = computeMappingSummary(mapping, new Date().toISOString());
+    assert.strictEqual(summary.similarToLinkCount, 0);
+    assert.strictEqual(summary.unmatchedSlCount, 0);
+    assert.strictEqual(summary.unmatchedApprovedCount, 0);
+  });
 });
 
 describe('GAD-F6 Interactive Mapping REST API', () => {

@@ -342,6 +342,86 @@ print("cc_filter_ok=True")
     const { stdout } = await execFileAsync(pyExe, ['-c', pyCheck, pyDir]);
     assert.ok(stdout.includes('cc_filter_ok=True'));
   });
+
+  it('filters shifted clean CAD text and client approval stamps while retaining genuine additions and SL-side context', async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'kone-f8-shift-'));
+    tempRoots.push(tmpDir);
+    const slPdfPath = path.join(tmpDir, 'sl_shift.pdf');
+    const appPdfPath = path.join(tmpDir, 'app_shift.pdf');
+    const cropsDir = path.join(tmpDir, 'crops');
+
+    const pyExe = path.resolve(process.cwd(), 'python/.venv/Scripts/python.exe');
+    const pyScript = `
+import fitz, sys
+sl_path, app_path = sys.argv[1], sys.argv[2]
+
+sl = fitz.open()
+sp = sl.new_page(width=1190, height=842)
+sp.insert_text((260, 220), "Ceiling level", fontsize=14)
+sp.insert_text((520, 290), "FRD AE", fontsize=14)
+sp.insert_text((260, 440), "FB-9B", fontsize=12)
+sl.save(sl_path)
+
+app = fitz.open()
+ap = app.new_page(width=1190, height=842)
+# Shifted >60px vertically (> 28px margin) without any redline meaning
+ap.insert_text((260, 310), "Ceiling level", fontsize=14)
+# Shifted FRD AE with harmless V checkmark only (must align to SL and filter out)
+ap.insert_text((520, 195), "FRD AE", fontsize=14)
+chk = ap.new_shape()
+chk.draw_line(fitz.Point(540, 174), fitz.Point(547, 181))
+chk.draw_line(fitz.Point(547, 181), fitz.Point(562, 166))
+chk.finish(color=(0.02, 0.02, 0.02), width=2.2)
+chk.commit()
+# Client blue approval stamp in right margin
+ap.insert_text((840, 310), "ECOFIRST 28/10/26", fontsize=13, color=(0.06, 0.25, 0.92))
+# Genuine structural addition in black ink next to FB-9B
+ap.insert_text((260, 460), "Trap door", fontsize=14, color=(0.02, 0.02, 0.02))
+app.save(app_path)
+`;
+    await execFileAsync(pyExe, ['-c', pyScript, slPdfPath, appPdfPath]);
+
+    const worker = new PythonRedlineHunterWorker();
+    const out = await worker.huntRedlines({
+      slPdfPath,
+      approvedPdfPath: appPdfPath,
+      cropsDir,
+      pairs: [
+        {
+          pairId: 'pair-m1',
+          sheetCategory: 'CAR_INTERIOR_DRAWING',
+          sheetCode: 'M-1',
+          elevatorIds: ['T3-FE01'],
+          slPage: { pageNumber: 1, rotationDeg: 0, skewDeg: 0 },
+          approvedPage: { pageNumber: 1, rotationDeg: 0, skewDeg: 0 },
+        },
+      ],
+    });
+
+    assert.ok(out.filteredNoise.some((n) => n.category === 'APPROVAL_STAMP'));
+    assert.ok(out.filteredNoise.some((n) => n.category === 'SHIFTED_CAD_BLOCK'));
+    assert.strictEqual(
+      out.candidates.some((c) => /ceiling\s+level/i.test(c.ocrText)),
+      false,
+      'Shifted Ceiling level label must be suppressed'
+    );
+    assert.strictEqual(
+      out.candidates.some((c) => /frd\s*ae/i.test(c.ocrText)),
+      false,
+      'Shifted FRD AE with verification checkmark must align and be suppressed'
+    );
+    assert.strictEqual(
+      out.candidates.some((c) => /ecofirst/i.test(c.ocrText)),
+      false,
+      'Client approval stamp must be suppressed'
+    );
+    const trap = out.candidates.find((c) => /trap\s*door/i.test(c.ocrText));
+    assert.ok(trap, 'Genuine Trap door addition must be retained');
+    assert.ok(
+      trap.nearestCadContext.some((c) => /FB-9B/i.test(c)),
+      'nearestCadContext must reflect SL crop context rather than duplicating Approved text'
+    );
+  });
 });
 
 describe('GAD-F8 Modular VisionReader Adapter', () => {

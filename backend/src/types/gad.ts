@@ -36,6 +36,9 @@ export type GadSheetCategory =
   | 'LAYOUT_A_SHEET'
   | 'LAYOUT_B_SHEET'
   | 'FLOOR_CHART'
+  | 'LANDING_DRAWING'
+  | 'CAR_INTERIOR_DRAWING'
+  | 'COP_DRAWING'
   | 'UNKNOWN_NEEDS_REVIEW';
 
 export type GadSimilarToRuleType =
@@ -340,7 +343,7 @@ export interface GadRedlineFindingCandidate {
 
 export interface GadRedlineNoiseFilteredItem {
   sourcePage: number;
-  category: 'GRID_BUBBLE' | 'APPROVAL_STAMP' | 'BORDER_FRAME';
+  category: 'GRID_BUBBLE' | 'APPROVAL_STAMP' | 'BORDER_FRAME' | 'SHIFTED_CAD_BLOCK';
   label: string;
   rectNorm: [number, number, number, number];
 }

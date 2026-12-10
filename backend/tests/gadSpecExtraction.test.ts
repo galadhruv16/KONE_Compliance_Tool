@@ -254,6 +254,105 @@ app.save(app_path)
       appFcPage.digitalAnnotations[0].nearestCadContext.some((c) => c.includes('2200 HH'))
     );
   });
+
+  it('discovers L/M/S sheet categories and extracts Description of Items, COP widths, and excludes date DD noise', async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'kone-f7-msl-'));
+    tempRoots.push(tmpDir);
+    const slPdfPath = path.join(tmpDir, 'sl_msl.pdf');
+    const appPdfPath = path.join(tmpDir, 'app_msl.pdf');
+
+    const pyExe = path.resolve(process.cwd(), 'python/.venv/Scripts/python.exe');
+    const pyScript = `
+import fitz, json, pathlib, sys
+sys.path.insert(0, ${JSON.stringify(path.resolve(process.cwd(), 'python'))})
+import sheet_discovery as sd
+import spec_extractor as se
+
+sl_path, app_path = sys.argv[1], sys.argv[2]
+
+def build_msl(path, is_app):
+    doc = fitz.open()
+    # P1: L-1 Landing Drawing
+    p1 = doc.new_page(width=1190, height=842)
+    p1.insert_text((950, 790), "LANDING DRAWING\\nT-0009440925-04-60-L-1", fontsize=9)
+    p1.insert_text((650, 740), "Equipment number: T3-PE01,T3-PE02", fontsize=8)
+    p1.insert_text((180, 620), "DESCRIPTION OF ITEMS", fontsize=9)
+    p1.insert_text((180, 645), "1 Button", fontsize=8)
+    p1.insert_text((310, 645), "Round surface with braille", fontsize=8)
+    p1.insert_text((180, 665), "3 Faceplate", fontsize=8)
+    p1.insert_text((310, 665), "Silver brushed StSt with AFP-ST4AFP", fontsize=8)
+    p1.insert_text((310, 682), "FRD AE", fontsize=8)
+
+    # P2: M-1 Car Interior Drawing (includes 28dd.26 date noise & Trap door)
+    p2 = doc.new_page(width=1190, height=842)
+    p2.insert_text((950, 790), "CAR INTERIOR DRAWING\\nT-0009440925-04-60-M-1", fontsize=9)
+    p2.insert_text((650, 740), "Equipment number: T3-PE01", fontsize=8)
+    p2.insert_text((220, 420), "BB=1700", fontsize=10)
+    p2.insert_text((100, 300), "CH=2600", fontsize=10)
+    p2.insert_text((980, 720), "28dd.26", fontsize=9)
+    p2.insert_text((180, 490), "VIEW A", fontsize=9)
+    p2.insert_text((440, 490), "VIEW B", fontsize=9)
+    p2.insert_text((160, 560), "REFLECTED CEILING PLAN", fontsize=8)
+    if is_app:
+        p2.insert_text((200, 320), "COP", fontsize=9)
+        p2.insert_text((220, 595), "Trap door", fontsize=8)
+    else:
+        p2.insert_text((455, 320), "COP", fontsize=9)
+    p2.insert_text((600, 510), "DESCRIPTION OF ITEMS", fontsize=9)
+    p2.insert_text((600, 530), "5 Side Wall", fontsize=8)
+    p2.insert_text((730, 530), "PP10FT Pure white fine textured Painted steel", fontsize=8)
+    if is_app:
+        p2.insert_text((600, 550), "Refer note *1 marked on T1 document.", fontsize=8)
+
+    # P3: S-1 COP Drawing
+    p3 = doc.new_page(width=1190, height=842)
+    p3.insert_text((950, 790), "COP DRAWING\\nT-0009440925-04-60-S-1", fontsize=9)
+    p3.insert_text((650, 740), "Equipment number: T3-PE01", fontsize=8)
+    p3.insert_text((230, 120), "Main COP", fontsize=9)
+    p3.insert_text((240, 145), "325" if is_app else "225", fontsize=9)
+    p3.insert_text((550, 120), "Ext. COP", fontsize=9)
+    p3.insert_text((560, 145), "325" if is_app else "225", fontsize=9)
+    p3.insert_text((730, 180), "DESCRIPTION OF ITEMS", fontsize=9)
+    p3.insert_text((730, 200), "4 Key switch", fontsize=8)
+    p3.insert_text((840, 200), "ATS C;OCL AF;OCV AF;" if is_app else "ATS C;OCL AF;OCV AF;FRD AE;", fontsize=8)
+    doc.save(path)
+    doc.close()
+
+build_msl(sl_path, False)
+build_msl(app_path, True)
+
+disc_in = pathlib.Path(sl_path).with_name("disc.json")
+disc_in.write_text(json.dumps({
+    "pdfPath": app_path,
+    "originalName": "app_msl.pdf",
+    "pages": [
+        {"pageNumber": 1, "rotationDeg": 0, "skewDeg": 0.0, "pageRole": "DRAWING", "sourceKind": "NATIVE_TEXT"},
+        {"pageNumber": 2, "rotationDeg": 0, "skewDeg": 0.0, "pageRole": "DRAWING", "sourceKind": "NATIVE_TEXT"},
+        {"pageNumber": 3, "rotationDeg": 0, "skewDeg": 0.0, "pageRole": "DRAWING", "sourceKind": "NATIVE_TEXT"},
+    ],
+}), encoding="utf-8")
+disc_out = sd.discover_pages(disc_in)
+cats = [p["sheetCategory"] for p in disc_out["pages"]]
+assert cats == ["LANDING_DRAWING", "CAR_INTERIOR_DRAWING", "COP_DRAWING"], cats
+assert any("Refer note *1" in n for n in disc_out["pages"][1]["exceptionNotes"])
+
+ext = se.extract_project_specs({
+    "slPdfPath": sl_path,
+    "approvedPdfPath": app_path,
+    "slPages": [{"pageNumber": i+1, "sheetCategory": cats[i], "sheetCode": ["L-1","M-1","S-1"][i], "rotationDeg": 0, "skewDeg": 0.0, "elevatorIds": ["T3-PE01"]} for i in range(3)],
+    "approvedPages": [{"pageNumber": i+1, "sheetCategory": cats[i], "sheetCode": ["L-1","M-1","S-1"][i], "rotationDeg": 0, "skewDeg": 0.0, "elevatorIds": ["T3-PE01"]} for i in range(3)],
+})
+app_p2 = ext["approvedPages"][1]
+sl_p2 = ext["slPages"][1]
+assert not any(c["canonicalKey"] == "car_depth_dd" for c in app_p2["dimensionCallouts"]), "Must exclude 28dd.26 date noise"
+assert any(s["canonicalKey"] == "cop_wall_position" and "VIEW A" in s["rawValue"] for s in app_p2["specParams"])
+assert any(s["canonicalKey"] == "cop_wall_position" and "VIEW B" in s["rawValue"] for s in sl_p2["specParams"])
+assert any(s["canonicalKey"] == "ceiling_trap_door" and s["rawValue"] == "Trap door" for s in app_p2["specParams"])
+assert any(s["canonicalKey"] == "cop_main_width_mm" and s["numericValue"] == 325 for s in ext["approvedPages"][2]["specParams"])
+assert any(s["canonicalKey"] == "cop_main_width_mm" and s["numericValue"] == 225 for s in ext["slPages"][2]["specParams"])
+`;
+    await execFileAsync(pyExe, ['-c', pyScript, slPdfPath, appPdfPath]);
+  });
 });
 
 describe('GAD-F7 Extraction Gate & REST API (/api/v1/gads/projects/:id/extract)', () => {

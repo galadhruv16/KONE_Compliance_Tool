@@ -19,7 +19,8 @@ MAX_THUMB_DIM_PX = 340
 def render_page_bgr(page: fitz.Page, max_dim: int = MAX_WORK_DIM_PX) -> np.ndarray:
     rect = page.rect
     max_pt = max(float(rect.width), float(rect.height), 1.0)
-    scale = min(2.0, max_dim / max_pt)
+    max_scale = 4.0 if max_dim > MAX_WORK_DIM_PX else 2.0
+    scale = min(max_scale, max_dim / max_pt)
     pix = page.get_pixmap(matrix=fitz.Matrix(scale, scale), alpha=False)
     arr = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width, pix.n)
     if pix.n == 4:
@@ -31,9 +32,11 @@ def render_page_bgr(page: fitz.Page, max_dim: int = MAX_WORK_DIM_PX) -> np.ndarr
     return bgr
 
 
-def save_thumbnail(img_bgr: np.ndarray, out_path: Path) -> None:
+def save_thumbnail(
+    img_bgr: np.ndarray, out_path: Path, max_dim: int = MAX_THUMB_DIM_PX
+) -> None:
     h, w = img_bgr.shape[:2]
-    scale = min(1.0, MAX_THUMB_DIM_PX / float(max(h, w, 1)))
+    scale = min(1.0, float(max_dim) / float(max(h, w, 1)))
     if scale < 1.0:
         thumb = cv2.resize(
             img_bgr,
@@ -375,19 +378,23 @@ def render_single_normalized_thumb(
     out_png_path: Path,
     rotation_deg: int,
     skew_deg: float,
+    max_dim: Optional[int] = None,
 ) -> Dict[str, Any]:
     if not pdf_path.is_file():
         return {"ok": False, "code": "PDF_FILE_MISSING", "message": "Source PDF missing."}
+
+    target_dim = MAX_THUMB_DIM_PX if max_dim is None else max(340, min(int(max_dim), 3200))
+    work_dim = max(MAX_WORK_DIM_PX, target_dim)
 
     doc = fitz.open(str(pdf_path))
     try:
         if page_number < 1 or page_number > doc.page_count:
             return {"ok": False, "code": "INVALID_PAGE_NUMBER", "message": "Page number out of range."}
         page = doc.load_page(page_number - 1)
-        bgr = render_page_bgr(page, MAX_WORK_DIM_PX)
+        bgr = render_page_bgr(page, work_dim)
         bgr = rotate_bgr_clockwise(bgr, rotation_deg)
         bgr = deskew_bgr(bgr, skew_deg)
-        save_thumbnail(bgr, out_png_path)
+        save_thumbnail(bgr, out_png_path, max_dim=target_dim)
         return {"ok": True, "thumbFilename": out_png_path.name}
     finally:
         doc.close()
@@ -395,15 +402,16 @@ def render_single_normalized_thumb(
 
 def main() -> int:
     if len(sys.argv) >= 2 and sys.argv[1] == "--render-single":
-        if len(sys.argv) != 7:
-            print(json.dumps({"ok": False, "code": "INVALID_ARGS", "message": "Expected 5 args after --render-single"}))
+        if len(sys.argv) not in (7, 8):
+            print(json.dumps({"ok": False, "code": "INVALID_ARGS", "message": "Expected 5 or 6 args after --render-single"}))
             return 0
         pdf_path = Path(os.path.abspath(sys.argv[2]))
         page_num = int(sys.argv[3])
         out_png = Path(os.path.abspath(sys.argv[4]))
         rot_deg = int(sys.argv[5]) % 360
         skew_deg = float(sys.argv[6])
-        print(json.dumps(render_single_normalized_thumb(pdf_path, page_num, out_png, rot_deg, skew_deg)))
+        max_dim = int(sys.argv[7]) if len(sys.argv) == 8 else None
+        print(json.dumps(render_single_normalized_thumb(pdf_path, page_num, out_png, rot_deg, skew_deg, max_dim)))
         return 0
 
     if len(sys.argv) < 3:

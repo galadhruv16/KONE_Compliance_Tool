@@ -91,6 +91,9 @@ const SheetPairMappingSchema = z.object({
     'LAYOUT_A_SHEET',
     'LAYOUT_B_SHEET',
     'FLOOR_CHART',
+    'LANDING_DRAWING',
+    'CAR_INTERIOR_DRAWING',
+    'COP_DRAWING',
     'UNKNOWN_NEEDS_REVIEW',
   ]),
   label: z.string().trim().max(160),
@@ -917,24 +920,32 @@ export function createGadWorkspacesController(
 
         const variantParam = req.query.variant;
         const variant = variantParam === undefined ? 'raw' : String(variantParam);
-        if (variant !== 'raw' && variant !== 'normalized') {
+        if (variant !== 'raw' && variant !== 'normalized' && variant !== 'hires') {
           res.status(400).json({
             success: false,
             error: {
               code: 'INVALID_THUMB_VARIANT',
-              message: 'Thumbnail variant must be "raw" or "normalized".',
+              message: 'Thumbnail variant must be "raw", "normalized", or "hires".',
             },
           });
           return;
         }
 
         const pageNumber = Number(req.params.pageNumber);
-        const thumbPath = await store.resolveThumbnailPath(
-          req.params.projectId,
-          rawSlot as GadPdfSlotKey,
-          pageNumber,
-          variant
-        );
+        const thumbPath =
+          variant === 'hires'
+            ? await store.ensureHiResPageImage(
+                req.params.projectId,
+                rawSlot as GadPdfSlotKey,
+                pageNumber,
+                triageWorker
+              )
+            : await store.resolveThumbnailPath(
+                req.params.projectId,
+                rawSlot as GadPdfSlotKey,
+                pageNumber,
+                variant
+              );
         if (!thumbPath) {
           res.status(404).json({
             success: false,
@@ -947,7 +958,10 @@ export function createGadWorkspacesController(
         }
 
         res.setHeader('Content-Type', 'image/png');
-        res.setHeader('Cache-Control', 'no-store');
+        res.setHeader(
+          'Cache-Control',
+          req.query.v ? 'private, max-age=600' : 'no-store'
+        );
         res.sendFile(thumbPath);
       } catch (err) {
         if (handleKnownWorkspaceError(err, req, res)) return;

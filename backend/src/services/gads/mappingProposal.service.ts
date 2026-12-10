@@ -13,6 +13,9 @@ const CATEGORY_DISPLAY: Record<GadSheetCategory, string> = {
   LAYOUT_A_SHEET: 'Authority Approval (A-Sheet)',
   LAYOUT_B_SHEET: 'Builder Layout (B-Sheet)',
   FLOOR_CHART: 'Floor Chart Schedule',
+  LANDING_DRAWING: 'Landing Drawing (L-Sheet)',
+  CAR_INTERIOR_DRAWING: 'Car Interior Drawing (M-Sheet)',
+  COP_DRAWING: 'COP Drawing (S-Sheet)',
   UNKNOWN_NEEDS_REVIEW: 'Unclassified Drawing Sheet',
 };
 
@@ -185,6 +188,13 @@ export function proposeProjectMapping(
       }
 
       let score = 50; // same sheetCategory
+      if (
+        sl.drawingNumber &&
+        app.drawingNumber &&
+        sl.drawingNumber.trim().toUpperCase() === app.drawingNumber.trim().toUpperCase()
+      ) {
+        score += 80;
+      }
       const slCode = normalizeBaseSheetCode(sl.sheetCode);
       const appCode = normalizeBaseSheetCode(app.sheetCode);
       if (slCode && appCode && slCode === appCode) {
@@ -194,7 +204,10 @@ export function proposeProjectMapping(
         score += 10;
       }
       score += liftCheck.overlap.length * 20;
-      if (app.similarToRules.length > 0 || sl.similarToRules.length > 0) {
+      const hasActionableSimilarRule =
+        app.similarToRules.some((r) => r.coveredLiftIds.length > 0) ||
+        sl.similarToRules.some((r) => r.coveredLiftIds.length > 0);
+      if (hasActionableSimilarRule) {
         score += 15;
       }
 
@@ -202,7 +215,7 @@ export function proposeProjectMapping(
         sl,
         app,
         score,
-        hasSimilarRule: app.similarToRules.length > 0 || sl.similarToRules.length > 0,
+        hasSimilarRule: hasActionableSimilarRule,
       });
     }
   }

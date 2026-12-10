@@ -34,12 +34,14 @@ backend/python/.venv/
 __pycache__/
 *.pyc
 
-# Environment variables
+# Environment variables (keep only .env.example templates tracked)
 .env
-.env.local
-.env.development.local
-.env.test.local
-.env.production.local
+.env.*
+backend/.env*
+frontend/.env*
+!.env.example
+!backend/.env.example
+!frontend/.env.example
 
 # OS files
 .DS_Store
@@ -54,27 +56,24 @@ Thumbs.db
 *.sln
 *.sw?
 
-# Confidential Customer & Engineering Documents / Drawings (NEVER commit or publish)
+# Private Documentation, Uploads, Workspaces & Confidential Customer/Engineering Files (NEVER commit or publish)
+Docs/
+docs/
+uploads/
+backend/uploads/
 drawings/
 workspaces/
 backend/workspaces/
-Docs/GodrejReserve/
-Docs/ManoraApprovedDrawingLatest/
-Docs/redpenSLlayouts1/
-Docs/SDS Juhu avalon redpen/
-Docs/KONE_Internship_Review_Office_V2.pptx
-Docs/*/
+reports/
 *.pdf
 *.xlsx
 *.xls
 *.xlsm
+*.csv
+*.docx
+*.doc
 *.dwg
 *.dxf
 *.pptx
 *.ppt
 *.zip
-Docs/**/*.png
-Docs/**/*.jpg
-Docs/**/*.jpeg
-Docs/**/*.tif
-Docs/**/*.tiff

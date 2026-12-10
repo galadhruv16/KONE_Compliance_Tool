@@ -313,7 +313,31 @@ d2.save(sys.argv[2]); d2.close()
     assert.strictEqual(normThumbRes.headers['content-type'], 'image/png');
     assert.strictEqual(normThumbRes.body.subarray(0, 4).toString('hex'), '89504e47');
 
-    // Manual override: restore skipped admin page + manually rotate Page 2
+    // Fetch on-demand cached Hi-Res preview (2600px max dimension) and verify PNG resolution
+    const hiresThumbRes = await request(app).get(
+      `/api/v1/gads/projects/${created.projectId}/files/approved/pages/2/thumbnail?variant=hires&v=test1`
+    );
+    assert.strictEqual(hiresThumbRes.status, 200);
+    assert.strictEqual(hiresThumbRes.headers['content-type'], 'image/png');
+    assert.match(String(hiresThumbRes.headers['cache-control']), /max-age=600/);
+    assert.strictEqual(hiresThumbRes.body.subarray(0, 4).toString('hex'), '89504e47');
+    const hiresW = hiresThumbRes.body.readUInt32BE(16);
+    const hiresH = hiresThumbRes.body.readUInt32BE(20);
+    assert.ok(
+      Math.max(hiresW, hiresH) >= 1200,
+      `Expected hi-res PNG dimension >= 1200px, got ${hiresW}x${hiresH}`
+    );
+
+    const hiresCachedPath = path.join(
+      tempRoot,
+      created.projectId,
+      'pages',
+      'approved_hires',
+      'page_0002.png'
+    );
+    await fs.access(hiresCachedPath);
+
+    // Manual override: restore skipped admin page + manually rotate Page 2 (invalidates hires cache)
     const overrideRes = await request(app)
       .patch(`/api/v1/gads/projects/${created.projectId}/triage`)
       .send({ slot: 'approvedPdf', pageNumber: 1, manualOverride: 'INCLUDE' });
@@ -329,6 +353,7 @@ d2.save(sys.argv[2]); d2.close()
       rotateRes.body.data.project.files.approvedPdf.triage[1].effectiveRotationDeg,
       90
     );
+    await assert.rejects(fs.access(hiresCachedPath));
 
     // Replacing SL PDF clears prior triage state cleanly
     const replaceRes = await request(app)

@@ -2,7 +2,12 @@ import React, { useMemo, useState } from 'react';
 import {
   GadProjectRedlineData,
   getGadRedlineCropUrl,
+  getGadThumbnailUrl,
 } from '../services/gadApi.js';
+import {
+  HighResProofViewerModal,
+  ProofPaneSource,
+} from './HighResProofViewerModal.js';
 
 export interface GadRedlineGalleryPanelProps {
   projectId: string;
@@ -22,7 +27,13 @@ export const GadRedlineGalleryPanel: React.FC<GadRedlineGalleryPanelProps> = ({
   onReHunt,
 }) => {
   const [filter, setFilter] = useState<RedlineFilter>('ALL');
-  const [zoomedCrop, setZoomedCrop] = useState<{ title: string; url: string } | null>(null);
+  const [zoomViewer, setZoomViewer] = useState<{
+    title: string;
+    subtitle?: string;
+    leftPane?: ProofPaneSource | null;
+    rightPane?: ProofPaneSource | null;
+    initialFocusPane?: 'split' | 'left' | 'right';
+  } | null>(null);
 
   const visibleCandidates = useMemo(() => {
     if (filter === 'COLOR_INK') {
@@ -154,6 +165,53 @@ export const GadRedlineGalleryPanel: React.FC<GadRedlineGalleryPanelProps> = ({
             const slUrl = cand.slCropFilename
               ? getGadRedlineCropUrl(projectId, cand.slCropFilename, cacheVersion)
               : null;
+            const appFullHiRes = getGadThumbnailUrl(
+              projectId,
+              'approved',
+              cand.approvedPageNumber,
+              cacheVersion,
+              'hires'
+            );
+            const slFullHiRes = cand.slPageNumber
+              ? getGadThumbnailUrl(projectId, 'sl', cand.slPageNumber, cacheVersion, 'hires')
+              : null;
+
+            const openCandViewer = (focusPane: 'split' | 'left' | 'right') => {
+              setZoomViewer({
+                title: `${cand.findingId.toUpperCase()} — ${
+                  cand.detectorKind === 'COLOR_INK_HSV'
+                    ? `Color Ink (${cand.inkColor ?? 'INK'})`
+                    : 'Black Cross-Out / Structural'
+                }`,
+                subtitle: `Approved p${cand.approvedPageNumber}${
+                  cand.slPageNumber ? ` ↔ SL p${cand.slPageNumber}` : ''
+                }${cand.sheetCode ? ` • ${cand.sheetCode}` : ''}`,
+                leftPane: slUrl
+                  ? {
+                      label: `Supply-Line Crop (p.${cand.slPageNumber ?? '—'})`,
+                      src: slUrl,
+                      ...(slFullHiRes
+                        ? {
+                            altSrc: slFullHiRes,
+                            altLabel: `Supply-Line Full Hi-Res Sheet (p.${cand.slPageNumber})`,
+                          }
+                        : {}),
+                    }
+                  : slFullHiRes
+                    ? {
+                        label: `Supply-Line Full Hi-Res Sheet (p.${cand.slPageNumber})`,
+                        src: slFullHiRes,
+                      }
+                    : null,
+                rightPane: {
+                  label: `Customer-Approved Crop (p.${cand.approvedPageNumber})`,
+                  src: appUrl,
+                  altSrc: appFullHiRes,
+                  altLabel: `Customer-Approved Full Hi-Res Sheet (p.${cand.approvedPageNumber})`,
+                },
+                initialFocusPane: focusPane,
+              });
+            };
 
             return (
               <div key={cand.findingId} style={styles.findingCard}>
@@ -191,12 +249,7 @@ export const GadRedlineGalleryPanel: React.FC<GadRedlineGalleryPanelProps> = ({
                       <button
                         type="button"
                         style={styles.cropBtn}
-                        onClick={() =>
-                          setZoomedCrop({
-                            title: `${cand.findingId.toUpperCase()} • Supply-Line Page ${cand.slPageNumber}`,
-                            url: slUrl,
-                          })
-                        }
+                        onClick={() => openCandViewer('split')}
                       >
                         <img src={slUrl} alt={`SL Crop ${cand.findingId}`} style={styles.cropImg} />
                       </button>
@@ -210,12 +263,7 @@ export const GadRedlineGalleryPanel: React.FC<GadRedlineGalleryPanelProps> = ({
                     <button
                       type="button"
                       style={styles.cropBtn}
-                      onClick={() =>
-                        setZoomedCrop({
-                          title: `${cand.findingId.toUpperCase()} • Approved Page ${cand.approvedPageNumber}`,
-                          url: appUrl,
-                        })
-                      }
+                      onClick={() => openCandViewer('split')}
                     >
                       <img src={appUrl} alt={`Approved Crop ${cand.findingId}`} style={styles.cropImg} />
                     </button>
@@ -244,27 +292,15 @@ export const GadRedlineGalleryPanel: React.FC<GadRedlineGalleryPanelProps> = ({
         </div>
       )}
 
-      {zoomedCrop && (
-        <div
-          style={styles.modalBackdrop}
-          onClick={() => setZoomedCrop(null)}
-          role="dialog"
-          aria-modal="true"
-        >
-          <div style={styles.modalCard} onClick={(e) => e.stopPropagation()}>
-            <div style={styles.modalHeader}>
-              <strong>{zoomedCrop.title}</strong>
-              <button
-                type="button"
-                style={styles.modalCloseBtn}
-                onClick={() => setZoomedCrop(null)}
-              >
-                Close
-              </button>
-            </div>
-            <img src={zoomedCrop.url} alt={zoomedCrop.title} style={styles.modalImg} />
-          </div>
-        </div>
+      {zoomViewer && (
+        <HighResProofViewerModal
+          title={zoomViewer.title}
+          subtitle={zoomViewer.subtitle}
+          leftPane={zoomViewer.leftPane}
+          rightPane={zoomViewer.rightPane}
+          initialFocusPane={zoomViewer.initialFocusPane}
+          onClose={() => setZoomViewer(null)}
+        />
       )}
     </section>
   );
@@ -458,38 +494,4 @@ const styles: Record<string, React.CSSProperties> = {
   },
   ocrText: { fontSize: 13, fontWeight: 600, color: '#0F172A' },
   reviewNote: { marginTop: 4, fontSize: 11, color: '#B45309' },
-  modalBackdrop: {
-    position: 'fixed',
-    inset: 0,
-    backgroundColor: 'rgba(15, 23, 42, 0.72)',
-    display: 'flex',
-    alignItems: 'center',
-    justifyContent: 'center',
-    zIndex: 1000,
-    padding: 20,
-  },
-  modalCard: {
-    backgroundColor: '#FFFFFF',
-    borderRadius: 12,
-    maxWidth: '90vw',
-    maxHeight: '90vh',
-    display: 'flex',
-    flexDirection: 'column',
-    overflow: 'hidden',
-  },
-  modalHeader: {
-    display: 'flex',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    padding: '12px 16px',
-    borderBottom: '1px solid #E2E8F0',
-  },
-  modalCloseBtn: {
-    border: '1px solid #CBD5E1',
-    backgroundColor: '#F8FAFC',
-    borderRadius: 6,
-    padding: '4px 10px',
-    cursor: 'pointer',
-  },
-  modalImg: { maxWidth: '86vw', maxHeight: '78vh', objectFit: 'contain', padding: 12 },
 };

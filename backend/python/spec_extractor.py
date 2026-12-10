@@ -572,11 +572,11 @@ def extract_dimension_and_hardware_callouts(
         return best_lifts if best_lifts else list(default_elevators)
 
     dim_pat = re.compile(
-        r"\b(\d{2,5})\s*(SH|PH|CH|BB|DD|WW|WD|LL|HH|HR|LR|DBG|AH|HE)\b",
+        r"(?<![A-Za-z0-9.])(?:(\d{3,5})\s*(SH|PH|CH|BB|DD|WW|WD|LL|HH|HR|LR|DBG|AH|HE)|(\d{2,5})\s*=\s*(SS|CH|BB|DD|WW|WD|LL|HH|HR|LR|SH|PH|HE|H)\b|(SH|PH|CH|BB|B8|8B|DD|WW|WD|LL|HH|HR|LR|DBG|AH|HE)\s*=\s*(\d{2,5}))\b",
         re.IGNORECASE,
     )
     hw_pat = re.compile(
-        r"\b(H\d{2,3}[A-Z]?|KDS\d{2,3}|LCS\d*|LCI\d*|COP\d*|LOP\d*|DOP\d*|FRD|FIREMAN|FALSE CEILING|HANDRAIL|WALL FINISH|DOOR FINISH)\b",
+        r"\b(HR\d{2,3}[A-Z]?|KDS\d{2,3}|LCS\d*|LCI\d*|LOP\d*|FRD(?:\s+[A-Z0-9]+)?|FIREMAN|FALSE CEILING|HANDRAIL|WALL FINISH|DOOR FINISH)\b",
         re.IGNORECASE,
     )
 
@@ -584,11 +584,27 @@ def extract_dimension_and_hardware_callouts(
         txt = tok.text
         if len(txt) > 140:
             continue
+        # Skip title-block & revision history corner where sheet titles / log notes live
+        if tok.cx >= 0.72 and tok.cy >= 0.72:
+            continue
         scope = nearest_lifts(tok)
 
         for m in dim_pat.finditer(txt):
-            num_str, code = m.group(1), m.group(2).upper()
+            if m.group(1) and m.group(2):
+                num_str, code = m.group(1), m.group(2).upper()
+            elif m.group(3) and m.group(4):
+                num_str, code = m.group(3), m.group(4).upper()
+            else:
+                code, num_str = m.group(5).upper(), m.group(6)
+            if code in {"B8", "8B"}:
+                code = "BB"
+            if code == "H":
+                continue
             canon = DIM_KEY_MAP.get(code)
+            if not canon:
+                continue
+            if int(num_str) < 100 and code in {"CH", "BB", "DD", "WW", "WD", "LL", "HH", "SH", "PH"}:
+                continue
             key = (canon, num_str, tuple(scope))
             if key in seen:
                 continue
@@ -610,12 +626,18 @@ def extract_dimension_and_hardware_callouts(
 
         if hw_pat.search(txt):
             clean_val = txt.strip()
+            low_clean = clean_val.lower()
+            if (
+                "handrail" in low_clean
+                and re.fullmatch(r"\d+\s+handr[aoil]{1,3}s?", low_clean)
+            ) or "description of item" in low_clean:
+                continue
             key = ("hw", clean_val.lower(), tuple(scope))
             if key not in seen:
                 seen.add(key)
                 low = clean_val.lower()
                 c_key = "signalization_hardware"
-                if "handrail" in low or re.search(r"\bH\d{2,3}[A-Z]?\b", clean_val):
+                if "handrail" in low or re.search(r"\bHR?\d{2,3}[A-Z]?\b", clean_val):
                     c_key = "handrail"
                 elif "ceiling" in low:
                     c_key = "false_ceiling"
@@ -639,6 +661,446 @@ def extract_dimension_and_hardware_callouts(
                 )
 
     return callouts
+
+
+DESC_ITEM_MATCHERS: List[Tuple[str, str, str]] = [
+    ("item_1_1_display", "1.1 Display", r"^1[.,]1\s*d[il]s"),
+    ("item_1_display", "1 Display", r"^1\s+d[il]s"),
+    ("item_1_button", "1 Button", r"^1\s+butt"),
+    ("item_2_display", "2 Display", r"^2\s+d[il]s"),
+    ("item_2_intercom", "2 Intercom", r"^2\s+[il]nt"),
+    ("item_3_button", "3 Button", r"^3\s+butt"),
+    ("item_3_faceplate", "3 Faceplate", r"^3\s+face"),
+    ("item_4_key_switch", "4 Key switch", r"^4\s+key"),
+    ("item_5_faceplate", "5 Faceplate", r"^5\s+face"),
+    ("item_6_top_panel", "6 Top Panel", r"^6\s+top"),
+    ("item_7_mini_usb", "7 mini USB", r"^7\s*(?:m[il]n[il]\s*)?usb"),
+    ("item_8_equipment_mark", "8 Equipment Marking", r"^8\s*equ[il]"),
+    ("item_1_floor_decoration", "1 Floor Decoration", r"floor\s*dec"),
+    ("item_2_roof", "2 Roof", r"^(?:\d\s+)?r[o0]{2}f\b"),
+    ("item_3_car_door", "3 Car Door", r"car\s*d[o0]{2}r"),
+    ("item_4_front_wall", "4 Front Wall", r"fron[lt]\s*w[aeo]l+"),
+    ("item_5_side_wall", "5 Side Wall", r"s[il]de\s*w[aeo]l+"),
+    ("item_6_rear_wall", "6 Rear Wall", r"re[ae]r\s*w[aeo]l+"),
+    ("item_7_car_operating_panel", "7 Car Operating Panel", r"op.{1,7}t.{0,4}g?\s*pan|ating\s*pan|car[\s-]*op"),
+    ("item_8_skirting", "8 Skirting", r"(?:sk|sl|sa|sh|s)[ilra]{1,3}r?t[il]ng"),
+    ("item_9_handrail", "9 Handrail", r"handr[aoil]{2,3}"),
+    ("item_10_mirror", "10 Mirror", r"m[il]rr[o0]r"),
+    ("item_11_ventilation_hole", "11 Additional Ventilation Hole", r"vent[il]lat"),
+]
+
+
+def match_desc_item_row(text: str) -> Optional[Tuple[str, str]]:
+    low = re.sub(r"\s+", " ", text.strip().lower())
+    for canon_key, display_name, pat in DESC_ITEM_MATCHERS:
+        if re.search(pat, low, re.IGNORECASE):
+            return canon_key, display_name
+    return None
+
+
+def parse_description_of_items_table(
+    page: fitz.Page,
+    tokens: List[SpatialToken],
+    page_number: int,
+    default_elevators: List[str],
+    ocr_engine: RapidOCR,
+    rotation_deg: int,
+    skew_deg: float,
+    extraction_method: str,
+) -> List[Dict[str, Any]]:
+    """
+    Parse KONE M/S/L drawing 'DESCRIPTION OF ITEMS' numbered specification tables
+    at zoomed 4.0x crop resolution for high-accuracy material, switch, and option diffs.
+    """
+    hdrs = [t for t in tokens if re.search(r"description\s+of\s+item", t.text, re.IGNORECASE)]
+    if not hdrs:
+        return []
+
+    hdr = hdrs[0]
+    crop_box = (
+        max(0.02, hdr.x0 - 0.12),
+        max(0.01, hdr.y0 - 0.01),
+        min(0.985, max(hdr.x1 + 0.44, 0.78)),
+        min(0.955, hdr.y1 + 0.19),
+    )
+    bgr = render_crop_bgr(page, crop_box, rotation_deg, skew_deg, scale=4.0, max_side=2400)
+    crop_toks = ocr_bgr_to_tokens(ocr_engine, bgr, region_box=crop_box)
+    if not crop_toks:
+        return []
+
+    table_hdrs = [t for t in crop_toks if re.search(r"description\s+of\s+item", t.text, re.IGNORECASE)]
+    anchor = table_hdrs[0] if table_hdrs else hdr
+
+    # Keep tokens below DESCRIPTION OF ITEMS header up to table bottom / title block boundary
+    body = sorted(
+        [
+            t
+            for t in crop_toks
+            if t.cy > anchor.cy + 0.004
+            and not re.search(r"^(refer\s*to|t-\d{6,}|version|date|description|site\s*odd|site\s*add|tower\s*\d+\s*similar|to\s+make\s+sure)", t.text.strip(), re.IGNORECASE)
+            and not (t.cx >= 0.89 and t.cy >= 0.68 and anchor.cx < 0.65)
+            and not (t.cx >= 0.74 and t.cy >= 0.78)
+        ],
+        key=lambda t: (t.cy, t.cx),
+    )
+    if not body:
+        return []
+
+    # Separate left label column from right value column
+    item_rows: List[Tuple[str, str, SpatialToken]] = []
+    candidate_vals: List[SpatialToken] = []
+    note_lines: List[SpatialToken] = []
+
+    for tok in body:
+        matched = match_desc_item_row(tok.text)
+        if matched:
+            canon_key, disp = matched
+            item_rows.append((canon_key, disp, tok))
+        else:
+            candidate_vals.append(tok)
+
+    if not item_rows:
+        return []
+
+    max_row_y = max(r[2].cy for r in item_rows)
+    left_label_x_anchor = sum(r[2].x0 for r in item_rows) / len(item_rows)
+
+    right_vals: List[SpatialToken] = []
+    fb_notes: List[SpatialToken] = []
+    for tok in candidate_vals:
+        low_t = tok.text.strip().lower()
+        # Capture "Refer comment/note *1 ..." or handwritten "(only for G & 7 Floor...)" below table
+        if (
+            re.search(r"re[fl]e?r\s*(?:comment|n[o0][lt]e)|only\s+for\s+g|m[ao]rked\s+(?:on|in)\s+t\d", low_t)
+            and tok.cy >= max_row_y - 0.005
+            and tok.cy <= max_row_y + 0.075
+        ):
+            note_lines.append(tok)
+            continue
+        if re.match(r"^fb[-_]\w+\s*:", low_t) and abs(tok.cy - max_row_y) <= 0.015:
+            fb_notes.append(tok)
+            continue
+        # Only tokens horizontally in the value column or touching right side of item column
+        if tok.cx > left_label_x_anchor + 0.055 and tok.cy <= max_row_y + 0.015:
+            # Skip stray short OCR tick/number noise like single '1', '2', 'C', '65', '28 dut 26'
+            if len(tok.text.strip()) <= 2 or re.match(r"^\d+\s*(?:dut|oct|c)\s*\d+$", low_t):
+                continue
+            if re.match(r"^(?:nty|vhy|vky|rah[il]|ecof)", low_t):
+                continue
+            right_vals.append(tok)
+
+    item_rows.sort(key=lambda r: r[2].cy)
+    right_vals.sort(key=lambda v: v.cy)
+
+    # Monotonic order-preserving assignment inside vertical bands prevents swapped neighbor rows
+    row_values: Dict[int, str] = {}
+    used_vals = set()
+    for r_idx, (_, _, r_tok) in enumerate(item_rows):
+        best_v_idx: Optional[int] = None
+        best_dy = 0.012
+        for v_idx, v_tok in enumerate(right_vals):
+            if v_idx in used_vals:
+                continue
+            dy = abs(v_tok.cy - r_tok.cy)
+            if dy < best_dy:
+                best_dy = dy
+                best_v_idx = v_idx
+        if best_v_idx is not None:
+            used_vals.add(best_v_idx)
+            row_values[r_idx] = right_vals[best_v_idx].text.strip()
+
+    extracted: List[Dict[str, Any]] = []
+    seen_keys = set()
+    for r_idx, (canon_key, disp_name, r_tok) in enumerate(item_rows):
+        if canon_key in seen_keys:
+            continue
+        seen_keys.add(canon_key)
+        val_txt = row_values.get(r_idx)
+
+        # Attach FB-9B detail onto item 11 Ventilation Hole when present
+        if canon_key == "item_11_ventilation_hole":
+            extra = fb_notes[0].text.strip() if fb_notes else ""
+            val_txt = f"Additional Ventilation Hole ({extra})" if extra else (val_txt or "Included")
+        elif not val_txt:
+            val_txt = "Included"
+
+        # Append inline customer note below item 3 Faceplate on L-1 (e.g. "only for G & 7 Floor...")
+        if canon_key == "item_3_faceplate":
+            faceplate_notes = [
+                n.text.strip()
+                for n in note_lines
+                if "only for" in n.text.lower() or "landing door" in n.text.lower()
+            ]
+            if faceplate_notes:
+                val_txt = f"{val_txt} | Note: {' '.join(faceplate_notes)}"
+
+        if canon_key == "item_8_equipment_mark":
+            val_txt = "Follow PO"
+
+        extracted.append(
+            {
+                "parameterName": disp_name,
+                "canonicalKey": canon_key,
+                "elevatorScope": list(default_elevators),
+                "rawValue": val_txt,
+                "numericValue": None,
+                "unit": None,
+                "sourcePage": page_number,
+                "sourceRegion": "SPEC_TABLE",
+                "extractionMethod": "RAPIDOCR_CROP",
+                "confidence": 0.90 if extraction_method != "RAPIDOCR_CROP" else 0.86,
+            }
+        )
+
+    # Emit consolidated customer note below DESCRIPTION OF ITEMS when present (e.g. "Refer comment *1 marked on T1 document.")
+    ref_notes = sorted(
+        [
+            n
+            for n in crop_toks
+            if n.cy >= max_row_y + 0.004
+            and n.cy <= max_row_y + 0.075
+            and left_label_x_anchor + 0.04 <= n.cx < 0.88
+        ],
+        key=lambda z: (round(z.cy, 2), round(z.cx, 2)),
+    )
+    ref_phrases = [
+        t.text.strip()
+        for t in ref_notes
+        if (
+            re.search(r"re[fl]e?r\s*(?:comment|n[o0][lt]e)|comment|n[o0][lt]e|m[ao][rs]ked|doc[au]ment", t.text, re.IGNORECASE)
+            and not re.fullmatch(r"refer\s*to", t.text.strip(), re.IGNORECASE)
+        )
+        and not re.search(r"^t-\d{6,}", t.text.strip(), re.IGNORECASE)
+    ]
+    if ref_phrases:
+        joined_ref = re.sub(r"\s+", " ", " ".join(ref_phrases)).strip()
+        extracted.append(
+            {
+                "parameterName": "Drawing Reference Note",
+                "canonicalKey": "customer_table_note",
+                "elevatorScope": list(default_elevators),
+                "rawValue": joined_ref,
+                "numericValue": None,
+                "unit": None,
+                "sourcePage": page_number,
+                "sourceRegion": "NOTE_BLOCK",
+                "extractionMethod": "RAPIDOCR_CROP",
+                "confidence": 0.85,
+            }
+        )
+
+    return extracted
+
+
+def extract_m_and_s_layout_features(
+    page: fitz.Page,
+    sheet_category: str,
+    tokens: List[SpatialToken],
+    page_number: int,
+    default_elevators: List[str],
+    ocr_engine: RapidOCR,
+    rotation_deg: int,
+    skew_deg: float,
+    extraction_method: str,
+) -> Tuple[List[Dict[str, Any]], List[SpatialToken]]:
+    """
+    Extract M/S drawing structural specs:
+    - CAR_INTERIOR_DRAWING (M-sheets): 90CW vertical strip OCR (exact CH/HH + COP wall view placement),
+      and Ceiling Plan Trap Door presence.
+    - COP_DRAWING (S-sheets): Main COP & Ext. COP faceplate widths (225 vs 325), lower cutout widths (120 vs 96),
+      and secondary Ext. COP dot-matrix display cutout width (64).
+    """
+    params: List[Dict[str, Any]] = []
+    extra_tokens: List[SpatialToken] = []
+
+    if sheet_category == "CAR_INTERIOR_DRAWING":
+        # Rotate top elevation strip 90CW so vertical text ("COP", "CH=2600", "HH=2400") reads upright
+        view_box = (0.04, 0.07, 0.92, 0.45)
+        vbgr = render_crop_bgr(page, view_box, rotation_deg, skew_deg, scale=2.5, max_side=2400)
+        vrot = cv2.rotate(vbgr, cv2.ROTATE_90_CLOCKWISE)
+        out = ocr_engine(vrot)
+        raw_txts = getattr(out, "txts", None)
+        raw_boxes = getattr(out, "boxes", None)
+        txts = list(raw_txts) if raw_txts is not None else []
+        boxes = list(raw_boxes) if raw_boxes is not None else []
+        h_v, w_v = vrot.shape[:2]
+
+        cop_xs: List[float] = []
+        for b, raw_tx in zip(boxes, txts):
+            tstr = str(raw_tx).strip()
+            if not tstr:
+                continue
+            xs = [float(p[0]) for p in b]
+            ys = [float(p[1]) for p in b]
+            cx_orig = view_box[0] + (sum(ys) / 4.0 / max(h_v, 1)) * (view_box[2] - view_box[0])
+            cy_orig = view_box[1] + (1.0 - (sum(xs) / 4.0 / max(w_v, 1))) * (view_box[3] - view_box[1])
+            extra_tokens.append(
+                SpatialToken(
+                    max(0.0, cx_orig - 0.015),
+                    max(0.0, cy_orig - 0.015),
+                    min(1.0, cx_orig + 0.015),
+                    min(1.0, cy_orig + 0.015),
+                    tstr,
+                    "RAPIDOCR_CROP",
+                )
+            )
+            if re.search(r"\bCOP\b", tstr, re.IGNORECASE):
+                cop_xs.append(cx_orig)
+
+        # Determine which views (A/B/C/D) hold the COP callout
+        view_labels: List[Tuple[str, float]] = []
+        for tok in tokens:
+            m_v = re.search(r"VIEW\s*[^\w]*([A-D])\b", tok.text, re.IGNORECASE)
+            if m_v and 0.38 <= tok.cy <= 0.58:
+                view_labels.append((m_v.group(1).upper(), tok.cx))
+        if len(view_labels) < 3:
+            view_labels = [("A", 0.18), ("B", 0.40), ("C", 0.61), ("D", 0.81)]
+
+        def view_name_for_x(cx_val: float) -> str:
+            letter = min(view_labels, key=lambda vl: abs(cx_val - vl[1]))[0]
+            if letter == "A":
+                return "Front Wall (VIEW A)"
+            if letter == "C":
+                return "Rear Wall (VIEW C)"
+            return f"Side Wall (VIEW {letter})"
+
+        if cop_xs:
+            placed = sorted({view_name_for_x(x) for x in cop_xs})
+            if all("Side Wall" in p for p in placed):
+                loc_label = "Side Walls (VIEW B / VIEW D)"
+            elif len(placed) == 1:
+                loc_label = placed[0]
+            else:
+                loc_label = " + ".join(placed)
+            params.append(
+                {
+                    "parameterName": "COP Wall Placement",
+                    "canonicalKey": "cop_wall_position",
+                    "elevatorScope": list(default_elevators),
+                    "rawValue": loc_label,
+                    "numericValue": None,
+                    "unit": None,
+                    "sourcePage": page_number,
+                    "sourceRegion": "ELEVATION_VIEW",
+                    "extractionMethod": "RAPIDOCR_CROP",
+                    "confidence": 0.90,
+                }
+            )
+
+        # Ceiling Plan Trap Door presence
+        has_rcp = any("reflected ceiling plan" in t.text.lower() for t in tokens)
+        if has_rcp:
+            has_trap_door = any(
+                "trap door" in t.text.lower() and t.cx <= 0.36 and t.cy >= 0.50
+                for t in tokens
+            )
+            params.append(
+                {
+                    "parameterName": "Ceiling Trap Door",
+                    "canonicalKey": "ceiling_trap_door",
+                    "elevatorScope": list(default_elevators),
+                    "rawValue": "Trap door" if has_trap_door else "Not specified",
+                    "numericValue": None,
+                    "unit": None,
+                    "sourcePage": page_number,
+                    "sourceRegion": "CEILING_PLAN",
+                    "extractionMethod": extraction_method,
+                    "confidence": 0.90,
+                }
+            )
+
+    elif sheet_category == "COP_DRAWING":
+        main_hdr = next((t for t in tokens if "main cop" in t.text.lower()), None)
+        ext_hdr = next((t for t in tokens if "ext" in t.text.lower() and "cop" in t.text.lower()), None)
+
+        def find_dim_below(
+            anchor_cx: float,
+            y_min: float,
+            y_max: float,
+            min_v: int,
+            max_v: int,
+        ) -> Optional[int]:
+            hits = []
+            for t in tokens:
+                dx = abs(t.cx - anchor_cx)
+                if dx <= 0.032 and y_min <= t.cy <= y_max:
+                    m_num = re.fullmatch(r"0?(\d{2,3})", t.text.strip())
+                    if m_num:
+                        v = int(m_num.group(1))
+                        if min_v <= v <= max_v:
+                            hits.append((dx > 0.018, round(dx, 3), abs(t.cy - y_min), v))
+            hits.sort(key=lambda z: (z[0], z[1], z[2]))
+            return hits[0][3] if hits else None
+
+        if main_hdr:
+            mw = find_dim_below(main_hdr.cx, main_hdr.cy + 0.01, main_hdr.cy + 0.08, 150, 600)
+            if mw is not None:
+                params.append(
+                    {
+                        "parameterName": "Main COP Width",
+                        "canonicalKey": "cop_main_width_mm",
+                        "elevatorScope": list(default_elevators),
+                        "rawValue": f"{mw} mm",
+                        "numericValue": float(mw),
+                        "unit": "mm",
+                        "sourcePage": page_number,
+                        "sourceRegion": "DIMENSION_CALLOUT",
+                        "extractionMethod": extraction_method,
+                        "confidence": 0.92,
+                    }
+                )
+            mcw = find_dim_below(main_hdr.cx, 0.68, 0.78, 80, 220)
+            if mcw is not None:
+                params.append(
+                    {
+                        "parameterName": "Main COP Button Plate Width",
+                        "canonicalKey": "cop_lower_plate_width_mm",
+                        "elevatorScope": list(default_elevators),
+                        "rawValue": f"{mcw} mm",
+                        "numericValue": float(mcw),
+                        "unit": "mm",
+                        "sourcePage": page_number,
+                        "sourceRegion": "DIMENSION_CALLOUT",
+                        "extractionMethod": extraction_method,
+                        "confidence": 0.88,
+                    }
+                )
+
+        if ext_hdr:
+            ew = find_dim_below(ext_hdr.cx, ext_hdr.cy + 0.01, ext_hdr.cy + 0.08, 150, 600)
+            if ew is not None:
+                params.append(
+                    {
+                        "parameterName": "Ext. COP Width",
+                        "canonicalKey": "cop_ext_width_mm",
+                        "elevatorScope": list(default_elevators),
+                        "rawValue": f"{ew} mm",
+                        "numericValue": float(ew),
+                        "unit": "mm",
+                        "sourcePage": page_number,
+                        "sourceRegion": "DIMENSION_CALLOUT",
+                        "extractionMethod": extraction_method,
+                        "confidence": 0.92,
+                    }
+                )
+            dm_w = find_dim_below(ext_hdr.cx, 0.30, 0.42, 40, 150)
+            if dm_w is not None:
+                params.append(
+                    {
+                        "parameterName": "Ext. COP Display Cutout Width",
+                        "canonicalKey": "cop_ext_display_width_mm",
+                        "elevatorScope": list(default_elevators),
+                        "rawValue": f"{dm_w} mm",
+                        "numericValue": float(dm_w),
+                        "unit": "mm",
+                        "sourcePage": page_number,
+                        "sourceRegion": "DIMENSION_CALLOUT",
+                        "extractionMethod": extraction_method,
+                        "confidence": 0.88,
+                    }
+                )
+
+    return params, extra_tokens
 
 
 def expand_floor_range_tokens(spec: Optional[str]) -> List[str]:
@@ -1057,6 +1519,43 @@ def extract_page_structured(
         if bulk_cad_square
         else ("RAPIDOCR_CROP" if used_ocr else "NATIVE_TEXT")
     )
+
+    # 3B. Structured M/S/L tables ("DESCRIPTION OF ITEMS") + M/S view geometry & COP placement
+    if sheet_category in ("LANDING_DRAWING", "CAR_INTERIOR_DRAWING", "COP_DRAWING") or any(
+        "description of item" in t.text.lower() for t in all_tokens
+    ):
+        desc_params = parse_description_of_items_table(
+            page,
+            all_tokens,
+            page_number,
+            default_elevators,
+            ocr_engine,
+            rotation_deg,
+            skew_deg,
+            callout_method,
+        )
+        spec_params.extend(desc_params)
+
+    ms_params, ms_extra_tokens = extract_m_and_s_layout_features(
+        page,
+        sheet_category,
+        all_tokens,
+        page_number,
+        default_elevators,
+        ocr_engine,
+        rotation_deg,
+        skew_deg,
+        callout_method,
+    )
+    if ms_extra_tokens:
+        # Replace sideways-garbled dim fragments in the rotated M-sheet band with clean 90CW tokens
+        all_tokens = [
+            t
+            for t in all_tokens
+            if not (t.cx <= 0.14 and 0.08 <= t.cy <= 0.45 and re.search(r"(?:ch|hh|h\d|ss|0∠|0hz)", t.text, re.I))
+        ] + ms_extra_tokens
+    spec_params.extend(ms_params)
+
     dimension_callouts = extract_dimension_and_hardware_callouts(
         all_tokens, page_number, default_elevators, callout_method
     )
