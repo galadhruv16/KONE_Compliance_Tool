@@ -164,7 +164,7 @@ const styles: Record<string, React.CSSProperties> = {
     display: 'flex',
     flexDirection: 'column',
     minHeight: '100vh',
-    width: '100vw',
+    width: '100%',
     backgroundColor: '#F8FAFC',
   },
   statusBadge: {

@@ -27,4 +27,26 @@ describe('Health Check API', () => {
     assert.strictEqual(res.status, 200);
     assert.strictEqual(res.headers['x-correlation-id'], customCorrelationId);
   });
+
+  it('allows configured CORS_ORIGIN and withholds Access-Control-Allow-Origin for unlisted origins', async () => {
+    const allowedRes = await request(app)
+      .get('/api/v1/health')
+      .set('Origin', 'http://localhost:3030');
+
+    assert.strictEqual(allowedRes.status, 200);
+    assert.strictEqual(allowedRes.headers['access-control-allow-origin'], 'http://localhost:3030');
+
+    const blockedRes = await request(app)
+      .get('/api/v1/health')
+      .set('Origin', 'https://untrusted.example');
+
+    assert.strictEqual(blockedRes.status, 200);
+    assert.strictEqual(blockedRes.headers['access-control-allow-origin'], undefined);
+
+    const multiApp = createApp({ corsOrigin: 'http://localhost:3030,http://127.0.0.1:3030' });
+    const secondAllowed = await request(multiApp)
+      .get('/api/v1/health')
+      .set('Origin', 'http://127.0.0.1:3030');
+    assert.strictEqual(secondAllowed.headers['access-control-allow-origin'], 'http://127.0.0.1:3030');
+  });
 });

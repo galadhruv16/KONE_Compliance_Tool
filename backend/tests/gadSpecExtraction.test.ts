@@ -125,7 +125,7 @@ for strip_idx, (x_base, lift_id, d2) in enumerate([(820, "TE1", "3450"), (990, "
     p2.insert_text((x_base + 56, 145), "G", fontsize=7)
     p2.insert_text((x_base + 82, 145), "-", fontsize=7)
 
-    p2.insert_text((x_base, 210), "Floor NO", fontsize=7)
+    p2.insert_text((x_base, 210), "Floor NO." if strip_idx == 1 else "Floor NO", fontsize=7)
     p2.insert_text((x_base + 42, 210), "A", fontsize=7)
     p2.insert_text((x_base + 62, 210), "Floor Mark", fontsize=7)
     p2.insert_text((x_base + 102, 210), "Floor Distance", fontsize=7)

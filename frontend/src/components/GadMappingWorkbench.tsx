@@ -985,7 +985,7 @@ const styles: Record<string, React.CSSProperties> = {
   },
   pairCard: {
     display: 'grid',
-    gridTemplateColumns: 'minmax(250px, 1.05fr) minmax(220px, 1fr) minmax(220px, 1fr)',
+    gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))',
     gap: 14,
     padding: 14,
     borderRadius: 10,

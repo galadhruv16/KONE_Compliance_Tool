@@ -1,0 +1,17 @@
+{
+  "name": "kone-compliance-tool",
+  "version": "0.1.0",
+  "private": true,
+  "description": "KONE TDS-KTOC & Drawing Compliance Tool workspace runner",
+  "engines": {
+    "node": ">=22.0.0",
+    "npm": ">=10.0.0"
+  },
+  "scripts": {
+    "setup": "node scripts/bootstrap.mjs --setup-only",
+    "start": "node scripts/bootstrap.mjs",
+    "dev": "node scripts/bootstrap.mjs --dev",
+    "build": "node scripts/bootstrap.mjs --build-only",
+    "test": "npm --prefix backend test"
+  }
+}

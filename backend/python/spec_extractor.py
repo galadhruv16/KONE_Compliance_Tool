@@ -7,9 +7,11 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-import cv2
-import fitz  # PyMuPDF
-import numpy as np
+os.environ.setdefault("OMP_NUM_THREADS", "2")
+
+import cv2  # noqa: E402
+import fitz  # PyMuPDF  # noqa: E402
+import numpy as np  # noqa: E402
 
 logging.getLogger("RapidOCR").setLevel(logging.ERROR)
 from rapidocr import RapidOCR  # noqa: E402
@@ -18,7 +20,7 @@ SCRIPT_DIR = str(Path(__file__).resolve().parent)
 if SCRIPT_DIR not in sys.path:
     sys.path.insert(0, SCRIPT_DIR)
 
-from sheet_discovery import (  # noqa: E402
+from pdf_utils import (  # noqa: E402
     deskew_bgr,
     expand_lift_token_or_range,
     rotate_bgr_clockwise,
@@ -225,19 +227,39 @@ def collect_native_and_annot_tokens(
     cad_tokens: List[SpatialToken] = []
     digital_annotations: List[Dict[str, Any]] = []
 
-    # 1. Native page text lines/spans
+    # 1. Native page text lines/spans (split widely separated column spans on the same baseline)
     text_dict = page.get_text("dict") or {}
     for blk in text_dict.get("blocks", []):
         for line in blk.get("lines", []):
             spans = line.get("spans", [])
-            line_txt = "".join(str(s.get("text") or "") for s in spans).strip()
-            if not line_txt or is_boilerplate_token(line_txt):
+            if not spans:
                 continue
-            bbox = line.get("bbox")
-            if not bbox:
-                continue
-            x0, y0, x1, y1 = transform_norm_rect(fitz.Rect(bbox), w, h, rotation_deg)
-            cad_tokens.append(SpatialToken(x0, y0, x1, y1, line_txt, "NATIVE_TEXT"))
+            groups: List[List[Dict[str, Any]]] = []
+            for sp in spans:
+                sp_txt = str(sp.get("text") or "")
+                if not sp_txt.strip() or not sp.get("bbox"):
+                    continue
+                if not groups:
+                    groups.append([sp])
+                    continue
+                prev_bbox = groups[-1][-1]["bbox"]
+                cur_bbox = sp["bbox"]
+                if float(cur_bbox[0]) - float(prev_bbox[2]) > 8.0:
+                    groups.append([sp])
+                else:
+                    groups[-1].append(sp)
+            for grp in groups:
+                grp_txt = "".join(str(s.get("text") or "") for s in grp).strip()
+                if not grp_txt or is_boilerplate_token(grp_txt):
+                    continue
+                gx0 = min(float(s["bbox"][0]) for s in grp)
+                gy0 = min(float(s["bbox"][1]) for s in grp)
+                gx1 = max(float(s["bbox"][2]) for s in grp)
+                gy1 = max(float(s["bbox"][3]) for s in grp)
+                x0, y0, x1, y1 = transform_norm_rect(
+                    fitz.Rect(gx0, gy0, gx1, gy1), w, h, rotation_deg
+                )
+                cad_tokens.append(SpatialToken(x0, y0, x1, y1, grp_txt, "NATIVE_TEXT"))
 
     # 2. Annotations: AutoCAD SHX / bulk CAD Squares vs reviewer markups
     for idx, annot in enumerate(annots):
@@ -964,7 +986,12 @@ def extract_page_structured(
     if should_check_floor_chart:
         if has_dense_cad_tokens:
             fc_method = "CAD_ANNOT_TEXT" if bulk_cad_square else "NATIVE_TEXT"
-            hdrs = [t for t in all_tokens if re.search(r"^\s*floor\s*n[o0]\s*$", t.text, re.I)]
+            hdrs = [
+                t
+                for t in all_tokens
+                if re.search(r"\bfloor\s*n[o0]\b", t.text, re.I)
+                and "landing" not in t.text.lower()
+            ]
             x_clusters = cluster_1d_centers([h.cx for h in hdrs], gap=0.05)
             for idx, xc in enumerate(x_clusters):
                 left_x = max(0.0, xc - 0.115) if idx == 0 else max(xc - 0.025, (x_clusters[idx - 1] + xc) * 0.5)
@@ -1130,7 +1157,7 @@ def main() -> int:
                 }
             )
         )
-        return 1
+        return 0
 
     input_path = Path(sys.argv[2])
     try:
@@ -1148,9 +1175,8 @@ def main() -> int:
                 }
             )
         )
-        return 1
+        return 0
 
 
 if __name__ == "__main__":
-    os.environ.setdefault("OMP_NUM_THREADS", "2")
     sys.exit(main())

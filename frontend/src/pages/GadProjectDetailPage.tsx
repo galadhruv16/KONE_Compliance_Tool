@@ -477,6 +477,9 @@ export const GadProjectDetailPage: React.FC<GadProjectDetailPageProps> = ({
       );
       setProject(updated);
       setMapping(null);
+      setExtraction(null);
+      setRedlines(null);
+      setResults(null);
     } catch (err) {
       setSlotErrors((prev) => ({
         ...prev,
@@ -494,6 +497,9 @@ export const GadProjectDetailPage: React.FC<GadProjectDetailPageProps> = ({
       const updated = await runGadPageTriage(projectId);
       setProject(updated);
       setMapping(null);
+      setExtraction(null);
+      setRedlines(null);
+      setResults(null);
       setShowSkippedTray(true);
     } catch (err) {
       setActionError(err instanceof Error ? err.message : 'Page cleanup and triage failed.');
@@ -509,6 +515,9 @@ export const GadProjectDetailPage: React.FC<GadProjectDetailPageProps> = ({
       const updated = await discoverGadSheets(projectId);
       setProject(updated);
       setMapping(null);
+      setExtraction(null);
+      setRedlines(null);
+      setResults(null);
     } catch (err) {
       setActionError(
         err instanceof Error ? err.message : 'Sheet classification and elevator discovery failed.'
@@ -551,6 +560,9 @@ export const GadProjectDetailPage: React.FC<GadProjectDetailPageProps> = ({
       if (!res.project.redlineSummary) {
         setRedlines(null);
       }
+      if (res.project.stage !== 'COMPARED') {
+        setResults(null);
+      }
     } catch (err) {
       setActionError(err instanceof Error ? err.message : 'Failed to save mapping edits.');
     } finally {
@@ -566,6 +578,7 @@ export const GadProjectDetailPage: React.FC<GadProjectDetailPageProps> = ({
       setProject(res.project);
       setExtraction(res.extraction);
       setRedlines(null);
+      setResults(null);
     } catch (err) {
       setActionError(
         err instanceof Error ? err.message : 'Structured spec and floor-chart extraction failed.'
@@ -636,6 +649,9 @@ export const GadProjectDetailPage: React.FC<GadProjectDetailPageProps> = ({
       setProject(updated);
       if (!updated.discoverySummary) {
         setMapping(null);
+        setExtraction(null);
+        setRedlines(null);
+        setResults(null);
       }
     } catch (err) {
       setActionError(err instanceof Error ? err.message : 'Could not update page filter.');
@@ -1326,7 +1342,7 @@ const styles: Record<string, React.CSSProperties> = {
     display: 'flex',
     flexDirection: 'column',
     minHeight: '100vh',
-    width: '100vw',
+    width: '100%',
     backgroundColor: '#F8FAFC',
   },
   backBtn: {

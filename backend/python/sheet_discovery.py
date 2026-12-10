@@ -10,7 +10,7 @@ import cv2
 import fitz  # PyMuPDF
 import numpy as np
 
-from pdf_utils import deskew_bgr, rotate_bgr_clockwise
+from pdf_utils import deskew_bgr, expand_lift_token_or_range, rotate_bgr_clockwise
 
 # Silence noisy info logs before importing/instantiating RapidOCR so stdout stays pure JSON
 logging.getLogger("RapidOCR").setLevel(logging.ERROR)
@@ -19,53 +19,6 @@ from rapidocr import RapidOCR  # noqa: E402
 
 MAX_TB_OCR_WIDTH = 880
 MAX_TOP_OCR_WIDTH = 980
-NON_LIFT_TOKENS = {
-    "A0",
-    "A1",
-    "A2",
-    "A3",
-    "A4",
-    "R0",
-    "R1",
-    "R2",
-    "R3",
-    "R4",
-    "R5",
-    "R6",
-    "R7",
-    "R8",
-    "R9",
-    "G1",
-    "G2",
-    "I1",
-    "I2",
-    "I3",
-    "I4",
-    "I5",
-    "B1",
-    "B2",
-    "B3",
-    "B4",
-    "B5",
-    "B6",
-    "B7",
-    "B8",
-    "X1",
-    "X2",
-    "X3",
-    "X4",
-    "X5",
-    "Y1",
-    "Y2",
-    "Y3",
-    "Y4",
-    "Y5",
-    "S1",
-    "M1",
-    "EN81",
-    "IS14665",
-    "R25",
-}
 
 
 def render_normalized_page_bgr(page: fitz.Page, rotation_deg: int, skew_deg: float) -> np.ndarray:
@@ -114,108 +67,6 @@ def ocr_crop(engine: RapidOCR, crop_bgr: np.ndarray) -> List[str]:
     if not txts:
         return []
     return [str(t).strip() for t in txts if str(t).strip()]
-
-
-def expand_lift_token_or_range(raw_text: str, from_equipment_field: bool = False) -> List[str]:
-    """
-    Dynamically discover elevator identifiers and expand ranges such as:
-    - PL01, PL02
-    - T3-PE01, T3-PE02
-    - TE1 to TE6 / TE1-TE6 / TE1~TE6
-    - TB-GL5~GL8 / TB-GL5~GL6
-    """
-    if not raw_text:
-        return []
-
-    cleaned = raw_text.replace("–", "-").replace("—", "-")
-    found: List[str] = []
-
-    def add_unique(val: str) -> None:
-        v = val.strip().upper()
-        if not v:
-            return
-        compact = v.replace("-", "")
-        if not from_equipment_field and (compact in NON_LIFT_TOKENS or v in NON_LIFT_TOKENS):
-            return
-        if re.match(r"^(M|P)\d{5,}$", compact):
-            return
-        if re.match(r"^T\d{6,}$", compact):
-            return
-        if re.match(r"^[A-Z]-\d+$", v):
-            return
-        if v not in found:
-            found.append(v)
-
-    # 1. Explicit ranges like TE1 to TE6, PE01-PE06, TB-GL5~GL8
-    range_pat = re.compile(
-        r"\b([A-Z]{1,3}\d{0,2}-)?([A-Z]{1,4})(\d{1,3})\s*(?:to|~|-|/)\s*(?:\1)?([A-Z]{1,4})?(\d{1,3})\b",
-        re.IGNORECASE,
-    )
-    for m in range_pat.finditer(cleaned):
-        tower_prefix = (m.group(1) or "").upper()
-        alpha_left = (m.group(2) or "").upper()
-        num_left_str = m.group(3)
-        alpha_right = (m.group(4) or alpha_left).upper()
-        num_right_str = m.group(5)
-        if alpha_left != alpha_right:
-            continue
-        if alpha_left in {"G", "A", "B", "I", "R", "FL", "FFL", "REV", "SH", "PH", "CH", "PG"}:
-            continue
-        start_n = int(num_left_str)
-        end_n = int(num_right_str)
-        if 1 <= (end_n - start_n) <= 24:
-            pad_len = max(len(num_left_str), len(num_right_str))
-            for n in range(start_n, end_n + 1):
-                add_unique(f"{tower_prefix}{alpha_left}{str(n).zfill(pad_len)}")
-
-    # 2. Individual elevator tags (e.g., PL01, FE01, T3-PE04, TB-GL5, SHL01, GL7, TE2)
-    single_pat = re.compile(
-        r"\b(?:[A-Z]{1,3}\d{0,2}-)?(?:[A-Z]{2,4}0?\d{1,2}|[AC]\d{1,2})\b",
-        re.IGNORECASE,
-    )
-    for m in single_pat.finditer(cleaned):
-        tok = m.group(0).upper()
-        if any(
-            bad in tok
-            for bad in (
-                "CTS",
-                "REV",
-                "CAMO",
-                "PIN",
-                "STD",
-                "EN8",
-                "IS1",
-                "ISO",
-                "DIN",
-                "FLR",
-                "UNIT",
-                "COM",
-                "KDS",
-                "LCS",
-                "LCI",
-                "LC1",
-                "LCL",
-                "DOP",
-                "FFL",
-                "CYO",
-                "OBC",
-                "KDM",
-                "NMX",
-                "KCE",
-                "FRD",
-                "HLI",
-                "GIS",
-            )
-        ):
-            continue
-        if re.match(r"^(?:[A-Z0-9]+-)?(?:FL|DR|PG|PP|UN|NO|TO|OF|PT|PW|OL|OB|T8|T11|CY)\d+", tok):
-            continue
-        add_unique(tok)
-
-    # De-duplicate bare suffix token (e.g. "GL8") if prefixed token ("TB-GL8") is already present
-    prefixed_suffixes = {item.split("-", 1)[1] for item in found if "-" in item}
-    deduped = [item for item in found if "-" in item or item not in prefixed_suffixes]
-    return deduped
 
 
 def extract_drawing_and_sheet_code(text_joined: str) -> Tuple[Optional[str], Optional[str]]:
@@ -269,7 +120,8 @@ def classify_sheet_category(
         r"fl[o0][oe]r\s*d[il]s",
         r"served\s*side",
         r"serv[il]ce\s*[a-c\b]",
-        r"land[il]ng\s*call",
+        r"land[il]ng\s*c[ae]ll",
+        r"\bk[do02]5?330\b",
         r"\bhli\b",
         r"\blcs\b",
     ):
@@ -392,18 +244,23 @@ def extract_equipment_and_towers(
     # 1. Locate line right after "Equipment number(s)" / "Equipment Number" / OCR variants
     def scan_equipment_lines(lines_src: List[str]) -> Optional[str]:
         for idx, line in enumerate(lines_src):
-            if re.search(r"equ[iprnuae]*m[ae]nt\s*number", line, re.IGNORECASE):
+            if re.search(r"equ[iprnuaew]*m[aeo]nt\s*numb", line, re.IGNORECASE):
                 window = lines_src[idx : min(len(lines_src), idx + 7)]
                 candidates: List[str] = []
                 # Also check inline after "Equipment Number:" on same line
-                inline_after = re.split(r"equ[iprnuae]*m[ae]nt\s*number(?:\(s\))?\s*[:|-]*", line, flags=re.IGNORECASE)
+                inline_after = re.split(r"equ[iprnuaew]*m[aeo]nt\s*numb[a-z]*(?:\(s\))?\s*[:|-]*", line, flags=re.IGNORECASE)
                 if len(inline_after) > 1 and inline_after[1].strip():
                     for tok in re.split(r"[,;/|\s]+", inline_after[1].strip()):
                         if re.fullmatch(r"(?:[A-Z]{1,3}\d{0,2}-)?(?:[A-Z]{1,4}\d{1,2})", tok, re.IGNORECASE):
                             candidates.append(tok.upper())
+                # Check tokens both immediately preceding (when OCR orders value boxes slightly above label) and following
+                pre_start = max(0, idx - 4)
+                for cand in lines_src[pre_start:idx]:
+                    if re.fullmatch(r"\s*(?:[A-Z]{1,3}\d{0,2}-)?(?:[A-Z]{1,4}0?\d{1,2})\s*", cand, re.IGNORECASE):
+                        candidates.append(cand.strip())
                 for cand in window[1:]:
                     clow = cand.lower()
-                    if any(stop in clow for stop in ("fl ref", "fl ret", "drg", "drawing", "issue", "page", "all the items", "rated")):
+                    if any(stop in clow for stop in ("fl ref", "fl ret", "drg", "drawing", "issue", "page", "all the items", "rated", "safety code")):
                         break
                     if re.search(r"\b(?:[A-Z]{1,3}\d{0,2}-)?(?:[A-Z]{2,4}0?\d{1,2}|[A-Z]\d{1,2})\b", cand, re.IGNORECASE):
                         candidates.append(cand.strip())
@@ -599,6 +456,19 @@ def discover_pages(spec_path: Path) -> Dict[str, Any]:
             equipment_raw, tower_tags, elevator_ids = extract_equipment_and_towers(
                 tb_lines, all_lines, similar_rules, source_filename
             )
+            if not elevator_ids and not use_native_only and sheet_cat == "G_SHEET":
+                engine = get_ocr()
+                bgr_norm = render_normalized_page_bgr(page, rot_deg, skew_deg)
+                spec_hdr_crop = crop_norm_box(bgr_norm, (0.03, 0.03, 0.35, 0.16), MAX_TB_OCR_WIDTH)
+                spec_hdr_lines = ocr_crop(engine, spec_hdr_crop)
+                if spec_hdr_lines:
+                    equipment_raw2, tower_tags2, elevator_ids2 = extract_equipment_and_towers(
+                        spec_hdr_lines, spec_hdr_lines + all_lines, similar_rules, source_filename
+                    )
+                    if elevator_ids2:
+                        equipment_raw = equipment_raw2
+                        tower_tags = tower_tags2
+                        elevator_ids = elevator_ids2
             rev_tag, sheet_page_label = extract_revision_and_page_label(tb_lines)
 
             discovered.append(

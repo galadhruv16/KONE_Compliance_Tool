@@ -8,40 +8,37 @@ Internal, strictly offline compliance-assistance tool for verifying KONE elevato
 
 ## Architecture & Security Policy
 
-- **100% Local & Offline:** Zero third-party cloud APIs (`groq-sdk` scheduled for removal in Phase 5; no Gemini, OpenAI, or cloud OCR). Built to run on standard CPU-only workstations without a dedicated GPU.
+- **100% Local & Offline:** Zero third-party cloud APIs (no Groq SDK, Gemini, OpenAI, or cloud OCR). Built to run on standard CPU-only workstations without a dedicated GPU.
 - **Modular Monolith:**
   - `Docs/`: Architecture, PRD, API design, security, logging, testing, domain rules, decisions, and roadmap.
-  - `backend/`: Node.js, Express, and TypeScript API server.
+  - `backend/`: Node.js, Express, and TypeScript API server (`backend/python/`: offline PyMuPDF + OpenCV + RapidOCR worker pipeline).
   - `frontend/`: React, TypeScript, and Vite single-page application.
 
 ## Prerequisites
 
-- Node.js v20+ (tested on Node v22.14.0)
+- Node.js v22+ (tested on Node v22.14.0; required for `--env-file-if-exists=.env`)
 - npm v10+
-- Python 3.13+ (for planned local spatial/scanned PDF drawing extraction in Phase 6+)
+- Python 3.10+ (tested on Python 3.13; used to auto-provision `backend/python/.venv` if missing)
 
-## Quick Start
+## Quick Start (One Command from Root)
 
-### 1. Backend
-
-```bash
-cd backend
-npm install
-npm run dev
-```
-
-The backend server runs on `http://localhost:5050`.
-Health check: `http://localhost:5050/api/v1/health`
-
-### 2. Frontend
+Run from the repository root (`KONE_Compliance_Tool/`):
 
 ```bash
-cd frontend
-npm install
-npm run dev
+npm start
 ```
 
-The frontend development server runs on `http://localhost:3030`.
+This single command automatically:
+1. Verifies Node.js v22+ and creates `backend/.env` from `backend/.env.example` if missing.
+2. Installs any missing `backend/` and `frontend/` npm dependencies.
+3. Creates and populates `backend/python/.venv` from `backend/python/requirements.txt` if missing.
+4. Builds `backend/` TypeScript into `backend/dist/` and launches **both** the Backend API (`http://localhost:5050`) and Frontend UI (`http://localhost:3030`) with prefixed logs and unified `Ctrl+C` shutdown.
+
+Additional root commands:
+- `npm run dev` — Setup + start both servers in hot-reload watch mode (`tsx watch` + Vite).
+- `npm run setup` — Run environment, npm, and Python `.venv` setup checks without starting servers.
+- `npm run build` — Build both backend and frontend bundles.
+- `npm test` — Run all backend automated tests.
 
 ## Verification Commands
 

@@ -703,6 +703,44 @@ export function getGadChecklistExportUrl(
   )}/export?format=${format}`;
 }
 
+export async function downloadGadChecklist(
+  projectId: string,
+  format: 'xlsx' | 'csv' = 'xlsx'
+): Promise<void> {
+  const url = getGadChecklistExportUrl(projectId, format);
+  const res = await fetch(url);
+  if (!res.ok) {
+    let message = `Failed to download ${format.toUpperCase()} checklist (HTTP ${res.status})`;
+    try {
+      const errJson = (await res.json()) as { error?: { message?: string } };
+      if (errJson?.error?.message) {
+        message = errJson.error.message;
+      }
+    } catch {
+      // Fall back to HTTP status error message when payload isn't JSON
+    }
+    throw new Error(message);
+  }
+
+  const blob = await res.blob();
+  const disposition = res.headers.get('content-disposition');
+  const match = disposition?.match(/filename="([^"]+)"/i);
+  const filename = match?.[1] || `kone_ms2_checklist_${projectId}.${format}`;
+
+  const objectUrl = URL.createObjectURL(blob);
+  try {
+    const link = document.createElement('a');
+    link.href = objectUrl;
+    link.download = filename;
+    link.style.display = 'none';
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+  } finally {
+    window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+  }
+}
+
 export function getGadThumbnailUrl(
   projectId: string,
   slotKey: GadPdfSlotKey,

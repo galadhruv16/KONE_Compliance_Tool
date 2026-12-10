@@ -301,13 +301,14 @@ export function createGadWorkspacesController(
         for (const { slot, file } of slotEntries) {
           if (!file) continue;
           try {
-            const buffer = file.buffer ?? (await fs.readFile(file.path));
             latestWorkspace = await store.saveSlotPdf(
               req.params.projectId,
               slot,
               {
                 originalName: file.originalname,
-                buffer,
+                filePath: file.path,
+                buffer: file.buffer,
+                sizeBytes: file.size,
               },
               inspector
             );

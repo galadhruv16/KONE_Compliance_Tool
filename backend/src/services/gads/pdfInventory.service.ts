@@ -1,3 +1,4 @@
+import fs from 'node:fs/promises';
 import path from 'node:path';
 import { GadPageEncodingKind, GadPageInventoryItem } from '../../types/gad.js';
 import { PythonWorkerError, runPythonWorkerJson } from './pythonWorker.js';
@@ -44,6 +45,23 @@ export function assertValidPdfBuffer(buffer: Buffer): void {
       'Uploaded file is not a valid PDF document (missing %PDF- signature).',
       400
     );
+  }
+}
+
+export async function assertValidPdfFile(filePath: string): Promise<number> {
+  const handle = await fs.open(filePath, 'r');
+  try {
+    const stat = await handle.stat();
+    if (stat.size === 0) {
+      throw new PdfValidationError('EMPTY_PDF_FILE', 'Uploaded file is empty.', 400);
+    }
+    const readLen = Math.min(stat.size, 67);
+    const headerBuf = Buffer.alloc(readLen);
+    await handle.read(headerBuf, 0, readLen, 0);
+    assertValidPdfBuffer(headerBuf);
+    return stat.size;
+  } finally {
+    await handle.close();
   }
 }
 

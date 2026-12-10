@@ -28,8 +28,20 @@ export class PdfKtocParser {
    */
   async parseBuffer(buffer: Buffer): Promise<KtocExtractionResult> {
     const parser = new PDFParse(new Uint8Array(buffer));
-    const data = await parser.getText();
-    return this.extractFromPages(data.pages);
+    try {
+      const data = await parser.getText();
+      return this.extractFromPages(data.pages);
+    } finally {
+      if (typeof parser?.destroy === 'function') {
+        try {
+          await parser.destroy();
+        } catch (cleanupErr) {
+          logger.warn('Failed to destroy PDFParse instance', {
+            error: cleanupErr instanceof Error ? cleanupErr.message : String(cleanupErr),
+          });
+        }
+      }
+    }
   }
 
   private extractFromPages(pages: Array<{ text: string; num: number }>): KtocExtractionResult {
@@ -38,7 +50,7 @@ export class PdfKtocParser {
     let projectName: string | undefined;
     let tenderNumber: string | undefined;
     let orderNumber: string | undefined;
-    let documentDate = '05.10.2026';
+    let documentDate: string | undefined;
     let totalElevatorsCount: number | undefined;
 
     // Scan cover / header on Page 1
@@ -52,6 +64,9 @@ export class PdfKtocParser {
 
       const orderMatch = page1.match(/Order Number\s+([0-9]+)/);
       if (orderMatch) orderNumber = orderMatch[1];
+
+      const dateMatch = page1.match(/Date\s+(\d{2}\.\d{2}\.\d{4})/);
+      if (dateMatch) documentDate = dateMatch[1];
 
       const totalElevMatch = page1.match(/Total number of Elevators\s+([0-9]+)/);
       if (totalElevMatch) totalElevatorsCount = parseInt(totalElevMatch[1] || '0', 10);
@@ -76,7 +91,7 @@ export class PdfKtocParser {
             .replace('General information', '')
             .trim()
             .split(/\s+/);
-          if (names.length > 0 && names[0]?.startsWith('C-')) {
+          if (names.length > 0 && names[0] && /^[A-Za-z0-9_-]+$/.test(names[0])) {
             activeElevatorColumns = names;
             // Initialize elevator objects in map
             names.forEach((name) => {
@@ -114,7 +129,24 @@ export class PdfKtocParser {
     const colCount = elevatorNames.length;
 
     for (let i = 0; i < lines.length; i++) {
-      const line = lines[i] || '';
+      let line = lines[i] || '';
+      const nextLine = lines[i + 1] || '';
+      const thirdLine = lines[i + 2] || '';
+
+      // Join wrapped KTOC table headers where unit and values appear on the next 1-2 lines
+      if (
+        (/^Car clear intern\.height$/i.test(line) && /^CH\[mm\]$/i.test(nextLine) && /^\d/.test(thirdLine)) ||
+        (/^Shaft headroom height SH$/i.test(line) && /^\[mm\]$/i.test(nextLine) && /^\d/.test(thirdLine))
+      ) {
+        line = `${line} ${nextLine} ${thirdLine}`;
+        i += 2;
+      } else if (
+        (/^Car clear intern\.height$/i.test(line) && /^CH\[mm\]/i.test(nextLine)) ||
+        (/^Shaft headroom height SH$/i.test(line) && /^\[mm\]/i.test(nextLine))
+      ) {
+        line = `${line} ${nextLine}`;
+        i += 1;
+      }
 
       const matchedSpec = this.parseTabularLine(line, colCount);
       if (matchedSpec) {
@@ -127,7 +159,6 @@ export class PdfKtocParser {
           elevSpec.evidenceList.push({
             evidenceId: `ktoc-${elevName}-P${pageNum}-L${i}`,
             documentType: 'KTOC_PDF',
-            documentDate: '2026-10-05',
             sourceLocation: {
               sheetOrPage: `Page ${pageNum}`,
               cellOrSection: `Column ${idx + 1} (${elevName})`,
@@ -163,9 +194,9 @@ export class PdfKtocParser {
       { pattern: /^Door height.*?\[mm\]/i, label: 'Door height HH', unit: 'mm' },
       { pattern: /^Number of passengers/i, label: 'Number of passengers', unit: 'persons' },
       { pattern: /^Travel, H \[m\]/i, label: 'Travel H', unit: 'm' },
-      { pattern: /^Shaft width WW \[mm\]$/i, label: 'Shaft width WW', unit: 'mm' },
-      { pattern: /^Shaft depth WD \[mm\]$/i, label: 'Shaft depth WD', unit: 'mm' },
-      { pattern: /^Shaft pit depth PH \[mm\]$/i, label: 'Shaft pit depth PH', unit: 'mm' },
+      { pattern: /^Shaft width WW \[mm\]/i, label: 'Shaft width WW', unit: 'mm' },
+      { pattern: /^Shaft depth WD \[mm\]/i, label: 'Shaft depth WD', unit: 'mm' },
+      { pattern: /^Shaft pit depth PH \[mm\]/i, label: 'Shaft pit depth PH', unit: 'mm' },
       { pattern: /^Shaft headroom height SH.*?\[mm\]/i, label: 'Shaft headroom height SH', unit: 'mm' },
     ];
 

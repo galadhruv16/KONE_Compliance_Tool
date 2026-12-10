@@ -1,12 +1,12 @@
 import React, { useMemo, useState } from 'react';
 import {
+  downloadGadChecklist,
   GadComparisonFinding,
   GadEngineerSignOff,
   GadFindingLayer,
   GadMs2Classification,
   GadProjectComparisonResult,
   GadProjectWorkspace,
-  getGadChecklistExportUrl,
   getGadRedlineCropUrl,
   getGadThumbnailUrl,
 } from '../services/gadApi.js';
@@ -87,6 +87,8 @@ export const GadMs2DashboardPanel: React.FC<GadMs2DashboardPanelProps> = ({
   >({});
   const [draftComments, setDraftComments] = useState<Record<string, string>>({});
   const [savingFindingId, setSavingFindingId] = useState<string | null>(null);
+  const [downloadingFormat, setDownloadingFormat] = useState<'xlsx' | 'csv' | null>(null);
+  const [exportError, setExportError] = useState<string | null>(null);
   const [lightboxImage, setLightboxImage] = useState<{ src: string; title: string } | null>(null);
 
   const skippedAdminCount = useMemo(() => {
@@ -174,6 +176,20 @@ export const GadMs2DashboardPanel: React.FC<GadMs2DashboardPanelProps> = ({
     }
   };
 
+  const handleExport = async (format: 'xlsx' | 'csv') => {
+    setExportError(null);
+    setDownloadingFormat(format);
+    try {
+      await downloadGadChecklist(project.projectId, format);
+    } catch (err) {
+      setExportError(
+        err instanceof Error ? err.message : `Failed to download ${format.toUpperCase()} checklist.`
+      );
+    } finally {
+      setDownloadingFormat(null);
+    }
+  };
+
   return (
     <section style={styles.panel} aria-label="MS2 Red-Pen Review Dashboard">
       {/* MS2 Readiness Summary Banner */}
@@ -198,20 +214,22 @@ export const GadMs2DashboardPanel: React.FC<GadMs2DashboardPanelProps> = ({
           </div>
 
           <div style={styles.exportActions}>
-            <a
-              href={getGadChecklistExportUrl(project.projectId, 'xlsx')}
-              download={`kone_ms2_checklist_${project.projectId}.xlsx`}
+            <button
+              type="button"
+              disabled={downloadingFormat !== null}
+              onClick={() => handleExport('xlsx')}
               style={styles.exportPrimaryBtn}
             >
-              Download Excel (.xlsx)
-            </a>
-            <a
-              href={getGadChecklistExportUrl(project.projectId, 'csv')}
-              download={`kone_ms2_checklist_${project.projectId}.csv`}
+              {downloadingFormat === 'xlsx' ? 'Downloading .xlsx...' : 'Download Excel (.xlsx)'}
+            </button>
+            <button
+              type="button"
+              disabled={downloadingFormat !== null}
+              onClick={() => handleExport('csv')}
               style={styles.exportSecondaryBtn}
             >
-              Download CSV (.csv)
-            </a>
+              {downloadingFormat === 'csv' ? 'Downloading .csv...' : 'Download CSV (.csv)'}
+            </button>
             <button
               type="button"
               disabled={isRunningCompare}
@@ -222,6 +240,20 @@ export const GadMs2DashboardPanel: React.FC<GadMs2DashboardPanelProps> = ({
             </button>
           </div>
         </div>
+
+        {exportError && (
+          <div style={styles.exportErrorBox} role="alert">
+            <span>{exportError}</span>
+            <button
+              type="button"
+              onClick={() => setExportError(null)}
+              style={styles.exportErrorDismiss}
+              aria-label="Dismiss export error"
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
 
         <div style={styles.kpiRow}>
           <div style={styles.kpiCard}>
@@ -741,23 +773,55 @@ const styles: Record<string, React.CSSProperties> = {
   exportPrimaryBtn: {
     backgroundColor: '#0055D4',
     color: '#FFFFFF',
+    borderWidth: '1px',
+    borderStyle: 'solid',
+    borderColor: '#0055D4',
     padding: '8px 14px',
     borderRadius: '8px',
     fontSize: '13px',
     fontWeight: 600,
-    textDecoration: 'none',
+    cursor: 'pointer',
     whiteSpace: 'nowrap',
   },
   exportSecondaryBtn: {
     backgroundColor: '#FFFFFF',
     color: '#0F172A',
-    border: '1px solid #CBD5E1',
+    borderWidth: '1px',
+    borderStyle: 'solid',
+    borderColor: '#CBD5E1',
     padding: '8px 14px',
     borderRadius: '8px',
     fontSize: '13px',
     fontWeight: 600,
-    textDecoration: 'none',
+    cursor: 'pointer',
     whiteSpace: 'nowrap',
+  },
+  exportErrorBox: {
+    display: 'flex',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    gap: '12px',
+    padding: '8px 12px',
+    borderRadius: '8px',
+    backgroundColor: '#FEF2F2',
+    borderWidth: '1px',
+    borderStyle: 'solid',
+    borderColor: '#FECACA',
+    color: '#B91C1C',
+    fontSize: '12px',
+    fontWeight: 600,
+  },
+  exportErrorDismiss: {
+    backgroundColor: '#FFFFFF',
+    color: '#991B1B',
+    borderWidth: '1px',
+    borderStyle: 'solid',
+    borderColor: '#FCA5A5',
+    borderRadius: '6px',
+    padding: '4px 8px',
+    fontSize: '11px',
+    fontWeight: 600,
+    cursor: 'pointer',
   },
   rerunBtn: {
     backgroundColor: '#F8FAFC',
@@ -812,7 +876,9 @@ const styles: Record<string, React.CSSProperties> = {
   tabBtn: {
     padding: '8px 14px',
     borderRadius: '8px',
-    border: '1px solid transparent',
+    borderWidth: '1px',
+    borderStyle: 'solid',
+    borderColor: 'transparent',
     backgroundColor: 'transparent',
     color: '#475569',
     fontSize: '13px',
@@ -1019,7 +1085,9 @@ const styles: Record<string, React.CSSProperties> = {
   decisionBtn: {
     padding: '6px 10px',
     borderRadius: '6px',
-    border: '1px solid #CBD5E1',
+    borderWidth: '1px',
+    borderStyle: 'solid',
+    borderColor: '#CBD5E1',
     backgroundColor: '#FFFFFF',
     color: '#334155',
     fontSize: '12px',
@@ -1063,7 +1131,9 @@ const styles: Record<string, React.CSSProperties> = {
   matrixElBtn: {
     padding: '7px 12px',
     borderRadius: '8px',
-    border: '1px solid #CBD5E1',
+    borderWidth: '1px',
+    borderStyle: 'solid',
+    borderColor: '#CBD5E1',
     backgroundColor: '#FFFFFF',
     color: '#334155',
     fontSize: '13px',

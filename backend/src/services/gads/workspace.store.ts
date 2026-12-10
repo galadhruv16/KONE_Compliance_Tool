@@ -42,6 +42,7 @@ import { VisionReader } from './visionReader.service.js';
 import { PageTriageWorker } from './pageTriage.service.js';
 import {
   assertValidPdfBuffer,
+  assertValidPdfFile,
   PdfInventoryInspector,
   PdfValidationError,
 } from './pdfInventory.service.js';
@@ -334,7 +335,7 @@ export class GadWorkspaceStore {
   async saveSlotPdf(
     projectId: string,
     slot: GadPdfSlot,
-    file: { originalName: string; buffer: Buffer },
+    file: { originalName: string; buffer?: Buffer; filePath?: string; sizeBytes?: number },
     inspector: PdfInventoryInspector
   ): Promise<GadProjectWorkspace> {
     const projectDir = this.resolveProjectDir(projectId);
@@ -343,7 +344,15 @@ export class GadWorkspaceStore {
       throw new ProjectNotFoundError();
     }
 
-    assertValidPdfBuffer(file.buffer);
+    let sizeBytes = 0;
+    if (file.filePath) {
+      sizeBytes = await assertValidPdfFile(file.filePath);
+    } else if (file.buffer) {
+      assertValidPdfBuffer(file.buffer);
+      sizeBytes = file.buffer.length;
+    } else {
+      throw new PdfValidationError('EMPTY_PDF_FILE', 'Uploaded file is empty.', 400);
+    }
 
     const slotKey: GadPdfSlotKey = slot === 'slPdf' ? 'sl' : 'approved';
     const storedFilename = slot === 'slPdf' ? 'sl.pdf' : 'approved.pdf';
@@ -362,7 +371,11 @@ export class GadWorkspaceStore {
     const targetThumbsDir = path.join(pagesDir, slotKey);
 
     try {
-      await fs.writeFile(tmpPdfPath, file.buffer);
+      if (file.filePath) {
+        await fs.copyFile(file.filePath, tmpPdfPath);
+      } else if (file.buffer) {
+        await fs.writeFile(tmpPdfPath, file.buffer);
+      }
       const inspection = await inspector.inspectAndRender(tmpPdfPath, tmpThumbsDir);
 
       // Promote staged PDF and page thumbnails atomically only after inspection passes
@@ -381,7 +394,7 @@ export class GadWorkspaceStore {
       workspace.files[slot] = {
         originalName: path.basename(file.originalName || storedFilename),
         storedFilename,
-        sizeBytes: file.buffer.length,
+        sizeBytes: file.sizeBytes ?? sizeBytes,
         pageCount: inspection.pageCount,
         uploadedAt: now,
         producer: inspection.producer,
@@ -1144,29 +1157,32 @@ export class GadWorkspaceStore {
       if (pair.resolutionStatus === 'INTENTIONALLY_OMITTED') continue;
       if (pair.approvedPageNumbers.length === 0) continue;
 
-      const primarySlNum = pair.slPageNumbers[0] ?? null;
-      const slTri = primarySlNum ? slTriageMap.get(primarySlNum) : undefined;
+      const slPageNums: Array<number | null> =
+        pair.slPageNumbers.length > 0 ? pair.slPageNumbers : [null];
 
-      for (const appPageNum of pair.approvedPageNumbers) {
-        const appTri = appTriageMap.get(appPageNum);
-        huntPairs.push({
-          pairId: pair.pairId,
-          sheetCategory: pair.sheetCategory,
-          sheetCode: pair.label,
-          elevatorIds: pair.coveredElevators,
-          slPage: primarySlNum
-            ? {
-                pageNumber: primarySlNum,
-                rotationDeg: slTri?.effectiveRotationDeg ?? 0,
-                skewDeg: slTri?.skewDeg ?? 0,
-              }
-            : null,
-          approvedPage: {
-            pageNumber: appPageNum,
-            rotationDeg: appTri?.effectiveRotationDeg ?? 0,
-            skewDeg: appTri?.skewDeg ?? 0,
-          },
-        });
+      for (const slPageNum of slPageNums) {
+        const slTri = slPageNum ? slTriageMap.get(slPageNum) : undefined;
+        for (const appPageNum of pair.approvedPageNumbers) {
+          const appTri = appTriageMap.get(appPageNum);
+          huntPairs.push({
+            pairId: pair.pairId,
+            sheetCategory: pair.sheetCategory,
+            sheetCode: pair.label,
+            elevatorIds: pair.coveredElevators,
+            slPage: slPageNum
+              ? {
+                  pageNumber: slPageNum,
+                  rotationDeg: slTri?.effectiveRotationDeg ?? 0,
+                  skewDeg: slTri?.skewDeg ?? 0,
+                }
+              : null,
+            approvedPage: {
+              pageNumber: appPageNum,
+              rotationDeg: appTri?.effectiveRotationDeg ?? 0,
+              skewDeg: appTri?.skewDeg ?? 0,
+            },
+          });
+        }
       }
     }
 

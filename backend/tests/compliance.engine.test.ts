@@ -51,5 +51,109 @@ describe('Deterministic Compliance Engine (End-to-End)', () => {
     assert.strictEqual(loadParam.status, 'MISMATCH');
     assert.strictEqual(loadParam.normalizedTdsValue, 1360);
     assert.strictEqual(loadParam.normalizedKtocValue, 1350);
+
+    // Clear height (TDS 2400 mm vs KTOC 2500 mm -> MISMATCH) & Headroom (6050 mm -> MATCH)
+    const chParam = elev1.parameters.find((p) => p.canonicalKey === 'CAR_CLEAR_HEIGHT_MM');
+    assert.ok(chParam);
+    assert.strictEqual(chParam.status, 'MISMATCH');
+    assert.strictEqual(chParam.normalizedKtocValue, 2500);
+
+    const shParam = elev1.parameters.find((p) => p.canonicalKey === 'HEADROOM_MM');
+    assert.ok(shParam);
+    assert.strictEqual(shParam.status, 'MATCH');
+    assert.strictEqual(shParam.normalizedKtocValue, 6050);
+
+    assert.strictEqual(report.metadata.groqInterpretationUsed, false);
+  });
+
+  it('parses numbers with units containing w/x cleanly and rejects ranges (P1.5)', async () => {
+    const makeTds = (evidenceList: any[]) => ({
+      elevatorCount: 1,
+      elevators: [{ sheetName: 'L1', elevatorDesignation: 'L1', evidenceList, warnings: [] }],
+      overallWarnings: [],
+    });
+    const makeKtoc = (evidenceList: any[]) => ({
+      elevators: [{ elevatorName: 'L1', evidenceList }],
+      warnings: [],
+    });
+
+    const report = await engine.compare(
+      makeTds([
+        {
+          evidenceId: 't1',
+          documentType: 'TDS_EXCEL',
+          sourceLocation: { sheetOrPage: 'L1', cellOrSection: 'D1' },
+          elevatorIdentifier: 'L1',
+          rawLabel: 'Passenger Capacity',
+          rawValue: '20 pax',
+          isSupplierCommentOrNote: false,
+          extractionMethod: 'DETERMINISTIC_EXCEL',
+        },
+        {
+          evidenceId: 't2',
+          documentType: 'TDS_EXCEL',
+          sourceLocation: { sheetOrPage: 'L1', cellOrSection: 'D2' },
+          elevatorIdentifier: 'L1',
+          rawLabel: 'Lift Cabin Size',
+          rawValue: '1300 W x 2400 D x 2400 H',
+          isSupplierCommentOrNote: false,
+          extractionMethod: 'DETERMINISTIC_EXCEL',
+        },
+        {
+          evidenceId: 't3',
+          documentType: 'TDS_EXCEL',
+          sourceLocation: { sheetOrPage: 'L1', cellOrSection: 'D3' },
+          elevatorIdentifier: 'L1',
+          rawLabel: 'Pit Depth',
+          rawValue: '100-200',
+          isSupplierCommentOrNote: false,
+          extractionMethod: 'DETERMINISTIC_EXCEL',
+        },
+      ]),
+      makeKtoc([
+        {
+          evidenceId: 'k1',
+          documentType: 'KTOC_PDF',
+          sourceLocation: { sheetOrPage: 'P1', cellOrSection: 'Col1' },
+          elevatorIdentifier: 'L1',
+          rawLabel: 'Number of passengers',
+          rawValue: '20',
+          isSupplierCommentOrNote: false,
+          extractionMethod: 'DETERMINISTIC_PDF',
+        },
+        {
+          evidenceId: 'k2',
+          documentType: 'KTOC_PDF',
+          sourceLocation: { sheetOrPage: 'P1', cellOrSection: 'Col1' },
+          elevatorIdentifier: 'L1',
+          rawLabel: 'Car shell width BB',
+          rawValue: '1300',
+          isSupplierCommentOrNote: false,
+          extractionMethod: 'DETERMINISTIC_PDF',
+        },
+        {
+          evidenceId: 'k3',
+          documentType: 'KTOC_PDF',
+          sourceLocation: { sheetOrPage: 'P1', cellOrSection: 'Col1' },
+          elevatorIdentifier: 'L1',
+          rawLabel: 'Shaft pit depth PH',
+          rawValue: '150',
+          isSupplierCommentOrNote: false,
+          extractionMethod: 'DETERMINISTIC_PDF',
+        },
+      ])
+    );
+
+    const pax = report.elevators[0]!.parameters.find((p) => p.canonicalKey === 'PASSENGER_CAPACITY');
+    assert.strictEqual(pax?.normalizedTdsValue, 20);
+    assert.strictEqual(pax?.status, 'MATCH');
+
+    const width = report.elevators[0]!.parameters.find((p) => p.canonicalKey === 'CAR_WIDTH_MM');
+    assert.strictEqual(width?.normalizedTdsValue, 1300);
+    assert.strictEqual(width?.status, 'MATCH');
+
+    const pit = report.elevators[0]!.parameters.find((p) => p.canonicalKey === 'PIT_DEPTH_MM');
+    assert.strictEqual(pit?.normalizedTdsValue, null);
+    assert.strictEqual(pit?.status, 'REVIEW_REQUIRED');
   });
 });

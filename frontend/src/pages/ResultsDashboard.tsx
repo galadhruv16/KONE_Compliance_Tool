@@ -9,7 +9,7 @@ export interface ParameterItem {
   tdsSource: string;
   ktocValue: string;
   ktocSource: string;
-  status: 'MATCH' | 'MISMATCH' | 'REVIEW_REQUIRED' | 'MISSING_IN_TDS' | 'MISSING_IN_KTOC';
+  status: 'MATCH' | 'MISMATCH' | 'REVIEW_REQUIRED' | 'MISSING_IN_TDS' | 'MISSING_IN_KTOC' | 'NOT_COMPARABLE';
   mappingSource: string;
   reviewReason?: string;
 }
@@ -99,10 +99,23 @@ export const ResultsDashboard: React.FC<{
         return <span style={styles.badgeReview}>Needs Review</span>;
       case 'MISMATCH':
         return <span style={styles.badgeMismatch}>Difference</span>;
+      case 'MISSING_IN_TDS':
+        return <span style={styles.badgeNeutral}>Missing in TDS</span>;
+      case 'MISSING_IN_KTOC':
+        return <span style={styles.badgeNeutral}>Missing in KTOC</span>;
+      case 'NOT_COMPARABLE':
+        return <span style={styles.badgeNeutral}>Not Comparable</span>;
       default:
         return <span style={styles.badgeNeutral}>{status}</span>;
     }
   };
+
+  const assessmentTheme =
+    summary.mismatches > 0
+      ? { label: 'Discrepancies Detected', bg: '#FEE2E2', color: '#DC2626', border: '#FECACA' }
+      : summary.reviewRequired > 0
+        ? { label: 'Compliant with Notes', bg: '#FEF3C7', color: '#D97706', border: '#FDE68A' }
+        : { label: 'Fully Compliant', bg: '#ECFDF5', color: '#059669', border: '#D1FAE5' };
 
   return (
     <div style={styles.container}>
@@ -145,15 +158,31 @@ export const ResultsDashboard: React.FC<{
           <span style={styles.kpiLabel}>Fully Matching</span>
           <span style={{ ...styles.kpiValue, color: '#059669' }}>{summary.matches} Parameters</span>
         </div>
+        <div style={{ ...styles.kpiCard, borderLeft: '3px solid #DC2626' }}>
+          <span style={styles.kpiLabel}>Differences</span>
+          <span style={{ ...styles.kpiValue, color: '#DC2626' }}>{summary.mismatches} Parameters</span>
+        </div>
         <div style={{ ...styles.kpiCard, borderLeft: '3px solid #D97706' }}>
           <span style={styles.kpiLabel}>Review Required</span>
           <span style={{ ...styles.kpiValue, color: '#D97706' }}>{summary.reviewRequired} Notes</span>
         </div>
         <div style={styles.kpiCard}>
           <span style={styles.kpiLabel}>Overall Assessment</span>
-          <span style={styles.kpiStatusPill}>
-            {summary.mismatches === 0 ? 'Compliant with Notes' : 'Discrepancies Detected'}
+          <span
+            style={{
+              ...styles.kpiStatusPill,
+              backgroundColor: assessmentTheme.bg,
+              color: assessmentTheme.color,
+              borderColor: assessmentTheme.border,
+            }}
+          >
+            {assessmentTheme.label}
           </span>
+        </div>
+        <div style={styles.kpiDates}>
+          <span>TDS: {summary.tdsDate}</span>
+          <span>•</span>
+          <span>KTOC: {summary.ktocDate}</span>
         </div>
       </div>
 
@@ -202,38 +231,44 @@ export const ResultsDashboard: React.FC<{
           </div>
 
           <div style={styles.elevatorList}>
-            {filteredElevatorIndices.map(({ el, idx }) => {
-              const isSelected = selectedElevatorIdx === idx;
-              const status = getElevatorOverallStatus(el);
+            {filteredElevatorIndices.length === 0 ? (
+              <div style={styles.emptySidebarMsg}>
+                No elevators match this filter.
+              </div>
+            ) : (
+              filteredElevatorIndices.map(({ el, idx }) => {
+                const isSelected = selectedElevatorIdx === idx;
+                const status = getElevatorOverallStatus(el);
 
-              return (
-                <div
-                  key={idx}
-                  style={{
-                    ...styles.elevatorCard,
-                    backgroundColor: isSelected ? '#EFF6FF' : '#FFFFFF',
-                    borderColor: isSelected ? '#0055D4' : '#E2E8F0',
-                  }}
-                  onClick={() => setSelectedElevatorIdx(idx)}
-                >
-                  <div style={styles.elevatorCardTop}>
-                    <span style={styles.elevatorCardName}>{el.tdsId}</span>
-                    {status === 'MATCH' && (
-                      <span style={styles.cardPassBadge}>Match</span>
-                    )}
-                    {status === 'REVIEW_REQUIRED' && (
-                      <span style={styles.cardReviewBadge}>Review</span>
-                    )}
-                    {status === 'MISMATCH' && (
-                      <span style={styles.cardDiffBadge}>Diff</span>
-                    )}
+                return (
+                  <div
+                    key={idx}
+                    style={{
+                      ...styles.elevatorCard,
+                      backgroundColor: isSelected ? '#EFF6FF' : '#FFFFFF',
+                      borderColor: isSelected ? '#0055D4' : '#E2E8F0',
+                    }}
+                    onClick={() => setSelectedElevatorIdx(idx)}
+                  >
+                    <div style={styles.elevatorCardTop}>
+                      <span style={styles.elevatorCardName}>{el.tdsId}</span>
+                      {status === 'MATCH' && (
+                        <span style={styles.cardPassBadge}>Match</span>
+                      )}
+                      {status === 'REVIEW_REQUIRED' && (
+                        <span style={styles.cardReviewBadge}>Review</span>
+                      )}
+                      {status === 'MISMATCH' && (
+                        <span style={styles.cardDiffBadge}>Diff</span>
+                      )}
+                    </div>
+                    <div style={styles.elevatorCardSub}>
+                      KTOC Order: {el.ktocId}
+                    </div>
                   </div>
-                  <div style={styles.elevatorCardSub}>
-                    KTOC Order: {el.ktocId}
-                  </div>
-                </div>
-              );
-            })}
+                );
+              })
+            )}
           </div>
         </aside>
 
@@ -280,10 +315,16 @@ export const ResultsDashboard: React.FC<{
                                   {param.displayName}
                                 </td>
                                 <td style={styles.tdValue}>
-                                  {param.tdsValue}
+                                  <div>{param.tdsValue}</div>
+                                  {param.tdsSource && param.tdsSource !== 'N/A' && (
+                                    <div style={styles.sourceRefText}>{param.tdsSource}</div>
+                                  )}
                                 </td>
                                 <td style={styles.tdValue}>
-                                  {param.ktocValue}
+                                  <div>{param.ktocValue}</div>
+                                  {param.ktocSource && param.ktocSource !== 'N/A' && (
+                                    <div style={styles.sourceRefText}>{param.ktocSource}</div>
+                                  )}
                                 </td>
                                 <td style={{ ...styles.tdValue, textAlign: 'right' }}>
                                   {renderStatusBadge(param.status)}
@@ -323,7 +364,7 @@ const styles: Record<string, React.CSSProperties> = {
     display: 'flex',
     flexDirection: 'column',
     height: '100vh',
-    width: '100vw',
+    width: '100%',
     backgroundColor: '#F8FAFC',
     overflow: 'hidden',
   },
@@ -386,9 +427,20 @@ const styles: Record<string, React.CSSProperties> = {
     fontWeight: 600,
     backgroundColor: '#ECFDF5',
     color: '#059669',
-    border: '1px solid #D1FAE5',
+    borderWidth: '1px',
+    borderStyle: 'solid',
+    borderColor: '#D1FAE5',
     padding: '3px 10px',
     borderRadius: '12px',
+  },
+  kpiDates: {
+    marginLeft: 'auto',
+    display: 'flex',
+    alignItems: 'center',
+    gap: '8px',
+    fontSize: '12px',
+    color: '#64748B',
+    whiteSpace: 'nowrap',
   },
   workspace: {
     flex: 1,
@@ -599,6 +651,22 @@ const styles: Record<string, React.CSSProperties> = {
   },
   badgeNeutral: {
     fontSize: '11px',
+    fontWeight: 600,
+    color: '#475569',
+    backgroundColor: '#F1F5F9',
+    padding: '3px 8px',
+    borderRadius: '6px',
+    display: 'inline-block',
+  },
+  sourceRefText: {
+    fontSize: '11px',
+    color: '#64748B',
+    marginTop: '2px',
+  },
+  emptySidebarMsg: {
+    padding: '24px 12px',
+    textAlign: 'center',
+    fontSize: '13px',
     color: '#64748B',
   },
   reviewNoteCell: {

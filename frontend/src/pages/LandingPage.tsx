@@ -305,7 +305,7 @@ const styles: Record<string, React.CSSProperties> = {
     display: 'flex',
     flexDirection: 'column',
     height: '100vh',
-    width: '100vw',
+    width: '100%',
     backgroundColor: '#FFFFFF',
     overflow: 'hidden',
   },

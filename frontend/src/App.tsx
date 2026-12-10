@@ -102,7 +102,13 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     const handlePopState = () => {
-      setRouteState(resolveRouteFromPath(window.location.pathname));
+      const next = resolveRouteFromPath(window.location.pathname);
+      setRouteState(next);
+      if (next.view !== 'KTOC_TDS') {
+        setViewState('LANDING');
+        setErrorMessage(null);
+        setReportData(null);
+      }
     };
     window.addEventListener('popstate', handlePopState);
     return () => window.removeEventListener('popstate', handlePopState);
@@ -112,6 +118,11 @@ export const App: React.FC = () => {
     const targetPath = buildPathFromRoute(nextRoute);
     if (window.location.pathname !== targetPath) {
       window.history.pushState({}, '', targetPath);
+    }
+    if (nextRoute.view !== 'KTOC_TDS') {
+      setViewState('LANDING');
+      setErrorMessage(null);
+      setReportData(null);
     }
     setRouteState(nextRoute);
   };
@@ -242,13 +253,13 @@ export const App: React.FC = () => {
       {errorMessage && (
         <div
           role="alert"
-          className="fixed bottom-4 right-4 z-50 max-w-md rounded-lg border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-800 shadow-lg flex items-start gap-3"
+          style={errorToastStyles.container}
         >
-          <span className="flex-1">Comparison failed: {errorMessage}</span>
+          <span style={errorToastStyles.message}>Comparison failed: {errorMessage}</span>
           <button
             type="button"
             onClick={() => setErrorMessage(null)}
-            className="font-semibold text-red-700 hover:text-red-900"
+            style={errorToastStyles.dismissBtn}
             aria-label="Dismiss error"
           >
             ✕
@@ -280,4 +291,38 @@ export const App: React.FC = () => {
       />
     </div>
   );
+};
+
+const errorToastStyles: Record<string, React.CSSProperties> = {
+  container: {
+    position: 'fixed',
+    bottom: '16px',
+    right: '16px',
+    zIndex: 1000,
+    maxWidth: '448px',
+    borderRadius: '8px',
+    border: '1px solid #FCA5A5',
+    backgroundColor: '#FEF2F2',
+    padding: '12px 16px',
+    fontSize: '14px',
+    color: '#991B1B',
+    boxShadow: '0 10px 15px -3px rgba(0, 0, 0, 0.1), 0 4px 6px -2px rgba(0, 0, 0, 0.05)',
+    display: 'flex',
+    alignItems: 'flex-start',
+    gap: '12px',
+  },
+  message: {
+    flex: 1,
+    lineHeight: '1.4',
+  },
+  dismissBtn: {
+    background: 'transparent',
+    border: 'none',
+    padding: 0,
+    fontWeight: 600,
+    color: '#B91C1C',
+    cursor: 'pointer',
+    fontSize: '14px',
+    lineHeight: '1.4',
+  },
 };

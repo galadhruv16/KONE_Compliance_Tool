@@ -5,9 +5,11 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-import cv2
-import fitz  # PyMuPDF
-import numpy as np
+os.environ.setdefault("OMP_NUM_THREADS", "2")
+
+import cv2  # noqa: E402
+import fitz  # PyMuPDF  # noqa: E402
+import numpy as np  # noqa: E402
 
 logging.getLogger("RapidOCR").setLevel(logging.ERROR)
 from rapidocr import RapidOCR  # noqa: E402
@@ -169,6 +171,31 @@ def merge_nearby_boxes(
     return [(int(r[0]), int(r[1]), int(r[2]), int(r[3]), str(r[4])) for r in rects]
 
 
+def _filter_cc_boxes(
+    stats: np.ndarray,
+    min_area: int,
+    min_w: int,
+    min_h: int,
+    max_w: Optional[float] = None,
+    max_h: Optional[float] = None,
+) -> List[Tuple[int, int, int, int]]:
+    """Vectorized connected-component bounding-box filter returning (x, y, bw, bh) tuples."""
+    if stats.shape[0] <= 1:
+        return []
+    comp = stats[1:]
+    mask = (
+        (comp[:, cv2.CC_STAT_AREA] >= min_area)
+        & (comp[:, cv2.CC_STAT_WIDTH] >= min_w)
+        & (comp[:, cv2.CC_STAT_HEIGHT] >= min_h)
+    )
+    if max_w is not None:
+        mask &= comp[:, cv2.CC_STAT_WIDTH] <= max_w
+    if max_h is not None:
+        mask &= comp[:, cv2.CC_STAT_HEIGHT] <= max_h
+    cols = [cv2.CC_STAT_LEFT, cv2.CC_STAT_TOP, cv2.CC_STAT_WIDTH, cv2.CC_STAT_HEIGHT]
+    return [tuple(row) for row in comp[mask][:, cols].tolist()]  # type: ignore[misc]
+
+
 def detect_color_ink_regions(
     img_bgr: np.ndarray, noise_mask: np.ndarray
 ) -> List[Tuple[int, int, int, int, str]]:
@@ -187,13 +214,10 @@ def detect_color_ink_regions(
 
     kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (11, 11))
     closed = cv2.dilate(combined, kernel, iterations=2)
-    num_labels, _, stats, _ = cv2.connectedComponentsWithStats(closed)
+    _, _, stats, _ = cv2.connectedComponentsWithStats(closed)
 
     raw_boxes: List[Tuple[int, int, int, int, str]] = []
-    for idx in range(1, num_labels):
-        x, y, bw, bh, area = stats[idx]
-        if area < 160 or bw < 10 or bh < 10:
-            continue
+    for x, y, bw, bh in _filter_cc_boxes(stats, min_area=160, min_w=10, min_h=10):
         x1, y1 = x + bw, y + bh
         r_cnt = int(np.count_nonzero(red_mask[y:y1, x:x1]))
         b_cnt = int(np.count_nonzero(blue_mask[y:y1, x:x1]))
@@ -226,6 +250,65 @@ def detect_color_ink_regions(
     return merge_nearby_boxes(raw_boxes, pad_px=28)
 
 
+def align_sl_to_approved_gray(app_gray: np.ndarray, sl_gray: np.ndarray) -> np.ndarray:
+    """
+    Attempt bounded global affine ECC alignment (~1-3% scan scale/shift) from SL onto
+    Approved grayscale. Skips ECC on blank or low-correlation sheets and rejects
+    implausible warps that would corrupt downstream tile diffing.
+    """
+    h, w = app_gray.shape[:2]
+    ds = 0.25
+    app_ds = cv2.resize(app_gray, (0, 0), fx=ds, fy=ds, interpolation=cv2.INTER_AREA)
+    sl_ds = cv2.resize(sl_gray, (0, 0), fx=ds, fy=ds, interpolation=cv2.INTER_AREA)
+
+    if min(app_ds.shape) < 32 or float(np.std(app_ds)) < 3.0 or float(np.std(sl_ds)) < 3.0:
+        return sl_gray
+
+    # Fast blurred inverted-ink correlation pre-check avoids wasting ECC on incompatible sheets
+    app_blur = 255.0 - cv2.GaussianBlur(app_ds, (11, 11), 0).astype(np.float32)
+    sl_blur = 255.0 - cv2.GaussianBlur(sl_ds, (11, 11), 0).astype(np.float32)
+    app_zm = app_blur - float(app_blur.mean())
+    sl_zm = sl_blur - float(sl_blur.mean())
+    denom = float(np.sqrt(np.sum(app_zm * app_zm) * np.sum(sl_zm * sl_zm)))
+    if denom <= 1e-6 or float(np.sum(app_zm * sl_zm) / denom) < 0.18:
+        return sl_gray
+
+    try:
+        warp_mat = np.eye(2, 3, dtype=np.float32)
+        criteria = (cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, 25, 5e-4)
+        cc, warp_mat = cv2.findTransformECC(
+            app_ds, sl_ds, warp_mat, cv2.MOTION_AFFINE, criteria
+        )
+    except Exception:
+        return sl_gray
+
+    if cc < 0.30 or not bool(np.isfinite(warp_mat).all()):
+        return sl_gray
+
+    sx = float(np.hypot(warp_mat[0, 0], warp_mat[1, 0]))
+    sy = float(np.hypot(warp_mat[0, 1], warp_mat[1, 1]))
+    if not (0.90 <= sx <= 1.10 and 0.90 <= sy <= 1.10):
+        return sl_gray
+    if abs(float(warp_mat[0, 1])) > 0.12 or abs(float(warp_mat[1, 0])) > 0.12:
+        return sl_gray
+    if (
+        abs(float(warp_mat[0, 2])) > app_ds.shape[1] * 0.15
+        or abs(float(warp_mat[1, 2])) > app_ds.shape[0] * 0.15
+    ):
+        return sl_gray
+
+    warp_full = warp_mat.copy()
+    warp_full[0, 2] /= ds
+    warp_full[1, 2] /= ds
+    return cv2.warpAffine(
+        sl_gray,
+        warp_full,
+        (w, h),
+        flags=cv2.INTER_LINEAR + cv2.WARP_INVERSE_MAP,
+        borderValue=255,
+    )
+
+
 def detect_black_crossout_diffs(
     app_bgr: np.ndarray,
     sl_bgr: np.ndarray,
@@ -242,28 +325,7 @@ def detect_black_crossout_diffs(
     app_gray = cv2.cvtColor(app_bgr, cv2.COLOR_BGR2GRAY)
     sl_gray = cv2.cvtColor(sl_resized, cv2.COLOR_BGR2GRAY)
 
-    # Global affine alignment (compensates 1-3% scan scale/shift between CAD SL and scanned Approved)
-    try:
-        ds = 0.25
-        app_ds = cv2.resize(app_gray, (0, 0), fx=ds, fy=ds, interpolation=cv2.INTER_AREA)
-        sl_ds = cv2.resize(sl_gray, (0, 0), fx=ds, fy=ds, interpolation=cv2.INTER_AREA)
-        warp_mat = np.eye(2, 3, dtype=np.float32)
-        criteria = (cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, 40, 1e-4)
-        _, warp_mat = cv2.findTransformECC(
-            app_ds, sl_ds, warp_mat, cv2.MOTION_AFFINE, criteria
-        )
-        warp_full = warp_mat.copy()
-        warp_full[0, 2] /= ds
-        warp_full[1, 2] /= ds
-        sl_gray = cv2.warpAffine(
-            sl_gray,
-            warp_full,
-            (w, h),
-            flags=cv2.INTER_LINEAR + cv2.WARP_INVERSE_MAP,
-            borderValue=255,
-        )
-    except Exception:
-        pass
+    sl_gray = align_sl_to_approved_gray(app_gray, sl_gray)
 
     app_bin = cv2.adaptiveThreshold(
         app_gray, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY_INV, 25, 14
@@ -294,7 +356,6 @@ def detect_black_crossout_diffs(
             sx1 = min(w, x1 + margin)
             sl_search = sl_bin[sy0:sy1, sx0:sx1]
 
-            best_dx, best_dy = 0, 0
             if (
                 sl_search.shape[0] > app_tile.shape[0]
                 and sl_search.shape[1] > app_tile.shape[1]
@@ -337,16 +398,18 @@ def detect_black_crossout_diffs(
     grouped = cv2.dilate(
         diff_accum, cv2.getStructuringElement(cv2.MORPH_RECT, (15, 11)), iterations=2
     )
-    num_labels, _, stats, _ = cv2.connectedComponentsWithStats(grouped)
+    _, _, stats, _ = cv2.connectedComponentsWithStats(grouped)
 
     candidates: List[Tuple[int, int, int, int, str]] = []
-    for idx in range(1, num_labels):
-        x, y, bw, bh, area = stats[idx]
-        if area < 750 or bw < 22 or bh < 14:
-            continue
-        # Ignore full-page shift artifacts spanning >35% of sheet width
-        if bw > w * 0.35 or bh > h * 0.35:
-            continue
+    # Ignore small speckles and full-page shift artifacts spanning >35% of sheet width/height
+    for x, y, bw, bh in _filter_cc_boxes(
+        stats,
+        min_area=750,
+        min_w=22,
+        min_h=14,
+        max_w=w * 0.35,
+        max_h=h * 0.35,
+    ):
         x1, y1 = x + bw, y + bh
         novel_px = int(np.count_nonzero(diff_accum[y:y1, x:x1]))
         if novel_px < 220:
@@ -470,8 +533,10 @@ def hunt_redlines_for_project(payload: Dict[str, Any]) -> Dict[str, Any]:
     candidates: List[Dict[str, Any]] = []
     filtered_noise: List[Dict[str, Any]] = []
     scanned_app_pages = set()
+    scanned_pair_keys = set()
     sl_cache: Dict[int, np.ndarray] = {}
     app_cache: Dict[int, np.ndarray] = {}
+    app_scan_cache: Dict[int, Tuple[np.ndarray, List[Tuple[int, int, int, int, str]]]] = {}
 
     try:
         finding_seq = 1
@@ -480,9 +545,15 @@ def hunt_redlines_for_project(payload: Dict[str, Any]) -> Dict[str, Any]:
             if not app_cfg or not app_doc:
                 continue
             app_pno = int(app_cfg["pageNumber"])
-            if app_pno in scanned_app_pages or app_pno < 1 or app_pno > len(app_doc):
+            if app_pno < 1 or app_pno > len(app_doc):
                 continue
-            scanned_app_pages.add(app_pno)
+
+            sl_cfg = pair.get("slPage")
+            sl_pno = int(sl_cfg["pageNumber"]) if sl_cfg else None
+            pair_key = (sl_pno, app_pno)
+            if pair_key in scanned_pair_keys:
+                continue
+            scanned_pair_keys.add(pair_key)
 
             if app_pno not in app_cache:
                 app_cache[app_pno] = render_upright_bgr(
@@ -492,8 +563,6 @@ def hunt_redlines_for_project(payload: Dict[str, Any]) -> Dict[str, Any]:
                 )
             app_bgr = app_cache[app_pno]
 
-            sl_cfg = pair.get("slPage")
-            sl_pno = int(sl_cfg["pageNumber"]) if sl_cfg else None
             sl_bgr: Optional[np.ndarray] = None
             if sl_pno and sl_doc and 1 <= sl_pno <= len(sl_doc):
                 if sl_pno not in sl_cache:
@@ -504,10 +573,17 @@ def hunt_redlines_for_project(payload: Dict[str, Any]) -> Dict[str, Any]:
                     )
                 sl_bgr = sl_cache[sl_pno]
 
-            noise_mask, page_noise = build_noise_mask_and_log(app_bgr, app_pno)
-            filtered_noise.extend(page_noise)
+            if app_pno not in scanned_app_pages:
+                scanned_app_pages.add(app_pno)
+                noise_mask, page_noise = build_noise_mask_and_log(app_bgr, app_pno)
+                filtered_noise.extend(page_noise)
+                ink_boxes = detect_color_ink_regions(app_bgr, noise_mask)
+                app_scan_cache[app_pno] = (noise_mask, ink_boxes)
+                pair_ink_boxes = ink_boxes
+            else:
+                noise_mask, ink_boxes = app_scan_cache[app_pno]
+                pair_ink_boxes = []
 
-            ink_boxes = detect_color_ink_regions(app_bgr, noise_mask)
             cross_boxes: List[Tuple[int, int, int, int, str]] = []
             if sl_bgr is not None:
                 cross_boxes = detect_black_crossout_diffs(
@@ -515,7 +591,7 @@ def hunt_redlines_for_project(payload: Dict[str, Any]) -> Dict[str, Any]:
                 )
 
             all_boxes = [
-                ("COLOR_INK_HSV", b) for b in ink_boxes
+                ("COLOR_INK_HSV", b) for b in pair_ink_boxes
             ] + [
                 ("BLACK_CROSSOUT_DIFF", b) for b in cross_boxes
             ]
@@ -616,7 +692,7 @@ def main() -> int:
                 }
             )
         )
-        return 1
+        return 0
 
     input_path = Path(sys.argv[2])
     try:
@@ -634,9 +710,8 @@ def main() -> int:
                 }
             )
         )
-        return 1
+        return 0
 
 
 if __name__ == "__main__":
-    os.environ.setdefault("OMP_NUM_THREADS", "2")
     sys.exit(main())

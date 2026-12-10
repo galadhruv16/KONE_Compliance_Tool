@@ -2,15 +2,14 @@ import { Request, Response, NextFunction } from 'express';
 import { ExcelTdsParser } from '../parsers/excel.parser.js';
 import { PdfKtocParser } from '../parsers/pdf.parser.js';
 import { ComplianceEngine } from '../engine/compliance.engine.js';
-import { GroqProvider } from '../services/groq/groq.service.js';
 import { MockGroqProvider } from '../services/groq/groq.mock.js';
 import { logger } from '../logging/logger.js';
 
 const tdsParser = new ExcelTdsParser();
 const pdfParser = new PdfKtocParser();
 
-// Use real Groq provider if GROQ_API_KEY is configured, otherwise safe fallback to Mock
-const groqProvider = process.env.GROQ_API_KEY ? new GroqProvider() : new MockGroqProvider();
+// Strictly offline local alias resolution (DEC-009)
+const groqProvider = new MockGroqProvider();
 const complianceEngine = new ComplianceEngine(groqProvider);
 
 export async function compareDocumentsHandler(req: Request, res: Response, next: NextFunction): Promise<void> {

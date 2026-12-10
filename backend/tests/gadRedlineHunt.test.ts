@@ -175,6 +175,173 @@ app.save(app_path)
       await fs.access(path.join(cropsDir, c.slCropFilename));
     }
   });
+
+  it('scans multi-SL and shared-Approved pairs without duplicating color ink or skipping second SL diffs', async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'kone-f8-multi-'));
+    tempRoots.push(tmpDir);
+    const slPdfPath = path.join(tmpDir, 'sl_multi.pdf');
+    const appPdfPath = path.join(tmpDir, 'app_shared.pdf');
+    const cropsDir = path.join(tmpDir, 'crops');
+
+    const pyExe = path.resolve(process.cwd(), 'python/.venv/Scripts/python.exe');
+    const pyScript = `
+import fitz, sys
+
+sl_path, app_path = sys.argv[1], sys.argv[2]
+
+def draw_base(doc):
+    pg = doc.new_page(width=1190, height=842)
+    s = pg.new_shape()
+    s.draw_rect(fitz.Rect(30, 30, 1160, 812))
+    s.draw_rect(fitz.Rect(200, 180, 500, 620))
+    s.finish(color=(0, 0, 0), width=1.2)
+    s.commit()
+    pg.insert_text((240, 220), "5100 SH", fontsize=12)
+    return pg
+
+def draw_black_hatch(pg):
+    k = pg.new_shape()
+    for off in range(0, 65, 10):
+        k.draw_line(fitz.Point(235 + off, 368), fitz.Point(245 + off, 392))
+    k.draw_rect(fitz.Rect(310, 365, 415, 395))
+    k.finish(color=(0.02, 0.02, 0.02), width=2.8)
+    k.commit()
+
+sl = fitz.open()
+# Page 1 already contains the black hatch (so no black cross-out diff against app_p1)
+sl_p1 = draw_base(sl)
+draw_black_hatch(sl_p1)
+# Page 2 omits the black hatch (so app_p1 vs sl_p2 MUST trigger BLACK_CROSSOUT_DIFF)
+draw_base(sl)
+sl.save(sl_path)
+
+app = fitz.open()
+ap = draw_base(app)
+draw_black_hatch(ap)
+r_shape = ap.new_shape()
+r_shape.draw_rect(fitz.Rect(225, 200, 345, 240))
+r_shape.finish(color=(0.92, 0.08, 0.08), width=3.5)
+r_shape.commit()
+app.save(app_path)
+`;
+
+    await execFileAsync(pyExe, ['-c', pyScript, slPdfPath, appPdfPath]);
+
+    const worker = new PythonRedlineHunterWorker();
+    const out = await worker.huntRedlines({
+      slPdfPath,
+      approvedPdfPath: appPdfPath,
+      cropsDir,
+      pairs: [
+        {
+          pairId: 'pair-a',
+          sheetCategory: 'LAYOUT_A_SHEET',
+          sheetCode: 'A-1',
+          elevatorIds: ['A1'],
+          slPage: { pageNumber: 1, rotationDeg: 0, skewDeg: 0 },
+          approvedPage: { pageNumber: 1, rotationDeg: 0, skewDeg: 0 },
+        },
+        {
+          pairId: 'pair-b',
+          sheetCategory: 'LAYOUT_A_SHEET',
+          sheetCode: 'A-1',
+          elevatorIds: ['A2'],
+          slPage: { pageNumber: 2, rotationDeg: 0, skewDeg: 0 },
+          approvedPage: { pageNumber: 1, rotationDeg: 0, skewDeg: 0 },
+        },
+      ],
+    });
+
+    assert.strictEqual(out.pagesScanned, 1);
+    const redFindings = out.candidates.filter(
+      (c) => c.detectorKind === 'COLOR_INK_HSV' && c.inkColor === 'RED'
+    );
+    assert.strictEqual(redFindings.length, 1, 'Expected shared Approved page color ink once');
+
+    const secondSlCrossOuts = out.candidates.filter(
+      (c) =>
+        c.pairId === 'pair-b' &&
+        c.slPageNumber === 2 &&
+        c.approvedPageNumber === 1 &&
+        c.detectorKind === 'BLACK_CROSSOUT_DIFF'
+    );
+    assert.ok(
+      secondSlCrossOuts.length >= 1,
+      'Expected BLACK_CROSSOUT_DIFF against second SL page on shared Approved page'
+    );
+  });
+
+  it('guards findTransformECC on incompatible or uniform sheets while aligning shifted matching sheets', async () => {
+    const pyExe = path.resolve(process.cwd(), 'python/.venv/Scripts/python.exe');
+    const pyDir = path.resolve(process.cwd(), 'python');
+    const pyCheck = `
+import sys, numpy as np, cv2
+sys.path.insert(0, sys.argv[1])
+import redline_hunter as rh
+
+ecc_calls = 0
+orig_ecc = cv2.findTransformECC
+def spy_ecc(*args, **kwargs):
+    global ecc_calls
+    ecc_calls += 1
+    return orig_ecc(*args, **kwargs)
+cv2.findTransformECC = spy_ecc
+
+# 1. Blank sheet -> must skip ECC completely
+blank = np.full((600, 800), 255, dtype=np.uint8)
+drawing = np.full((600, 800), 255, dtype=np.uint8)
+cv2.rectangle(drawing, (60, 60), (740, 540), 0, 3)
+res_blank = rh.align_sl_to_approved_gray(drawing, blank)
+assert res_blank is blank and ecc_calls == 0
+
+# 2. Orthogonal/incompatible patterns -> must skip ECC via pre-correlation check
+ortho = np.full((600, 800), 255, dtype=np.uint8)
+for x in range(150, 650, 40):
+    cv2.line(ortho, (x, 120), (x, 480), 0, 3)
+app_boxes = np.full((600, 800), 255, dtype=np.uint8)
+cv2.rectangle(app_boxes, (10, 10), (40, 40), 0, 3)
+res_incompat = rh.align_sl_to_approved_gray(app_boxes, ortho)
+assert res_incompat is ortho and ecc_calls == 0
+
+# 3. Genuine matched sheet with 4px shift -> must run bounded ECC and improve correlation
+base = np.full((600, 800), 255, dtype=np.uint8)
+cv2.rectangle(base, (50, 50), (750, 550), 0, 3)
+cv2.rectangle(base, (180, 150), (420, 400), 0, 3)
+cv2.putText(base, "5100 SH", (220, 260), cv2.FONT_HERSHEY_SIMPLEX, 1.1, 0, 3)
+shifted = cv2.warpAffine(base, np.float32([[1, 0, 4], [0, 1, 3]]), (800, 600), borderValue=255)
+res_aligned = rh.align_sl_to_approved_gray(shifted, base)
+assert ecc_calls == 1
+assert float(np.mean(np.abs(res_aligned.astype(np.float32) - shifted.astype(np.float32)))) < float(np.mean(np.abs(base.astype(np.float32) - shifted.astype(np.float32))))
+print("ecc_guard_ok=True")
+`;
+    const { stdout } = await execFileAsync(pyExe, ['-c', pyCheck, pyDir]);
+    assert.ok(stdout.includes('ecc_guard_ok=True'));
+  });
+
+  it('vectorized CC filter helper applies min/max geometry bounds without losing valid components', async () => {
+    const pyExe = path.resolve(process.cwd(), 'python/.venv/Scripts/python.exe');
+    const pyDir = path.resolve(process.cwd(), 'python');
+    const pyCheck = `
+import sys, numpy as np
+sys.path.insert(0, sys.argv[1])
+import redline_hunter as rh
+
+stats = np.array([
+    [0, 0, 1000, 1000, 999999],  # background label 0 (always excluded)
+    [10, 20, 9, 20, 180],        # too narrow
+    [10, 20, 30, 30, 159],       # area below threshold
+    [10, 20, 400, 20, 8000],     # exceeds max_w=350
+    [15, 25, 30, 20, 600],       # exact valid component for color ink / black threshold check
+], dtype=np.int32)
+
+assert rh._filter_cc_boxes(stats[:1], 160, 10, 10) == []
+assert rh._filter_cc_boxes(stats, 160, 10, 10) == [(10, 20, 400, 20), (15, 25, 30, 20)]
+assert rh._filter_cc_boxes(stats, 500, 22, 14, max_w=350, max_h=350) == [(15, 25, 30, 20)]
+print("cc_filter_ok=True")
+`;
+    const { stdout } = await execFileAsync(pyExe, ['-c', pyCheck, pyDir]);
+    assert.ok(stdout.includes('cc_filter_ok=True'));
+  });
 });
 
 describe('GAD-F8 Modular VisionReader Adapter', () => {
@@ -481,5 +648,175 @@ describe('GAD-F8 Redline Hunt REST API & Crop Serving', () => {
       `/api/v1/gads/projects/${projectId}/redlines`
     );
     assert.strictEqual(postInvGet.status, 404);
+  });
+
+  it('passes all SL pages in multi-SL sheetPairs to redline hunt instead of only slPageNumbers[0]', async () => {
+    const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'kone-gad-f8-multisl-'));
+    tempRoots.push(tempRoot);
+    const store = new GadWorkspaceStore(tempRoot);
+
+    const makePages = (count: number) =>
+      Array.from({ length: count }, (_, idx) => ({
+        pageNumber: idx + 1,
+        widthPt: 1190,
+        heightPt: 842,
+        orientation: 'LANDSCAPE' as const,
+        pdfRotationDeg: 0,
+        textCharCount: 100,
+        vectorPathCount: 10,
+        imageCount: 0,
+        annotCount: 0,
+        hasShxAnnotations: false,
+        hasAdobeMarkups: false,
+        encodingKind: 'NATIVE_TEXT' as const,
+        thumbFilename: `page_000${idx + 1}.png`,
+      }));
+
+    const inspector: PdfInventoryInspector = {
+      async inspectAndRender(pdfPath: string, thumbsDir: string): Promise<PdfInspectionResult> {
+        await fs.mkdir(thumbsDir, { recursive: true });
+        const count = path.basename(pdfPath).startsWith('sl') ? 2 : 1;
+        for (let p = 1; p <= count; p += 1) {
+          await fs.writeFile(path.join(thumbsDir, `page_000${p}.png`), Buffer.from('PNG'));
+        }
+        return {
+          pageCount: count,
+          producer: 'UnitTest',
+          creator: 'UnitTest',
+          documentEncodingSummary: 'NATIVE_TEXT',
+          pages: makePages(count),
+        };
+      },
+    };
+
+    const triageWorker: PageTriageWorker = {
+      async triagePdf(pdfPath: string, normDir: string): Promise<GadPageTriageState[]> {
+        await fs.mkdir(normDir, { recursive: true });
+        const count = path.basename(pdfPath).startsWith('sl') ? 2 : 1;
+        for (let p = 1; p <= count; p += 1) {
+          await fs.writeFile(path.join(normDir, `page_000${p}_norm.png`), Buffer.from('PNG'));
+        }
+        return Array.from({ length: count }, (_, idx) => ({
+          pageNumber: idx + 1,
+          pageClass: 'CAD_DRAWING' as const,
+          autoSkipped: false,
+          effectiveSkipped: false,
+          manualOverride: null,
+          detectedRotationFixDeg: 0,
+          effectiveRotationDeg: 0,
+          skewDeg: 0,
+          confidence: 0.99,
+          reasons: ['test'],
+          normThumbFilename: `page_000${idx + 1}_norm.png`,
+        }));
+      },
+      async renderSingleNormalizedThumb(_p, _n, outPng) {
+        await fs.writeFile(outPng, Buffer.from('PNG'));
+      },
+    };
+
+    const discoveryWorker: SheetDiscoveryWorker = {
+      async discoverPages(input): Promise<GadPageDiscovery[]> {
+        return input.pages.map((p) =>
+          makeDiscoveryPage(p.pageNumber, 'FLOOR_CHART', {
+            sheetCode: `B-${p.pageNumber + 2}`,
+            elevatorIds: ['A1', 'A2'],
+          })
+        );
+      },
+    };
+
+    const specWorker: SpecExtractionWorker = {
+      async extractSpecs(input: SpecExtractionInput) {
+        return {
+          slPages: input.slPages.map((pg) => ({
+            slot: 'slPdf',
+            pageNumber: pg.pageNumber,
+            sheetCategory: pg.sheetCategory,
+            sheetCode: pg.sheetCode,
+            extractionMethod: 'NATIVE_PDF',
+            specParams: [],
+            dimensionCallouts: [],
+            floorCharts: [],
+            digitalAnnotations: [],
+            warnings: [],
+          })),
+          approvedPages: input.approvedPages.map((pg) => ({
+            slot: 'approvedPdf',
+            pageNumber: pg.pageNumber,
+            sheetCategory: pg.sheetCategory,
+            sheetCode: pg.sheetCode,
+            extractionMethod: 'NATIVE_PDF',
+            specParams: [],
+            dimensionCallouts: [],
+            floorCharts: [],
+            digitalAnnotations: [],
+            warnings: [],
+          })),
+        };
+      },
+    };
+
+    let capturedPairs: RedlineHuntInput['pairs'] = [];
+    const huntWorker: RedlineHunterWorker = {
+      async huntRedlines(input: RedlineHuntInput) {
+        capturedPairs = input.pairs;
+        return {
+          pagesScanned: 1,
+          candidates: [],
+          filteredNoise: [],
+        };
+      },
+    };
+
+    const app = createApp({
+      gadWorkspaceStore: store,
+      gadPdfInspector: inspector,
+      gadPageTriageWorker: triageWorker,
+      gadSheetDiscoveryWorker: discoveryWorker,
+      gadSpecExtractionWorker: specWorker,
+      gadRedlineHunterWorker: huntWorker,
+      gadVisionReader: new OfflineRapidOcrVisionReader(),
+    });
+
+    const createRes = await request(app)
+      .post('/api/v1/gads/projects')
+      .send({ projectName: 'Multi SL Redline Test', towerOrScope: 'A1,A2' });
+    const projectId = createRes.body.data.project.projectId as string;
+
+    await request(app)
+      .post(`/api/v1/gads/projects/${projectId}/files`)
+      .attach('slPdf', makeFakePdfBuffer(), 'sl.pdf')
+      .attach('approvedPdf', makeFakePdfBuffer(), 'app.pdf');
+    await request(app).post(`/api/v1/gads/projects/${projectId}/triage`);
+    await request(app).post(`/api/v1/gads/projects/${projectId}/discover`);
+    const propRes = await request(app).post(`/api/v1/gads/projects/${projectId}/mapping/propose`);
+    const mapping = propRes.body.data.mapping;
+    const putRes = await request(app)
+      .put(`/api/v1/gads/projects/${projectId}/mapping`)
+      .send({
+        elevators: mapping.elevators,
+        sheetPairs: [
+          {
+            ...mapping.sheetPairs[0],
+            slPageNumbers: [1, 2],
+            approvedPageNumbers: [1],
+            resolutionStatus: 'CONFIRMED',
+          },
+        ],
+        lock: true,
+      });
+    assert.strictEqual(putRes.status, 200);
+    const extractRes = await request(app).post(`/api/v1/gads/projects/${projectId}/extract`);
+    assert.strictEqual(extractRes.status, 200);
+    const huntRes = await request(app).post(`/api/v1/gads/projects/${projectId}/redlines/hunt`);
+    assert.strictEqual(huntRes.status, 200);
+    assert.deepStrictEqual(
+      capturedPairs.map((p) => [p.slPage?.pageNumber ?? null, p.approvedPage?.pageNumber ?? null]),
+      [
+        [1, 1],
+        [2, 1],
+      ]
+    );
   });
 });

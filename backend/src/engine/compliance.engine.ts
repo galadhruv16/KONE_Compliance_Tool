@@ -176,16 +176,17 @@ export class ComplianceEngine {
       const tdsElev = tdsData.elevators[i];
       if (!tdsElev) continue;
 
-      // Find matching KTOC elevator from mapping or heuristic fallback
+      // Find matching KTOC elevator from confident mapping only (never silently guess)
       const aliasMatch = aliasResponse.mappings.find((m) => m.tdsElevatorId === tdsElev.sheetName);
-      let ktocElevId = aliasMatch?.ktocElevatorId;
+      const ktocElevId =
+        aliasMatch?.isConfident && ktocElevatorIds.includes(aliasMatch.ktocElevatorId)
+          ? aliasMatch.ktocElevatorId
+          : 'UNMAPPED';
 
-      if (!ktocElevId || !ktocElevatorIds.includes(ktocElevId)) {
-        // Fallback: match by index if available
-        ktocElevId = ktocElevatorIds[i] || 'UNMAPPED';
-      }
-
-      const ktocElev = ktocData.elevators.find((e) => e.elevatorName === ktocElevId);
+      const ktocElev =
+        ktocElevId !== 'UNMAPPED'
+          ? ktocData.elevators.find((e) => e.elevatorName === ktocElevId)
+          : undefined;
 
       const paramResults: ParameterComparisonResult[] = [];
 
@@ -235,7 +236,7 @@ export class ComplianceEngine {
         ktocFilename: ktocData.orderNumber ? `KTOC Order #${ktocData.orderNumber}` : 'KTOC Order PDF',
         tdsDocumentDate: tdsData.documentDate,
         ktocDocumentDate: ktocData.documentDate,
-        groqInterpretationUsed: Boolean(process.env.GROQ_API_KEY && process.env.GROQ_API_KEY !== 'mock_key'),
+        groqInterpretationUsed: false,
         warnings: reportWarnings,
       },
       overallSummary: {
@@ -390,22 +391,29 @@ export class ComplianceEngine {
       }
     }
 
-    // Composite dimension format: e.g. "1300 W x 2400 D x 2400 H" or "2275 W x 3050 D"
-    if (valStr.toLowerCase().includes('w') || valStr.toLowerCase().includes('x')) {
-      const wMatch = valStr.match(/([0-9.]+)\s*W/i);
-      const dMatch = valStr.match(/([0-9.]+)\s*D/i);
-      const hMatch = valStr.match(/([0-9.]+)\s*H/i);
+    // Composite dimension format: e.g. "1300 W x 2400 D x 2400 H", "2275 W x 3050 D", or "1300 x 2400"
+    const hasDimensionMarkers =
+      /\b\d+(?:\.\d+)?\s*[WDH]\b/i.test(valStr) || /\d+(?:\.\d+)?\s*[x×]\s*\d+(?:\.\d+)?/i.test(valStr);
+    if (hasDimensionMarkers) {
+      const wMatch = valStr.match(/\b([0-9]+(?:\.[0-9]+)?)\s*W\b/i);
+      const dMatch = valStr.match(/\b([0-9]+(?:\.[0-9]+)?)\s*D\b/i);
+      const hMatch = valStr.match(/\b([0-9]+(?:\.[0-9]+)?)\s*H\b/i);
 
       if (key.includes('WIDTH') && wMatch && wMatch[1]) return parseFloat(wMatch[1]);
       if (key.includes('DEPTH') && dMatch && dMatch[1]) return parseFloat(dMatch[1]);
       if (key.includes('HEIGHT') && hMatch && hMatch[1]) return parseFloat(hMatch[1]);
 
-      // Fallback: splitting by 'x'
-      const parts = valStr.split(/x/i).map((p) => parseFloat(p.replace(/[^0-9.]/g, '')));
-      if (parts.length >= 2) {
-        if (key.includes('WIDTH') && !isNaN(parts[0]!)) return parts[0]!;
-        if (key.includes('DEPTH') && !isNaN(parts[1]!)) return parts[1]!;
-        if (key.includes('HEIGHT') && parts[2] && !isNaN(parts[2])) return parts[2];
+      // Fallback: splitting explicit W x D (x H) numeric dimensions
+      const parts = valStr
+        .split(/\s*[x×]\s*/i)
+        .map((p) => {
+          const m = p.trim().match(/^(\d+(?:\.\d+)?)/);
+          return m?.[1] ? parseFloat(m[1]) : NaN;
+        });
+      if (parts.length >= 2 && parts.every((n) => !isNaN(n))) {
+        if (key.includes('WIDTH')) return parts[0]!;
+        if (key.includes('DEPTH')) return parts[1]!;
+        if (key.includes('HEIGHT') && parts[2] !== undefined) return parts[2];
       }
     }
 

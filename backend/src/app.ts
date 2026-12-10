@@ -39,6 +39,28 @@ export interface CreateAppOptions {
   gadSpecExtractionWorker?: SpecExtractionWorker;
   gadRedlineHunterWorker?: RedlineHunterWorker;
   gadVisionReader?: VisionReader;
+  corsOrigin?: string;
+}
+
+function buildCorsOriginHandler(rawCorsOrigin?: string) {
+  const candidate = (rawCorsOrigin ?? process.env.CORS_ORIGIN)?.trim();
+  const configured = (candidate || 'http://localhost:3030,http://127.0.0.1:3030')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  if (configured.includes('*')) {
+    return true;
+  }
+
+  const allowedOrigins = new Set(configured);
+  return (origin: string | undefined, callback: (err: Error | null, allow?: boolean) => void) => {
+    if (!origin || allowedOrigins.has(origin)) {
+      callback(null, true);
+      return;
+    }
+    callback(null, false);
+  };
 }
 
 export function createApp(options: CreateAppOptions = {}): Express {
@@ -51,7 +73,12 @@ export function createApp(options: CreateAppOptions = {}): Express {
   const gadHuntWorker = options.gadRedlineHunterWorker ?? new PythonRedlineHunterWorker();
   const gadVisionReader = options.gadVisionReader ?? createDefaultVisionReader();
 
-  app.use(cors({ origin: true, credentials: true }));
+  app.use(
+    cors({
+      origin: buildCorsOriginHandler(options.corsOrigin),
+      credentials: true,
+    })
+  );
   app.use(express.json());
   app.use(requestContext);
 

@@ -58,10 +58,13 @@ export class ExcelTdsParser {
           if (rowNumber <= 5) {
             row.eachCell({ includeEmpty: false }, (cell) => {
               const val = String(cell.value || '').trim();
-              if (val.toLowerCase().includes('oct') || val.includes('2025') || val.includes('2026')) {
+              if (val.toLowerCase().includes('oct') || /\b20\d{2}\b/.test(val)) {
                 detectedDate = val;
               }
-              if (val.toLowerCase().includes('tower') || val.includes('la vie') || val.includes('project')) {
+              if (
+                (val.toLowerCase().includes('tower') || val.toLowerCase().includes('project')) &&
+                !val.toLowerCase().includes('project requirement')
+              ) {
                 detectedProjectName = val;
               }
             });
@@ -72,7 +75,7 @@ export class ExcelTdsParser {
 
     return {
       projectName: detectedProjectName,
-      documentDate: detectedDate || '29th Oct 2025',
+      documentDate: detectedDate,
       elevatorCount: elevators.length,
       elevators,
       overallWarnings,
@@ -126,7 +129,6 @@ export class ExcelTdsParser {
       evidenceList.push({
         evidenceId: `tds-${sheet.name.trim()}-R${rowNumber}-req`,
         documentType: 'TDS_EXCEL',
-        documentDate: '2025-10-29',
         sourceLocation: {
           sheetOrPage: sheet.name.trim(),
           cellOrSection: reqCell.address,
@@ -149,7 +151,6 @@ export class ExcelTdsParser {
         evidenceList.push({
           evidenceId: `tds-${sheet.name.trim()}-R${rowNumber}-supplier`,
           documentType: 'TDS_EXCEL',
-          documentDate: '2025-10-29',
           sourceLocation: {
             sheetOrPage: sheet.name.trim(),
             cellOrSection: supplierCell.address,
