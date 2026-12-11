@@ -30,8 +30,8 @@ export async function compareDocumentsHandler(req: Request, res: Response, next:
     }
 
     logger.info('Processing compliance comparison request', {
-      tdsFilename: tdsFile.originalname,
-      ktocFilename: ktocFile.originalname,
+      event: 'compliance.compare.started',
+      correlationId: req.correlationId,
       tdsSize: tdsFile.size,
       ktocSize: ktocFile.size,
     });
@@ -49,6 +49,8 @@ export async function compareDocumentsHandler(req: Request, res: Response, next:
     });
   } catch (err) {
     logger.error('Error during compliance comparison', {
+      event: 'compliance.compare.failed',
+      correlationId: req.correlationId,
       error: err instanceof Error ? err.message : String(err),
     });
     next(err);

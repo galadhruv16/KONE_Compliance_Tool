@@ -1159,6 +1159,275 @@ describe('GAD-F9 Fleet Normalization, 3-Layer Diff & MS2 Gate Engine', () => {
     assert.strictEqual(unmatchedApp.classification, 'REQUIRES_ENGINEERING_REVIEW');
     assert.strictEqual(unmatchedApp.approvedPageNumber, 7);
   });
+
+  it('normalizes m/s2 vs m/s² units, ignores Side C "N" vs null, and aligns Floor Charts by floorMark when stop counts differ by 1', () => {
+    const slDisc: GadPageDiscovery[] = [
+      makeDiscoveryPage(1, 'G_SHEET', { sheetCode: 'G-1', elevatorIds: ['T1-PE01'] }),
+      makeDiscoveryPage(2, 'FLOOR_CHART', { sheetCode: 'B-8 (Floor Chart)', elevatorIds: ['T1-PE01'] }),
+    ];
+    const appDisc = slDisc;
+
+    const mapping: GadProjectMapping = {
+      version: 1,
+      proposedAt: new Date().toISOString(),
+      locked: true,
+      lockedAt: new Date().toISOString(),
+      elevators: [
+        {
+          elevatorId: 'T1-PE01',
+          slPages: [1, 2],
+          approvedPages: [1, 2],
+          similarToElevatorId: null,
+          status: 'MATCHED',
+        },
+      ],
+      sheetPairs: [
+        {
+          pairId: 'pair-g',
+          pairKind: 'EXACT_MATCH',
+          sheetCategory: 'G_SHEET',
+          label: 'G-1',
+          slPageNumbers: [1],
+          approvedPageNumbers: [1],
+          coveredElevators: ['T1-PE01'],
+          resolutionStatus: 'CONFIRMED',
+          notes: '',
+        },
+        {
+          pairId: 'pair-fc',
+          pairKind: 'FLOOR_CHART_LINK',
+          sheetCategory: 'FLOOR_CHART',
+          label: 'B-8',
+          slPageNumbers: [2],
+          approvedPageNumbers: [2],
+          coveredElevators: ['T1-PE01'],
+          resolutionStatus: 'CONFIRMED',
+          notes: '',
+        },
+      ],
+    };
+
+    const extraction: GadProjectExtractionData = {
+      version: 1,
+      mappingVersion: 1,
+      extractedAt: new Date().toISOString(),
+      slPages: [
+        {
+          slot: 'slPdf',
+          pageNumber: 1,
+          sheetCategory: 'G_SHEET',
+          sheetCode: 'G-1',
+          extractionMethod: 'NATIVE_TEXT',
+          specParams: [
+            {
+              parameterName: 'Acceleration/deceleration rate',
+              canonicalKey: 'accel_rate',
+              elevatorScope: ['T1-PE01'],
+              rawValue: '0.8 m/s2',
+              numericValue: 0.8,
+              unit: 'm/s2',
+              sourcePage: 1,
+              sourceRegion: 'SPEC_TABLE',
+              extractionMethod: 'NATIVE_TEXT',
+              confidence: 0.96,
+            },
+          ],
+          dimensionCallouts: [],
+          floorCharts: [],
+          digitalAnnotations: [],
+          warnings: [],
+        },
+        {
+          slot: 'slPdf',
+          pageNumber: 2,
+          sheetCategory: 'FLOOR_CHART',
+          sheetCode: 'B-8',
+          extractionMethod: 'NATIVE_TEXT',
+          specParams: [],
+          dimensionCallouts: [],
+          floorCharts: [
+            {
+              scheduleId: 'sl-fc',
+              elevatorIds: ['T1-PE01'],
+              sourcePage: 2,
+              totalRows: 2,
+              signalizationSeries: 'KDS300',
+              fixtureBindings: [
+                { deviceCode: 'HLI-H', description: 'HLI-H', sideA: '1', sideC: null },
+                { deviceCode: 'FRD', description: 'FRD', sideA: '2', sideC: null },
+              ],
+              stops: [
+                {
+                  floorNo: 3,
+                  floorMark: '2',
+                  serviceSideA: 'X',
+                  serviceSideC: 'N',
+                  floorDistanceMm: 3050,
+                  cumulativeLevelMm: null,
+                  landingDevices: ['LCS5', 'FRD'],
+                },
+                {
+                  floorNo: 2,
+                  floorMark: '1',
+                  serviceSideA: 'X',
+                  serviceSideC: 'N',
+                  floorDistanceMm: 3050,
+                  cumulativeLevelMm: null,
+                  landingDevices: ['LCS5', 'HLI-H'],
+                },
+              ],
+              extractionMethod: 'NATIVE_TEXT',
+              confidence: 0.92,
+            },
+          ],
+          digitalAnnotations: [],
+          warnings: [],
+        },
+      ],
+      approvedPages: [
+        {
+          slot: 'approvedPdf',
+          pageNumber: 1,
+          sheetCategory: 'G_SHEET',
+          sheetCode: 'G-1',
+          extractionMethod: 'RAPIDOCR_CROP',
+          specParams: [
+            {
+              parameterName: 'Acceleration/deceleration rate',
+              canonicalKey: 'accel_rate',
+              elevatorScope: ['T1-PE01'],
+              rawValue: '0.8 m/s²',
+              numericValue: 0.8,
+              unit: 'm/s²',
+              sourcePage: 1,
+              sourceRegion: 'SPEC_TABLE',
+              extractionMethod: 'RAPIDOCR_CROP',
+              confidence: 0.86,
+            },
+          ],
+          dimensionCallouts: [],
+          floorCharts: [],
+          digitalAnnotations: [],
+          warnings: [],
+        },
+        {
+          slot: 'approvedPdf',
+          pageNumber: 2,
+          sheetCategory: 'FLOOR_CHART',
+          sheetCode: 'B-8',
+          extractionMethod: 'RAPIDOCR_CROP',
+          specParams: [],
+          dimensionCallouts: [],
+          floorCharts: [
+            {
+              scheduleId: 'app-fc',
+              elevatorIds: ['T1-PE01'],
+              sourcePage: 2,
+              totalRows: 3,
+              signalizationSeries: 'KDS300',
+              fixtureBindings: [
+                { deviceCode: 'HLI-H', description: 'HLI-H', sideA: null, sideC: null },
+              ],
+              stops: [
+                {
+                  floorNo: 3,
+                  floorMark: '2',
+                  serviceSideA: 'X',
+                  serviceSideC: null,
+                  floorDistanceMm: 3050,
+                  cumulativeLevelMm: null,
+                  landingDevices: ['LCS5', 'FRD'],
+                },
+                {
+                  floorNo: 2,
+                  floorMark: '1',
+                  serviceSideA: 'X',
+                  serviceSideC: null,
+                  floorDistanceMm: 3050,
+                  cumulativeLevelMm: null,
+                  landingDevices: ['LCS5'],
+                },
+                {
+                  floorNo: 1,
+                  floorMark: 'G',
+                  serviceSideA: 'M',
+                  serviceSideC: null,
+                  floorDistanceMm: 4100,
+                  cumulativeLevelMm: null,
+                  landingDevices: ['LCS5'],
+                },
+              ],
+              extractionMethod: 'RAPIDOCR_CROP',
+              confidence: 0.86,
+            },
+          ],
+          digitalAnnotations: [],
+          warnings: [],
+        },
+      ],
+      summary: {
+        extractedAt: new Date().toISOString(),
+        mappingVersion: 1,
+        slPagesExtracted: 2,
+        approvedPagesExtracted: 2,
+        specParamCount: 2,
+        dimensionCalloutCount: 0,
+        floorChartCount: 2,
+        digitalAnnotationCount: 0,
+      },
+    };
+
+    const redlines: GadProjectRedlineData = {
+      version: 1,
+      extractionVersion: 1,
+      huntedAt: new Date().toISOString(),
+      visionReaderMode: 'OFFLINE_OCR',
+      candidates: [],
+      filteredNoise: [],
+      summary: {
+        huntedAt: new Date().toISOString(),
+        visionReaderMode: 'OFFLINE_OCR',
+        pagesScanned: 2,
+        totalCandidates: 0,
+        colorInkCount: 0,
+        crossOutDiffCount: 0,
+        noiseFilteredCount: 0,
+        requiresReviewCount: 0,
+      },
+    };
+
+    const res = runDeterministicComparison({
+      mapping,
+      extraction,
+      redlines,
+      slDiscovery: slDisc,
+      approvedDiscovery: appDisc,
+    });
+
+    assert.strictEqual(
+      res.findings.some((f) => f.parameterKey === 'accel_rate'),
+      false,
+      '0.8 m/s2 and 0.8 m/s² must be equivalent'
+    );
+    assert.strictEqual(res.floorDiffMatrices.length, 1);
+    assert.strictEqual(
+      res.floorDiffMatrices[0].diffCount,
+      1,
+      'Only the missing G stop should differ; Side C N vs null, Marks 1/2, shared readable FRD, and unreadable HLI-H (null sideA on Approved) must align cleanly'
+    );
+
+    // Conversely, if a device binding is genuinely removed from Approved fixtureBindings while
+    // present on SL stops, it MUST still flag SUPPLY_LINE_IMPACT.
+    extraction.approvedPages[1].floorCharts[0].stops[0].landingDevices = ['LCS5'];
+    const resRemoved = runDeterministicComparison({
+      mapping,
+      extraction,
+      redlines,
+      slDiscovery: slDisc,
+      approvedDiscovery: appDisc,
+    });
+    assert.strictEqual(resRemoved.floorDiffMatrices[0].diffCount, 2);
+  });
 });
 
 describe('GAD-F9 Comparison REST API (/api/v1/gads/projects/:id/compare)', () => {

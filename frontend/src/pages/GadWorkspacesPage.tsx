@@ -1,70 +1,13 @@
-import React, { useEffect, useState } from 'react';
-import { AppHeader } from '../components/AppHeader.js';
-import {
-  GadProjectWorkspace,
-  GadProjectStage,
-  GadMs2Verdict,
-  listGadProjects,
-  createGadProject,
-  deleteGadProject,
-} from '../services/gadApi.js';
+import React, { useEffect, useRef, useState } from 'react';
+import { AppHeader } from '../components/common/AppHeader.js';
+import { MS2_BADGE_MAP, STAGE_LABELS } from '../constants/gadLabels.js';
+import { createGadProject, deleteGadProject, listGadProjects } from '../services/gadApi.js';
+import type { GadProjectWorkspace } from '../types/gad.js';
+import { formatDate } from '../utils/formatters.js';
 
 interface GadWorkspacesPageProps {
   onSwitchMode: () => void;
   onOpenProject: (projectId: string) => void;
-}
-
-const STAGE_LABELS: Record<GadProjectStage, string> = {
-  CREATED: 'New Project',
-  FILES_UPLOADED: 'PDFs Uploaded',
-  TRIAGED: 'Pages Ready',
-  DISCOVERED: 'Sheets Discovered',
-  MAPPED: 'Mapped',
-  EXTRACTED: 'Specs Extracted',
-  REDLINES_HUNTED: 'Redlines Hunted',
-  COMPARED: 'Compared',
-};
-
-const MS2_BADGE_MAP: Record<
-  GadMs2Verdict,
-  { label: string; color: string; bg: string; border: string }
-> = {
-  PENDING: {
-    label: 'Awaiting Check',
-    color: '#475569',
-    bg: '#F1F5F9',
-    border: '#CBD5E1',
-  },
-  BLOCKED: {
-    label: 'MS2 Blocked',
-    color: '#DC2626',
-    bg: '#FEF2F2',
-    border: '#FECACA',
-  },
-  CLEAR_WITH_LOCAL_NOTES: {
-    label: 'MS2 Clear',
-    color: '#059669',
-    bg: '#ECFDF5',
-    border: '#A7F3D0',
-  },
-  REQUIRES_REVIEW: {
-    label: 'Needs Review',
-    color: '#D97706',
-    bg: '#FFFBEB',
-    border: '#FDE68A',
-  },
-};
-
-function formatDate(iso: string): string {
-  const parsed = new Date(iso);
-  if (Number.isNaN(parsed.getTime())) return iso;
-  return parsed.toLocaleString(undefined, {
-    day: '2-digit',
-    month: 'short',
-    year: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
-  });
 }
 
 export const GadWorkspacesPage: React.FC<GadWorkspacesPageProps> = ({
@@ -85,16 +28,26 @@ export const GadWorkspacesPage: React.FC<GadWorkspacesPageProps> = ({
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
 
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
   const loadProjects = async () => {
     setIsLoading(true);
     setErrorMessage(null);
     try {
       const items = await listGadProjects();
+      if (!mountedRef.current) return;
       setProjects(items);
     } catch (err) {
+      if (!mountedRef.current) return;
       setErrorMessage(err instanceof Error ? err.message : 'Unable to load project workspaces.');
     } finally {
-      setIsLoading(false);
+      if (mountedRef.current) setIsLoading(false);
     }
   };
 
@@ -118,15 +71,17 @@ export const GadWorkspacesPage: React.FC<GadWorkspacesPageProps> = ({
         towerOrScope: towerOrScope.trim(),
         referenceNo: referenceNo.trim(),
       });
+      if (!mountedRef.current) return;
       setProjectName('');
       setTowerOrScope('');
       setReferenceNo('');
       setIsCreating(false);
       onOpenProject(created.projectId);
     } catch (err) {
+      if (!mountedRef.current) return;
       setFormError(err instanceof Error ? err.message : 'Could not create project workspace.');
     } finally {
-      setIsSubmitting(false);
+      if (mountedRef.current) setIsSubmitting(false);
     }
   };
 
@@ -135,12 +90,14 @@ export const GadWorkspacesPage: React.FC<GadWorkspacesPageProps> = ({
     setErrorMessage(null);
     try {
       await deleteGadProject(projectId);
+      if (!mountedRef.current) return;
       setProjects((prev) => prev.filter((item) => item.projectId !== projectId));
       setConfirmDeleteId(null);
     } catch (err) {
+      if (!mountedRef.current) return;
       setErrorMessage(err instanceof Error ? err.message : 'Could not delete project workspace.');
     } finally {
-      setDeletingId(null);
+      if (mountedRef.current) setDeletingId(null);
     }
   };
 
@@ -301,7 +258,8 @@ export const GadWorkspacesPage: React.FC<GadWorkspacesPageProps> = ({
           ) : (
             <div style={styles.projectList}>
               {projects.map((project) => {
-                const ms2 = MS2_BADGE_MAP[project.ms2Verdict];
+                const ms2 = MS2_BADGE_MAP[project.ms2Verdict] ?? MS2_BADGE_MAP.PENDING;
+                const stageLabel = STAGE_LABELS[project.stage] ?? project.stage;
                 const isConfirmingDelete = confirmDeleteId === project.projectId;
                 const isDeleting = deletingId === project.projectId;
 
@@ -310,7 +268,7 @@ export const GadWorkspacesPage: React.FC<GadWorkspacesPageProps> = ({
                     <div style={styles.projectMain}>
                       <div style={styles.projectTitleRow}>
                         <h2 style={styles.projectName}>{project.projectName}</h2>
-                        <span style={styles.stageBadge}>{STAGE_LABELS[project.stage]}</span>
+                        <span style={styles.stageBadge}>{stageLabel}</span>
                         <span
                           style={{
                             ...styles.ms2Badge,
@@ -370,7 +328,12 @@ export const GadWorkspacesPage: React.FC<GadWorkspacesPageProps> = ({
 
                       <button
                         type="button"
-                        style={styles.openBtn}
+                        disabled={isDeleting}
+                        style={{
+                          ...styles.openBtn,
+                          opacity: isDeleting ? 0.6 : 1,
+                          cursor: isDeleting ? 'not-allowed' : 'pointer',
+                        }}
                         onClick={() => onOpenProject(project.projectId)}
                       >
                         <span>Open Workspace</span>

@@ -39,7 +39,11 @@ function collectSkippedAdminRows(workspace: GadProjectWorkspace) {
 }
 
 function csvEscape(val: unknown): string {
-  const str = val === null || val === undefined ? '' : String(val);
+  let str = val === null || val === undefined ? '' : String(val);
+  // Neutralize Excel/Sheets CSV formula injection while preserving plain negative numbers
+  if (/^[=+@\t\r]/.test(str) || (/^-/.test(str) && !/^-\d+(?:\.\d+)?$/.test(str))) {
+    str = `'${str}`;
+  }
   if (/[",\r\n]/.test(str)) {
     return `"${str.replace(/"/g, '""')}"`;
   }

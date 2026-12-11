@@ -1,6 +1,5 @@
 import ExcelJS from 'exceljs';
 import { ExtractedEvidence } from '../types/evidence.js';
-import { logger } from '../logging/logger.js';
 
 export interface TdsElevatorSheet {
   sheetName: string;
@@ -198,7 +197,7 @@ export class ExcelTdsParser {
     if (combined.includes('kg')) return 'kg';
     if (combined.includes('mps') || combined.includes('m/s')) return 'm/s';
     if (combined.includes('mm')) return 'mm';
-    if (combined.includes('volts') || combined.includes('v')) return 'V';
+    if (/\b(?:volts?|v)\b/i.test(combined)) return 'V';
     if (combined.includes('passenger') || combined.includes('pax') || combined.includes('person')) return 'persons';
     return undefined;
   }

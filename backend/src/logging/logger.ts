@@ -7,7 +7,8 @@ const LEVEL_PRIORITIES: Record<LogLevel, number> = {
   error: 3,
 };
 
-const currentLevel: LogLevel = (process.env.LOG_LEVEL as LogLevel) || 'info';
+const rawLevel = (process.env.LOG_LEVEL ?? 'info').toLowerCase() as LogLevel;
+const currentLevel: LogLevel = rawLevel in LEVEL_PRIORITIES ? rawLevel : 'info';
 
 function log(level: LogLevel, message: string, meta?: Record<string, unknown>): void {
   if (LEVEL_PRIORITIES[level] < LEVEL_PRIORITIES[currentLevel]) {

@@ -60,29 +60,50 @@ KONE_Compliance_Tool/
 │   ├── .env.example                 # Default PORT=5050, NODE_ENV, LOG_LEVEL, CORS_ORIGIN
 │   ├── python/
 │   │   ├── requirements.txt         # pymupdf, opencv-python-headless, numpy, rapidocr, onnxruntime
-│   │   ├── pdf_utils.py             # Shared PDF/image rotation, deskew & lift token helpers
+│   │   ├── pdf_utils.py             # Shared PDF/image conversion, rotation, deskew & lift helpers
 │   │   ├── pdf_inventory.py         # Encoding detection & raw thumbnail rendering
 │   │   ├── page_triage.py           # Scan orientation normalization & admin-page filtering
-│   │   ├── sheet_discovery.py       # Sheet classification, sub-views & Similar-To discovery
-│   │   ├── spec_extractor.py        # Multi-col G-specs, EN81, Reactions, Floor Charts, M/S/L tables
-│   │   └── redline_hunter.py        # HSV ink, noise masking, template alignment & proof crops
+│   │   ├── sheet_discovery.py       # Discovery CLI + facade -> discovery/ package
+│   │   ├── discovery/               # Modular OCR regions, classifiers, equipment & pipeline
+│   │   ├── spec_extractor.py        # Spec extraction CLI + facade -> extractors/ package
+│   │   ├── extractors/              # Modular tokens, spec tables, callouts/MSL & floor charts
+│   │   ├── redline_hunter.py        # Redline CLI + facade -> redline/ package
+│   │   └── redline/                 # Modular detectors, noise filters, alignment & pipeline
 │   ├── src/
 │   │   ├── app.ts / server.ts       # Express server (:5050), CORS, error & upload middleware
-│   │   ├── types/gad.ts             # Canonical GAD discovery, mapping, extraction & MS2 types
+│   │   ├── types/
+│   │   │   ├── gad.ts               # Re-export barrel for GAD types
+│   │   │   └── gad/                 # Modular workspace, triage, discovery, mapping, extraction, redline & comparison types
 │   │   ├── routes/                  # health.routes.ts, compliance.routes.ts, gadWorkspaces.routes.ts
-│   │   ├── controllers/             # Zod validation & structured REST responses
+│   │   ├── controllers/
+│   │   │   ├── compliance.controller.ts
+│   │   │   ├── gadWorkspaces.controller.ts  # Controller barrel
+│   │   │   └── gads/                # Modular REST handlers, Zod schemas & error mappers
 │   │   ├── engine/ / parsers/       # Branch A Excel/PDF parsers & deterministic compliance engine
-│   │   └── services/gads/           # Mapping proposal, comparison engine, store, export & workers
-│   └── tests/                       # Node test suite (12 test files / 17 suites / 47 tests)
+│   │   └── services/gads/
+│   │       ├── workspace/           # Atomic persistence, project mutexes & stage orchestrators
+│   │       ├── comparison/          # MS2 classifier, spec/floor-chart/coverage diff modules
+│   │       ├── workspace.store.ts / comparisonEngine.service.ts  # Service facades
+│   │       └── ...                  # Mapping proposal, triage, workers & checklist export
+│   └── tests/                       # Node test suite (12 test files / 17 suites / 50 tests)
 └── frontend/
     └── src/
         ├── App.tsx                  # Client routes: /, /gads, /gads/projects/:id, /ktoc-tds
+        ├── constants/               # gadLabels.ts (stage, verdict, category & sub-view labels)
+        ├── utils/                   # formatters.ts (date & file-size formatters)
+        ├── types/                   # Canonical frontend GAD & KTOC/TDS types
+        ├── hooks/                   # useGadProjectWorkspace.ts (workspace actions & race guards)
+        ├── services/                # apiClient.ts & gadApi.ts
         ├── pages/                   # ModeSelectorPage, GadWorkspacesPage, GadProjectDetailPage,
         │                            # LandingPage, ResultsDashboard
-        ├── components/              # GadMappingWorkbench, GadExtractionSummaryPanel,
-        │                            # GadRedlineGalleryPanel, GadMs2DashboardPanel,
-        │                            # HighResProofViewerModal, ProcessingModal, AppHeader
-        └── services/gadApi.ts       # Typed Branch B API client
+        └── components/
+            ├── common/              # AppHeader, ProcessingModal, HighResProofViewerModal
+            └── gads/
+                ├── project/         # Workflow stepper, upload bays, triage/discovery/footer banners
+                ├── mapping/         # GadMappingWorkbench, ElevatorInventoryTable, SheetPairCard
+                ├── ms2/             # GadMs2DashboardPanel, Ms2VerdictBanner, Ms2FindingCard, FloorChartDiffMatrixView
+                ├── GadExtractionSummaryPanel.tsx
+                └── GadRedlineGalleryPanel.tsx
 ```
 
 ---
@@ -169,5 +190,5 @@ npm test
 ## Verification Status
 
 - **`npm run build`:** Backend TypeScript (`tsc`) and Frontend (`tsc -b && vite build`) pass cleanly.
-- **`npm test`:** **`47 / 47` tests passing across `17 / 17` suites** in `12` test files (`fail 0`, `skipped 0`), covering both Branch A (`TDS ↔ KTOC`) and Branch B (`Compare GADs` Stages 1–3).
+- **`npm test`:** **`50 / 50` tests passing across `17 / 17` suites** in `12` test files (`fail 0`, `skipped 0`), covering both Branch A (`TDS ↔ KTOC`) and Branch B (`Compare GADs` Stages 1–4).
 - **Development Log:** See [`CHANGELOG.md`](CHANGELOG.md) for the complete chronological change history.

@@ -177,7 +177,14 @@ def main() -> int:
 
     pdf_path = Path(os.path.abspath(sys.argv[1]))
     thumbs_dir = Path(os.path.abspath(sys.argv[2]))
-    result = inspect_and_render(pdf_path, thumbs_dir)
+    try:
+        result = inspect_and_render(pdf_path, thumbs_dir)
+    except Exception as exc:
+        result = {
+            "ok": False,
+            "code": "PDF_INVENTORY_FAILED",
+            "message": f"PDF inventory inspection failed: {exc}",
+        }
     print(json.dumps(result))
     return 0
 

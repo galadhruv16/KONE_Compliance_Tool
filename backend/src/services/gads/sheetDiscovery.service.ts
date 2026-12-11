@@ -48,10 +48,11 @@ export class PythonSheetDiscoveryWorker implements SheetDiscoveryWorker {
 
     try {
       await fs.writeFile(tempSpecPath, JSON.stringify(input), 'utf8');
+      const timeoutMs = Math.min(900_000, Math.max(240_000, input.pages.length * 25_000));
       const parsed = await runPythonWorkerJson<DiscoveryRawOutput>(
         this.scriptPath,
         [tempSpecPath],
-        240_000
+        timeoutMs
       );
 
       if (!parsed.ok || !Array.isArray(parsed.pages)) {

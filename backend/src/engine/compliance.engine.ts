@@ -4,12 +4,10 @@ import {
   ElevatorComparisonResult,
   ComplianceReport,
   ComparisonStatus,
-  MappingProvenance,
 } from '../types/compliance.js';
 import { TdsWorkbookResult } from '../parsers/excel.parser.js';
 import { KtocExtractionResult } from '../parsers/pdf.parser.js';
 import { IGroqProvider } from '../services/groq/groq.interface.js';
-import { logger } from '../logging/logger.js';
 
 export interface CanonicalParamDef {
   key: string;
@@ -324,7 +322,9 @@ export class ComplianceEngine {
       }
     }
 
-    if (status !== 'REVIEW_REQUIRED' && normTds !== null && normKtoc !== null) {
+    if (status === 'REVIEW_REQUIRED') {
+      // Preserve explicit semantic review status (e.g. clear height vs car shell height)
+    } else if (normTds !== null && normKtoc !== null) {
       if (def.comparisonType === 'NUMERIC_EXACT') {
         if (normTds === normKtoc) {
           status = 'MATCH';

@@ -1,11 +1,12 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
+import { ProcessingModal, ProgressStep } from './components/common/ProcessingModal.js';
+import { LandingPage } from './pages/LandingPage.js';
 import { ModeSelectorPage } from './pages/ModeSelectorPage.js';
 import { GadWorkspacesPage } from './pages/GadWorkspacesPage.js';
 import { GadProjectDetailPage } from './pages/GadProjectDetailPage.js';
-import { LandingPage } from './pages/LandingPage.js';
-import { ProcessingModal, ProgressStep } from './components/ProcessingModal.js';
-import { ResultsDashboard, ElevatorReportData, ComplianceSummary } from './pages/ResultsDashboard.js';
-import { API_BASE_URL } from './services/gadApi.js';
+import { ResultsDashboard } from './pages/ResultsDashboard.js';
+import { API_BASE_URL } from './services/apiClient.js';
+import type { ComplianceSummary, ElevatorReportData } from './types/ktocTds.js';
 
 type AppRouteState =
   | { view: 'HOME' }
@@ -60,7 +61,11 @@ function resolveRouteFromPath(pathname: string): AppRouteState {
   const cleaned = pathname.replace(/\/+$/, '') || '/';
   const gadProjectMatch = cleaned.match(/^\/gads\/projects\/([^/]+)$/);
   if (gadProjectMatch?.[1]) {
-    return { view: 'GAD_PROJECT', projectId: decodeURIComponent(gadProjectMatch[1]) };
+    try {
+      return { view: 'GAD_PROJECT', projectId: decodeURIComponent(gadProjectMatch[1]) };
+    } catch {
+      return { view: 'GAD_HUB' };
+    }
   }
   if (cleaned === '/gads' || cleaned.startsWith('/gads/')) {
     return { view: 'GAD_HUB' };
@@ -100,18 +105,37 @@ export const App: React.FC = () => {
     elevators: ElevatorReportData[];
   } | null>(null);
 
+  const stepIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const compareAbortRef = useRef<AbortController | null>(null);
+
+  const clearPendingCompare = () => {
+    if (stepIntervalRef.current !== null) {
+      clearInterval(stepIntervalRef.current);
+      stepIntervalRef.current = null;
+    }
+    if (compareAbortRef.current) {
+      compareAbortRef.current.abort();
+      compareAbortRef.current = null;
+    }
+  };
+
   useEffect(() => {
     const handlePopState = () => {
       const next = resolveRouteFromPath(window.location.pathname);
       setRouteState(next);
       if (next.view !== 'KTOC_TDS') {
+        clearPendingCompare();
+        setIsProcessing(false);
         setViewState('LANDING');
         setErrorMessage(null);
         setReportData(null);
       }
     };
     window.addEventListener('popstate', handlePopState);
-    return () => window.removeEventListener('popstate', handlePopState);
+    return () => {
+      window.removeEventListener('popstate', handlePopState);
+      clearPendingCompare();
+    };
   }, []);
 
   const navigateTo = (nextRoute: AppRouteState) => {
@@ -120,6 +144,8 @@ export const App: React.FC = () => {
       window.history.pushState({}, '', targetPath);
     }
     if (nextRoute.view !== 'KTOC_TDS') {
+      clearPendingCompare();
+      setIsProcessing(false);
       setViewState('LANDING');
       setErrorMessage(null);
       setReportData(null);
@@ -146,18 +172,29 @@ export const App: React.FC = () => {
     {
       label: 'Comparing Specifications',
       detail: 'Checking capacities, dimensions, and engineering tolerances',
-      status: processingStepIndex >= 3 ? 'COMPLETED' : 'PENDING',
+      status:
+        processingStepIndex > 3
+          ? 'COMPLETED'
+          : processingStepIndex === 3
+            ? isProcessing
+              ? 'ACTIVE'
+              : 'COMPLETED'
+            : 'PENDING',
     },
   ];
 
   const handleStartComparison = async (tdsFile: File, ktocFile: File) => {
+    clearPendingCompare();
     setTdsName(tdsFile.name);
     setKtocName(ktocFile.name);
     setIsProcessing(true);
     setProcessingStepIndex(0);
     setErrorMessage(null);
 
-    const stepInterval = setInterval(() => {
+    const controller = new AbortController();
+    compareAbortRef.current = controller;
+
+    stepIntervalRef.current = setInterval(() => {
       setProcessingStepIndex((prev) => Math.min(prev + 1, 3));
     }, 600);
 
@@ -169,9 +206,13 @@ export const App: React.FC = () => {
       const response = await fetch(`${API_BASE_URL}/compliance/compare`, {
         method: 'POST',
         body: formData,
+        signal: controller.signal,
       });
 
-      clearInterval(stepInterval);
+      if (stepIntervalRef.current !== null) {
+        clearInterval(stepIntervalRef.current);
+        stepIntervalRef.current = null;
+      }
       setProcessingStepIndex(3);
 
       if (!response.ok) {
@@ -180,6 +221,7 @@ export const App: React.FC = () => {
       }
 
       const resJson = (await response.json()) as { data: ApiCompareReport };
+      if (controller.signal.aborted) return;
       const report = resJson.data;
 
       // Transform backend API report to frontend format
@@ -214,9 +256,17 @@ export const App: React.FC = () => {
       setIsProcessing(false);
       setViewState('RESULTS');
     } catch (err) {
-      clearInterval(stepInterval);
+      if (stepIntervalRef.current !== null) {
+        clearInterval(stepIntervalRef.current);
+        stepIntervalRef.current = null;
+      }
+      if (controller.signal.aborted) return;
       setIsProcessing(false);
       setErrorMessage(err instanceof Error ? err.message : String(err));
+    } finally {
+      if (compareAbortRef.current === controller) {
+        compareAbortRef.current = null;
+      }
     }
   };
 

@@ -1,5 +1,6 @@
 import React, { useState, useRef } from 'react';
-import { AppHeader } from '../components/AppHeader.js';
+import { AppHeader } from '../components/common/AppHeader.js';
+import { formatFileSize } from '../utils/formatters.js';
 
 export interface FileState {
   file: File | null;
@@ -21,15 +22,10 @@ export const LandingPage: React.FC<{
   const tdsInputRef = useRef<HTMLInputElement>(null);
   const ktocInputRef = useRef<HTMLInputElement>(null);
 
-  const formatFileSize = (bytes: number): string => {
-    if (bytes < 1024) return `${bytes} B`;
-    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-    return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
-  };
-
   const handleTdsFile = (file: File | undefined) => {
     if (!file) return;
-    const isXlsx = file.name.endsWith('.xlsx') || file.name.endsWith('.xls');
+    const lowerName = file.name.toLowerCase();
+    const isXlsx = lowerName.endsWith('.xlsx') || lowerName.endsWith('.xls');
     if (!isXlsx) {
       setTdsState({
         file: null,
@@ -51,7 +47,7 @@ export const LandingPage: React.FC<{
 
   const handleKtocFile = (file: File | undefined) => {
     if (!file) return;
-    const isPdf = file.name.endsWith('.pdf');
+    const isPdf = file.name.toLowerCase().endsWith('.pdf');
     if (!isPdf) {
       setKtocState({
         file: null,
@@ -166,7 +162,10 @@ export const LandingPage: React.FC<{
             type="file"
             accept=".xlsx,.xls"
             style={{ display: 'none' }}
-            onChange={(e) => handleTdsFile(e.target.files?.[0])}
+            onChange={(e) => {
+              handleTdsFile(e.target.files?.[0]);
+              e.target.value = '';
+            }}
           />
         </div>
 
@@ -251,7 +250,10 @@ export const LandingPage: React.FC<{
             type="file"
             accept=".pdf"
             style={{ display: 'none' }}
-            onChange={(e) => handleKtocFile(e.target.files?.[0])}
+            onChange={(e) => {
+              handleKtocFile(e.target.files?.[0]);
+              e.target.value = '';
+            }}
           />
         </div>
       </main>

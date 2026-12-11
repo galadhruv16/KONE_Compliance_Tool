@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { AppHeader } from '../components/AppHeader.js';
+import { AppHeader } from '../components/common/AppHeader.js';
 
 interface ModeSelectorPageProps {
   onSelectCompareGads: () => void;

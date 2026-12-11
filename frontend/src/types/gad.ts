@@ -1,0 +1,474 @@
+export type GadProjectStage =
+  | 'CREATED'
+  | 'FILES_UPLOADED'
+  | 'TRIAGED'
+  | 'DISCOVERED'
+  | 'MAPPED'
+  | 'EXTRACTED'
+  | 'REDLINES_HUNTED'
+  | 'COMPARED';
+
+export type GadMs2Verdict =
+  | 'PENDING'
+  | 'BLOCKED'
+  | 'CLEAR_WITH_LOCAL_NOTES'
+  | 'REQUIRES_REVIEW';
+
+export type GadPdfSlot = 'slPdf' | 'approvedPdf';
+export type GadPdfSlotKey = 'sl' | 'approved';
+
+export type GadPageEncodingKind =
+  | 'VARIPDM_VECTOR_STROKES'
+  | 'AUTOCAD_SHX'
+  | 'ADOBE_ANNOTATED_TEXT'
+  | 'PURE_SCAN_NO_TEXT'
+  | 'MIXED_OR_VECTOR_TEXT'
+  | 'UNKNOWN';
+
+export type GadTriagePageClass =
+  | 'CAD_DRAWING'
+  | 'ADMIN_NON_DRAWING'
+  | 'FINISHES_OR_SUPPLEMENTAL';
+
+export type GadSheetCategory =
+  | 'G_SHEET'
+  | 'I_SHEET'
+  | 'LAYOUT_A_SHEET'
+  | 'LAYOUT_B_SHEET'
+  | 'FLOOR_CHART'
+  | 'LANDING_DRAWING'
+  | 'CAR_INTERIOR_DRAWING'
+  | 'COP_DRAWING'
+  | 'UNKNOWN_NEEDS_REVIEW';
+
+export type GadSimilarToRuleType =
+  | 'SIMILAR_TO'
+  | 'MIRROR'
+  | 'ALL_ELEVATORS_SAME'
+  | 'TYPICAL_FOR';
+
+export type GadSubViewTag =
+  | 'TECH_SPEC_TABLE'
+  | 'CAR_SHAFT_SECTION'
+  | 'MACHINE_ROOM_PLAN'
+  | 'SHAFT_OVERVIEW'
+  | 'HOOK_TERRACE_PLAN'
+  | 'AUTHORITY_CLEARANCE_TABLE'
+  | 'BUILDER_PIT_FORCES'
+  | 'BUILDER_GUIDE_RAILS'
+  | 'REACTION_LOADS_MR'
+  | 'REACTION_LOADS_PIT'
+  | 'LANDING_OPENING_VIEW'
+  | 'FLOOR_CHART_SCHEDULE'
+  | 'BRACKET_DETAIL';
+
+export interface GadSimilarToRule {
+  rawText: string;
+  ruleType: GadSimilarToRuleType;
+  primaryLiftId?: string | null;
+  coveredLiftIds: string[];
+}
+
+export interface GadPageDiscovery {
+  pageNumber: number;
+  sheetCategory: GadSheetCategory;
+  sheetCode: string | null;
+  drawingNumber: string | null;
+  revisionTag: string | null;
+  sheetPageLabel: string | null;
+  towerOrGroupTags: string[];
+  equipmentRaw: string | null;
+  elevatorIds: string[];
+  contractElevatorIds?: string[];
+  subViews?: GadSubViewTag[];
+  similarToRules: GadSimilarToRule[];
+  exceptionNotes: string[];
+  sourceMethod: 'NATIVE_AND_SHX' | 'RAPIDOCR_REGIONS' | 'HYBRID';
+  confidence: number;
+  reasons: string[];
+}
+
+export interface GadDiscoverySummary {
+  completedAt: string;
+  slDiscoveredElevators: string[];
+  approvedDiscoveredElevators: string[];
+  mergedElevators: string[];
+  slSheetCounts: Record<GadSheetCategory, number>;
+  approvedSheetCounts: Record<GadSheetCategory, number>;
+  similarToRuleCount: number;
+  unknownSheetCount: number;
+}
+
+export interface GadPageTriageState {
+  pageNumber: number;
+  pageClass: GadTriagePageClass;
+  autoSkipped: boolean;
+  effectiveSkipped: boolean;
+  manualOverride: 'INCLUDE' | 'SKIP' | null;
+  detectedRotationFixDeg: 0 | 90 | 180 | 270;
+  effectiveRotationDeg: 0 | 90 | 180 | 270;
+  skewDeg: number;
+  confidence: number;
+  reasons: string[];
+  normThumbFilename: string;
+}
+
+export interface GadTriageSummary {
+  totalPages: number;
+  activeDrawingPages: number;
+  skippedAdminPages: number;
+  rotatedPagesAdjusted: number;
+  completedAt: string;
+}
+
+export interface GadPageInventoryItem {
+  pageNumber: number;
+  widthPt: number;
+  heightPt: number;
+  orientation: 'LANDSCAPE' | 'PORTRAIT';
+  pdfRotationDeg: number;
+  textCharCount: number;
+  vectorPathCount: number;
+  imageCount: number;
+  annotCount: number;
+  hasShxAnnotations: boolean;
+  hasAdobeMarkups: boolean;
+  encodingKind: GadPageEncodingKind;
+  thumbFilename: string;
+}
+
+export interface GadDocumentSlotMetadata {
+  originalName: string;
+  storedFilename: 'sl.pdf' | 'approved.pdf';
+  sizeBytes: number;
+  pageCount: number | null;
+  uploadedAt: string;
+  producer?: string;
+  creator?: string;
+  documentEncodingSummary?: GadPageEncodingKind;
+  pages?: GadPageInventoryItem[];
+  triage?: GadPageTriageState[];
+  discovery?: GadPageDiscovery[];
+}
+
+export interface GadFindingCounts {
+  supplyLineImpact: number;
+  localConstructionOnly: number;
+  requiresReview: number;
+}
+
+export type GadElevatorMatchStatus = 'MATCHED' | 'SL_ONLY' | 'APPROVED_ONLY';
+
+export interface GadElevatorMappingEntry {
+  elevatorId: string;
+  inSl: boolean;
+  inApproved: boolean;
+  status: GadElevatorMatchStatus;
+  similarToElevatorId: string | null;
+  notes: string;
+}
+
+export type GadSheetPairKind =
+  | 'EXACT_MATCH'
+  | 'SIMILAR_TO_LINK'
+  | 'FLOOR_CHART_LINK'
+  | 'UNMATCHED_SL_SHEET'
+  | 'UNMATCHED_APPROVED_SHEET'
+  | 'MANUAL_LINK';
+
+export type GadPairResolutionStatus =
+  | 'PROPOSED'
+  | 'CONFIRMED'
+  | 'INTENTIONALLY_OMITTED'
+  | 'FLAGGED_MISSING';
+
+export interface GadSheetPairMapping {
+  pairId: string;
+  pairKind: GadSheetPairKind;
+  sheetCategory: GadSheetCategory;
+  label: string;
+  slPageNumbers: number[];
+  approvedPageNumbers: number[];
+  coveredElevators: string[];
+  resolutionStatus: GadPairResolutionStatus;
+  notes: string;
+}
+
+export interface GadProjectMapping {
+  version: number;
+  locked: boolean;
+  generatedAt: string;
+  lockedAt: string | null;
+  elevators: GadElevatorMappingEntry[];
+  sheetPairs: GadSheetPairMapping[];
+}
+
+export interface GadMappingSummary {
+  locked: boolean;
+  totalElevators: number;
+  matchedElevators: number;
+  totalSheetPairs: number;
+  pairedCount: number;
+  unmatchedSlCount: number;
+  unmatchedApprovedCount: number;
+  floorChartLinkCount: number;
+  similarToLinkCount: number;
+  updatedAt: string;
+}
+
+export interface GadProjectWorkspace {
+  projectId: string;
+  projectName: string;
+  towerOrScope: string;
+  referenceNo: string;
+  stage: GadProjectStage;
+  createdAt: string;
+  updatedAt: string;
+  files: {
+    slPdf: GadDocumentSlotMetadata | null;
+    approvedPdf: GadDocumentSlotMetadata | null;
+  };
+  triageSummary?: GadTriageSummary;
+  discoverySummary?: GadDiscoverySummary;
+  mappingSummary?: GadMappingSummary;
+  extractionSummary?: GadExtractionSummary;
+  redlineSummary?: GadRedlineSummary;
+  ms2Verdict: GadMs2Verdict;
+  findingCounts: GadFindingCounts;
+}
+
+export type GadExtractionMethod =
+  | 'NATIVE_TEXT'
+  | 'CAD_ANNOT_TEXT'
+  | 'ADOBE_MARKUP'
+  | 'RAPIDOCR_CROP'
+  | 'HYBRID';
+
+export interface GadSpecParamEntry {
+  parameterName: string;
+  canonicalKey: string | null;
+  elevatorScope: string[];
+  rawValue: string;
+  numericValue: number | null;
+  unit: string | null;
+  sourcePage: number;
+  sourceRegion: 'SPEC_TABLE' | 'DIMENSION_CALLOUT' | 'NOTE_BLOCK' | 'ANNOTATION';
+  extractionMethod: GadExtractionMethod;
+  confidence: number;
+}
+
+export interface GadFloorStopRow {
+  floorNo: number | null;
+  floorMark: string;
+  serviceSideA: string | null;
+  serviceSideC: string | null;
+  floorDistanceMm: number | null;
+  cumulativeLevelMm: number | null;
+  landingDevices: string[];
+}
+
+export interface GadFloorChartSchedule {
+  scheduleId: string;
+  elevatorIds: string[];
+  sourcePage: number;
+  totalRows: number;
+  signalizationSeries: string | null;
+  fixtureBindings: Array<{
+    deviceCode: string;
+    description: string;
+    sideA: string | null;
+    sideC: string | null;
+  }>;
+  stops: GadFloorStopRow[];
+  extractionMethod: GadExtractionMethod;
+  confidence: number;
+}
+
+export interface GadDigitalAnnotationRecord {
+  annotId: string;
+  sourcePage: number;
+  subtype: string;
+  author: string | null;
+  subject: string | null;
+  content: string;
+  modifiedAt: string | null;
+  rectNorm: [number, number, number, number];
+  nearestCadContext: string[];
+}
+
+export interface GadPageExtractionResult {
+  slot: GadPdfSlot;
+  pageNumber: number;
+  sheetCategory: GadSheetCategory;
+  sheetCode: string | null;
+  extractionMethod: GadExtractionMethod;
+  specParams: GadSpecParamEntry[];
+  dimensionCallouts: GadSpecParamEntry[];
+  floorCharts: GadFloorChartSchedule[];
+  digitalAnnotations: GadDigitalAnnotationRecord[];
+  warnings: string[];
+}
+
+export interface GadExtractionSummary {
+  extractedAt: string;
+  mappingVersion: number;
+  slPagesExtracted: number;
+  approvedPagesExtracted: number;
+  specParamCount: number;
+  dimensionCalloutCount: number;
+  floorChartCount: number;
+  digitalAnnotationCount: number;
+}
+
+export interface GadProjectExtractionData {
+  version: number;
+  mappingVersion: number;
+  extractedAt: string;
+  slPages: GadPageExtractionResult[];
+  approvedPages: GadPageExtractionResult[];
+  summary: GadExtractionSummary;
+}
+
+export type GadRedlineDetectorKind =
+  | 'COLOR_INK_HSV'
+  | 'BLACK_CROSSOUT_DIFF'
+  | 'ADOBE_DIGITAL_MARKUP';
+
+export type GadVisionReaderMode = 'OFFLINE_OCR' | 'POC_VISION_API';
+
+export interface GadRedlineFindingCandidate {
+  findingId: string;
+  pairId: string;
+  slPageNumber: number | null;
+  approvedPageNumber: number;
+  sheetCategory: GadSheetCategory;
+  sheetCode: string | null;
+  elevatorIds: string[];
+  detectorKind: GadRedlineDetectorKind;
+  inkColor: 'RED' | 'BLUE' | 'MAGENTA' | 'HIGHLIGHTER' | 'BLACK_INK' | 'DIGITAL' | null;
+  approvedRectNorm: [number, number, number, number];
+  slRectNorm: [number, number, number, number] | null;
+  approvedCropFilename: string;
+  slCropFilename: string | null;
+  ocrText: string;
+  nearestCadContext: string[];
+  ocrConfidence: number;
+  visionReaderMode: GadVisionReaderMode;
+  requiresHumanReview: boolean;
+  reviewReason: string | null;
+}
+
+export interface GadRedlineNoiseFilteredItem {
+  sourcePage: number;
+  category: 'GRID_BUBBLE' | 'APPROVAL_STAMP' | 'BORDER_FRAME' | 'SHIFTED_CAD_BLOCK';
+  label: string;
+  rectNorm: [number, number, number, number];
+}
+
+export interface GadRedlineSummary {
+  huntedAt: string;
+  visionReaderMode: GadVisionReaderMode;
+  pagesScanned: number;
+  totalCandidates: number;
+  colorInkCount: number;
+  crossOutDiffCount: number;
+  noiseFilteredCount: number;
+  requiresReviewCount: number;
+}
+
+export interface GadProjectRedlineData {
+  version: number;
+  extractionVersion: number;
+  huntedAt: string;
+  visionReaderMode: GadVisionReaderMode;
+  candidates: GadRedlineFindingCandidate[];
+  filteredNoise: GadRedlineNoiseFilteredItem[];
+  summary: GadRedlineSummary;
+}
+
+export type GadFindingLayer =
+  | 'SPEC_DIMENSION_DIFF'
+  | 'FLOOR_CHART_DIFF'
+  | 'MARKUP_OR_COVERAGE';
+
+export type GadMs2Classification =
+  | 'SUPPLY_LINE_IMPACT'
+  | 'LOCAL_CONSTRUCTION_ONLY'
+  | 'REQUIRES_ENGINEERING_REVIEW';
+
+export interface GadEngineerSignOff {
+  decision: 'CONFIRMED_SL_IMPACT' | 'CONFIRMED_LOCAL_ONLY' | 'FLAGGED_CUSTOMER_CLARIFICATION';
+  effectiveClassification: GadMs2Classification;
+  comment: string;
+  signedOffAt: string;
+}
+
+export interface GadComparisonFinding {
+  findingId: string;
+  layer: GadFindingLayer;
+  classification: GadMs2Classification;
+  elevatorIds: string[];
+  sheetCategory: GadSheetCategory;
+  sheetCode: string | null;
+  slPageNumber: number | null;
+  approvedPageNumber: number | null;
+  parameterKey: string;
+  title: string;
+  slValue: string | null;
+  approvedValue: string | null;
+  rationale: string;
+  slCropFilename: string | null;
+  approvedCropFilename: string | null;
+  similarToExpanded: boolean;
+  signOff: GadEngineerSignOff | null;
+}
+
+export interface GadFloorDiffCell {
+  floorNo: number | null;
+  floorMarkSl: string | null;
+  floorMarkApproved: string | null;
+  serviceSideASl: string | null;
+  serviceSideAApproved: string | null;
+  serviceSideCSl: string | null;
+  serviceSideCApproved: string | null;
+  distanceMmSl: number | null;
+  distanceMmApproved: number | null;
+  devicesSl: string[];
+  devicesApproved: string[];
+  hasDifference: boolean;
+  classification: GadMs2Classification | null;
+  diffReasons: string[];
+}
+
+export interface GadElevatorFloorDiffMatrix {
+  elevatorId: string;
+  slSourcePage: number | null;
+  approvedSourcePage: number | null;
+  totalStopsSl: number;
+  totalStopsApproved: number;
+  diffCount: number;
+  rows: GadFloorDiffCell[];
+}
+
+export interface GadProjectComparisonResult {
+  version: number;
+  comparedAt: string;
+  extractionVersion: number;
+  redlineVersion: number | null;
+  ms2Verdict: GadMs2Verdict;
+  findingCounts: GadFindingCounts;
+  hydratedElevators: string[];
+  similarToExpansions: Array<{
+    elevatorId: string;
+    inheritedFrom: string;
+    note: string;
+  }>;
+  findings: GadComparisonFinding[];
+  floorDiffMatrices: GadElevatorFloorDiffMatrix[];
+}
+
+export interface CreateGadProjectPayload {
+  projectName: string;
+  towerOrScope?: string;
+  referenceNo?: string;
+}

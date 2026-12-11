@@ -1,7 +1,11 @@
+import logging
+import os
 import re
-from typing import List
+from pathlib import Path
+from typing import Any, List
 
 import cv2
+import fitz  # PyMuPDF
 import numpy as np
 
 
@@ -93,6 +97,78 @@ ALWAYS_NON_LIFT_PREFIXES = (
     "HH",
 )
 
+_NON_LIFT_PREFIX_PAT = re.compile(
+    rf"^(?:{'|'.join(ALWAYS_NON_LIFT_PREFIXES)})\d+$"
+)
+_OCR_SLIP_PE_BRACKET_PAT = re.compile(r"(?<=[A-Z]\d-)P\[(?=\d)", re.IGNORECASE)
+_OCR_SLIP_PE_ZERO_PAT = re.compile(r"(?<=[A-Z]\d-PE)[OD](?=\d)", re.IGNORECASE)
+_LONG_MP_TOKEN_PAT = re.compile(r"^(?:M|P)\d{5,}$")
+_LONG_T_TOKEN_PAT = re.compile(r"^T\d{6,}$")
+_ALPHA_DASH_NUM_PAT = re.compile(r"^[A-Z]-\d+$")
+_LIFT_RANGE_PAT = re.compile(
+    r"\b([A-Z]{1,3}\d{0,2}-)?([A-Z]{1,4})(\d{1,3})\s*(?:to|~|-|/)\s*(?:\1)?([A-Z]{1,4})?(\d{1,3})\b",
+    re.IGNORECASE,
+)
+_LIFT_SINGLE_PAT = re.compile(
+    r"\b(?:[A-Z]{1,3}\d{0,2}-)?(?:[A-Z]{2,4}0?\d{1,2}|[AC]\d{1,2})\b",
+    re.IGNORECASE,
+)
+_NON_LIFT_COMPOUND_PAT = re.compile(
+    r"^(?:[A-Z0-9]+-)?(?:FL|DR|PG|PP|UN|NO|TO|OF|PT|PW|OL|OB|T8|T11|CY)\d+"
+)
+_ALPHA_LEFT_SKIP = {
+    "G",
+    "A",
+    "B",
+    "I",
+    "R",
+    "FL",
+    "FFL",
+    "REV",
+    "SH",
+    "PH",
+    "CH",
+    "PG",
+    "RM",
+    "RP",
+    "PT",
+    "PC",
+    "EN",
+    "DN",
+    "CN",
+    "ON",
+    "ED",
+}
+_BAD_LIFT_SUBSTRINGS = (
+    "CTS",
+    "REV",
+    "CAMO",
+    "PIN",
+    "STD",
+    "EN8",
+    "IS1",
+    "ISO",
+    "DIN",
+    "FLR",
+    "UNIT",
+    "COM",
+    "KDS",
+    "LCS",
+    "LCI",
+    "LC1",
+    "LCL",
+    "DOP",
+    "FFL",
+    "CYO",
+    "OBC",
+    "KDM",
+    "NMX",
+    "KCE",
+    "FRD",
+    "HLI",
+    "GIS",
+)
+
 
 def expand_lift_token_or_range(raw_text: str, from_equipment_field: bool = False) -> List[str]:
     """
@@ -107,8 +183,8 @@ def expand_lift_token_or_range(raw_text: str, from_equipment_field: bool = False
 
     cleaned = raw_text.replace("–", "-").replace("—", "-")
     # Repair common OCR character slips in prefixed lift tags (e.g. "T1-P[01" -> "T1-PE01", "T1-PEO6"/"T1-PED3" -> "T1-PE06"/"T1-PE03")
-    cleaned = re.sub(r"(?<=[A-Z]\d-)P\[(?=\d)", "PE", cleaned, flags=re.IGNORECASE)
-    cleaned = re.sub(r"(?<=[A-Z]\d-PE)[OD](?=\d)", "0", cleaned, flags=re.IGNORECASE)
+    cleaned = _OCR_SLIP_PE_BRACKET_PAT.sub("PE", cleaned)
+    cleaned = _OCR_SLIP_PE_ZERO_PAT.sub("0", cleaned)
     found: List[str] = []
 
     def add_unique(val: str) -> None:
@@ -117,25 +193,21 @@ def expand_lift_token_or_range(raw_text: str, from_equipment_field: bool = False
             return
         compact = v.replace("-", "")
         tail = v.split("-")[-1]
-        if any(re.match(rf"^{pfx}\d+$", tail) for pfx in ALWAYS_NON_LIFT_PREFIXES):
+        if _NON_LIFT_PREFIX_PAT.match(tail):
             return
         if not from_equipment_field and (compact in NON_LIFT_TOKENS or v in NON_LIFT_TOKENS):
             return
-        if re.match(r"^(M|P)\d{5,}$", compact):
+        if _LONG_MP_TOKEN_PAT.match(compact):
             return
-        if re.match(r"^T\d{6,}$", compact):
+        if _LONG_T_TOKEN_PAT.match(compact):
             return
-        if re.match(r"^[A-Z]-\d+$", v):
+        if _ALPHA_DASH_NUM_PAT.match(v):
             return
         if v not in found:
             found.append(v)
 
     # 1. Explicit ranges like TE1 to TE6, PE01-PE06, TB-GL5~GL8
-    range_pat = re.compile(
-        r"\b([A-Z]{1,3}\d{0,2}-)?([A-Z]{1,4})(\d{1,3})\s*(?:to|~|-|/)\s*(?:\1)?([A-Z]{1,4})?(\d{1,3})\b",
-        re.IGNORECASE,
-    )
-    for m in range_pat.finditer(cleaned):
+    for m in _LIFT_RANGE_PAT.finditer(cleaned):
         tower_prefix = (m.group(1) or "").upper()
         alpha_left = (m.group(2) or "").upper()
         num_left_str = m.group(3)
@@ -143,7 +215,7 @@ def expand_lift_token_or_range(raw_text: str, from_equipment_field: bool = False
         num_right_str = m.group(5)
         if alpha_left != alpha_right:
             continue
-        if alpha_left in {"G", "A", "B", "I", "R", "FL", "FFL", "REV", "SH", "PH", "CH", "PG", "RM", "RP", "PT", "PC", "EN", "DN", "CN", "ON", "ED", "RM"}:
+        if alpha_left in _ALPHA_LEFT_SKIP:
             continue
         start_n = int(num_left_str)
         end_n = int(num_right_str)
@@ -153,46 +225,11 @@ def expand_lift_token_or_range(raw_text: str, from_equipment_field: bool = False
                 add_unique(f"{tower_prefix}{alpha_left}{str(n).zfill(pad_len)}")
 
     # 2. Individual elevator tags (e.g., PL01, FE01, T3-PE04, TB-GL5, SHL01, GL7, TE2)
-    single_pat = re.compile(
-        r"\b(?:[A-Z]{1,3}\d{0,2}-)?(?:[A-Z]{2,4}0?\d{1,2}|[AC]\d{1,2})\b",
-        re.IGNORECASE,
-    )
-    for m in single_pat.finditer(cleaned):
+    for m in _LIFT_SINGLE_PAT.finditer(cleaned):
         tok = m.group(0).upper()
-        if any(
-            bad in tok
-            for bad in (
-                "CTS",
-                "REV",
-                "CAMO",
-                "PIN",
-                "STD",
-                "EN8",
-                "IS1",
-                "ISO",
-                "DIN",
-                "FLR",
-                "UNIT",
-                "COM",
-                "KDS",
-                "LCS",
-                "LCI",
-                "LC1",
-                "LCL",
-                "DOP",
-                "FFL",
-                "CYO",
-                "OBC",
-                "KDM",
-                "NMX",
-                "KCE",
-                "FRD",
-                "HLI",
-                "GIS",
-            )
-        ):
+        if any(bad in tok for bad in _BAD_LIFT_SUBSTRINGS):
             continue
-        if re.match(r"^(?:[A-Z0-9]+-)?(?:FL|DR|PG|PP|UN|NO|TO|OF|PT|PW|OL|OB|T8|T11|CY)\d+", tok):
+        if _NON_LIFT_COMPOUND_PAT.match(tok):
             continue
         add_unique(tok)
 
@@ -228,3 +265,54 @@ def deskew_bgr(img: np.ndarray, skew_deg: float) -> np.ndarray:
         borderMode=cv2.BORDER_CONSTANT,
         borderValue=(255, 255, 255),
     )
+
+
+def pixmap_to_bgr(pix: fitz.Pixmap) -> np.ndarray:
+    """Convert a PyMuPDF Pixmap (1-, 3-, or 4-channel) safely to a BGR numpy array."""
+    arr = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width, pix.n)
+    if pix.n == 4:
+        return cv2.cvtColor(arr, cv2.COLOR_RGBA2BGR)
+    if pix.n == 1:
+        return cv2.cvtColor(arr, cv2.COLOR_GRAY2BGR)
+    return cv2.cvtColor(arr, cv2.COLOR_RGB2BGR)
+
+
+def render_page_bgr(
+    page: fitz.Page,
+    max_dim: int,
+    max_scale: float = 4.0,
+    rotation_deg: int = 0,
+    skew_deg: float = 0.0,
+) -> np.ndarray:
+    """Render a PDF page to BGR with bounded scaling, optional clockwise rotation, and deskew."""
+    rect = page.rect
+    max_pt = max(float(rect.width), float(rect.height), 1.0)
+    scale = min(max_scale, float(max_dim) / max_pt)
+    pix = page.get_pixmap(matrix=fitz.Matrix(scale, scale), alpha=False)
+    bgr = pixmap_to_bgr(pix)
+    if rotation_deg % 360 != 0:
+        bgr = rotate_bgr_clockwise(bgr, rotation_deg)
+    if abs(skew_deg) >= 0.4:
+        bgr = deskew_bgr(bgr, skew_deg)
+    return bgr
+
+
+def save_bgr_png(img_bgr: np.ndarray, out_path: Path) -> bool:
+    """Write a BGR image as PNG using Unicode-safe imencode + Path.write_bytes."""
+    target = Path(out_path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    ok, encoded = cv2.imencode(".png", img_bgr)
+    if not ok:
+        return False
+    target.write_bytes(encoded.tobytes())
+    return True
+
+
+def create_rapidocr() -> Any:
+    """Initialize RapidOCR cleanly with bounded CPU threads and muted verbose logs."""
+    os.environ.setdefault("OMP_NUM_THREADS", "4")
+    from rapidocr import RapidOCR  # type: ignore
+
+    for name in ("RapidOCR", "rapidocr"):
+        logging.getLogger(name).setLevel(logging.ERROR)
+    return RapidOCR()

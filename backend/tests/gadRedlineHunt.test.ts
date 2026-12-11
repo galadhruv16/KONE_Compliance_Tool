@@ -425,6 +425,44 @@ app.save(app_path)
       'nearestCadContext must reflect SL crop context rather than duplicating Approved text'
     );
   });
+
+  it('retains blue handwritten notes inside the lower-right note area without over-aggressive circular seal masking', async () => {
+    const pyExe = path.resolve(process.cwd(), 'python/.venv/Scripts/python.exe');
+    const pyScript = `
+import os, sys, cv2, numpy as np
+sys.path.insert(0, os.path.abspath("python"))
+import redline_hunter as rh
+
+img = np.full((1500, 2100, 3), 255, dtype=np.uint8)
+# Simulate a handwritten blue underlined note + callout arrow around (nx=0.74, ny=0.62)
+cv2.putText(img, "Note *2", (1490, 935), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (210, 60, 20), 3)
+cv2.line(img, (1485, 950), (1640, 955), (210, 60, 20), 4)
+cv2.arrowedLine(img, (1485, 945), (1420, 900), (210, 60, 20), 3)
+mask, _ = rh.build_noise_mask_and_log(img, 5)
+boxes = rh.detect_color_ink_regions(img, mask)
+assert len(boxes) >= 1 and any(b[4] == "BLUE" for b in boxes), boxes
+
+# Printed text must not trigger has_diagonal_crossout_strokes, whereas hand-drawn X strokes must
+blank = np.full((180, 260, 3), 255, dtype=np.uint8)
+printed = blank.copy()
+cv2.putText(printed, "KEY PLAN:", (45, 95), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 0, 0), 2)
+assert not rh.has_diagonal_crossout_strokes(printed, blank), "Printed KEY PLAN must not be treated as diagonal cross-out"
+
+crossed = blank.copy()
+cv2.line(crossed, (45, 35), (210, 145), (0, 0, 0), 3)
+cv2.line(crossed, (210, 35), (45, 145), (0, 0, 0), 3)
+assert rh.has_diagonal_crossout_strokes(crossed, blank), "Genuine hand-drawn X cross-out must be detected"
+
+# Scanned-OCR shifted boilerplate is suppressed, while genuine redline actions are retained
+sl_words = {"KEY", "PLAN", "MACHINE", "ROOM", "CONDITIONED"}
+assert rh.is_shifted_cad_noise("KEY PLAN:", sl_words, "KEY PLAN", printed, blank)[0]
+assert rh.is_shifted_cad_noise("Note: Mochine Room to be Air conditioned", sl_words, "", printed, blank)[0]
+assert rh.is_shifted_cad_noise("T1-PE03 similar to T1-PE04", sl_words, "", printed, blank)[0]
+assert not rh.is_shifted_cad_noise("TO KEEP EXISTING BEAM", sl_words, "", printed, blank)[0]
+assert not rh.is_shifted_cad_noise("This note is not applicable", sl_words, "", printed, blank)[0]
+`;
+    await execFileAsync(pyExe, ['-c', pyScript]);
+  });
 });
 
 describe('GAD-F8 Modular VisionReader Adapter', () => {

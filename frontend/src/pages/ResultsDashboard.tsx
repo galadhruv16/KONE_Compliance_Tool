@@ -1,34 +1,8 @@
-import React, { useState } from 'react';
-import { AppHeader } from '../components/AppHeader.js';
+import React, { useEffect, useState } from 'react';
+import { AppHeader } from '../components/common/AppHeader.js';
+import type { ComplianceSummary, ElevatorReportData, ParameterItem } from '../types/ktocTds.js';
 
-export interface ParameterItem {
-  canonicalKey: string;
-  displayName: string;
-  category: string;
-  tdsValue: string;
-  tdsSource: string;
-  ktocValue: string;
-  ktocSource: string;
-  status: 'MATCH' | 'MISMATCH' | 'REVIEW_REQUIRED' | 'MISSING_IN_TDS' | 'MISSING_IN_KTOC' | 'NOT_COMPARABLE';
-  mappingSource: string;
-  reviewReason?: string;
-}
-
-export interface ElevatorReportData {
-  tdsId: string;
-  ktocId: string;
-  parameters: ParameterItem[];
-}
-
-export interface ComplianceSummary {
-  totalElevators: number;
-  totalParameters: number;
-  matches: number;
-  mismatches: number;
-  reviewRequired: number;
-  tdsDate: string;
-  ktocDate: string;
-}
+export type { ComplianceSummary, ElevatorReportData, ParameterItem };
 
 export const ResultsDashboard: React.FC<{
   summary: ComplianceSummary;
@@ -45,7 +19,13 @@ export const ResultsDashboard: React.FC<{
   const getElevatorOverallStatus = (el: ElevatorReportData) => {
     const hasMismatch = el.parameters.some((p) => p.status === 'MISMATCH');
     if (hasMismatch) return 'MISMATCH';
-    const hasReview = el.parameters.some((p) => p.status === 'REVIEW_REQUIRED');
+    const hasReview = el.parameters.some(
+      (p) =>
+        p.status === 'REVIEW_REQUIRED' ||
+        p.status === 'MISSING_IN_TDS' ||
+        p.status === 'MISSING_IN_KTOC' ||
+        p.status === 'NOT_COMPARABLE'
+    );
     if (hasReview) return 'REVIEW_REQUIRED';
     return 'MATCH';
   };
@@ -58,6 +38,15 @@ export const ResultsDashboard: React.FC<{
       if (filterMode === 'REVIEW') return status === 'REVIEW_REQUIRED' || status === 'MISMATCH';
       return true;
     });
+
+  useEffect(() => {
+    if (
+      filteredElevatorIndices.length > 0 &&
+      !filteredElevatorIndices.some((entry) => entry.idx === selectedElevatorIdx)
+    ) {
+      setSelectedElevatorIdx(filteredElevatorIndices[0].idx);
+    }
+  }, [filteredElevatorIndices, selectedElevatorIdx]);
 
   // Categorize parameters for human-friendly viewing
   const categorizeParameters = (params: ParameterItem[]) => {

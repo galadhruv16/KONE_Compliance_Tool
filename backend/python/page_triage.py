@@ -9,7 +9,16 @@ import cv2
 import fitz  # PyMuPDF
 import numpy as np
 
-from pdf_utils import deskew_bgr, rotate_bgr_clockwise
+SCRIPT_DIR = str(Path(__file__).resolve().parent)
+if SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, SCRIPT_DIR)
+
+from pdf_utils import (
+    deskew_bgr,
+    render_page_bgr as _shared_render_page_bgr,
+    rotate_bgr_clockwise,
+    save_bgr_png,
+)
 
 
 MAX_WORK_DIM_PX = 1100
@@ -17,24 +26,13 @@ MAX_THUMB_DIM_PX = 340
 
 
 def render_page_bgr(page: fitz.Page, max_dim: int = MAX_WORK_DIM_PX) -> np.ndarray:
-    rect = page.rect
-    max_pt = max(float(rect.width), float(rect.height), 1.0)
     max_scale = 4.0 if max_dim > MAX_WORK_DIM_PX else 2.0
-    scale = min(max_scale, max_dim / max_pt)
-    pix = page.get_pixmap(matrix=fitz.Matrix(scale, scale), alpha=False)
-    arr = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width, pix.n)
-    if pix.n == 4:
-        bgr = cv2.cvtColor(arr, cv2.COLOR_RGBA2BGR)
-    elif pix.n == 1:
-        bgr = cv2.cvtColor(arr, cv2.COLOR_GRAY2BGR)
-    else:
-        bgr = cv2.cvtColor(arr, cv2.COLOR_RGB2BGR)
-    return bgr
+    return _shared_render_page_bgr(page, max_dim=max_dim, max_scale=max_scale)
 
 
 def save_thumbnail(
     img_bgr: np.ndarray, out_path: Path, max_dim: int = MAX_THUMB_DIM_PX
-) -> None:
+) -> bool:
     h, w = img_bgr.shape[:2]
     scale = min(1.0, float(max_dim) / float(max(h, w, 1)))
     if scale < 1.0:
@@ -45,10 +43,7 @@ def save_thumbnail(
         )
     else:
         thumb = img_bgr
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    ok, encoded = cv2.imencode(".png", thumb)
-    if ok:
-        out_path.write_bytes(encoded.tobytes())
+    return save_bgr_png(thumb, out_path)
 
 
 def detect_coarse_rotation_deg(gray: np.ndarray, pdf_rotation_deg: int) -> Tuple[int, List[str]]:
@@ -386,7 +381,10 @@ def render_single_normalized_thumb(
     target_dim = MAX_THUMB_DIM_PX if max_dim is None else max(340, min(int(max_dim), 3200))
     work_dim = max(MAX_WORK_DIM_PX, target_dim)
 
-    doc = fitz.open(str(pdf_path))
+    try:
+        doc = fitz.open(str(pdf_path))
+    except Exception:
+        return {"ok": False, "code": "CORRUPT_PDF_FILE", "message": "Could not open PDF for thumbnail rendering."}
     try:
         if page_number < 1 or page_number > doc.page_count:
             return {"ok": False, "code": "INVALID_PAGE_NUMBER", "message": "Page number out of range."}
@@ -394,34 +392,39 @@ def render_single_normalized_thumb(
         bgr = render_page_bgr(page, work_dim)
         bgr = rotate_bgr_clockwise(bgr, rotation_deg)
         bgr = deskew_bgr(bgr, skew_deg)
-        save_thumbnail(bgr, out_png_path, max_dim=target_dim)
+        if not save_thumbnail(bgr, out_png_path, max_dim=target_dim):
+            return {"ok": False, "code": "THUMBNAIL_WRITE_FAILED", "message": "Failed to encode normalized thumbnail PNG."}
         return {"ok": True, "thumbFilename": out_png_path.name}
     finally:
         doc.close()
 
 
 def main() -> int:
-    if len(sys.argv) >= 2 and sys.argv[1] == "--render-single":
-        if len(sys.argv) not in (7, 8):
-            print(json.dumps({"ok": False, "code": "INVALID_ARGS", "message": "Expected 5 or 6 args after --render-single"}))
+    try:
+        if len(sys.argv) >= 2 and sys.argv[1] == "--render-single":
+            if len(sys.argv) not in (7, 8):
+                print(json.dumps({"ok": False, "code": "INVALID_ARGS", "message": "Expected 5 or 6 args after --render-single"}))
+                return 0
+            pdf_path = Path(os.path.abspath(sys.argv[2]))
+            page_num = int(sys.argv[3])
+            out_png = Path(os.path.abspath(sys.argv[4]))
+            rot_deg = int(sys.argv[5]) % 360
+            skew_deg = float(sys.argv[6])
+            max_dim = int(sys.argv[7]) if len(sys.argv) == 8 else None
+            print(json.dumps(render_single_normalized_thumb(pdf_path, page_num, out_png, rot_deg, skew_deg, max_dim)))
             return 0
-        pdf_path = Path(os.path.abspath(sys.argv[2]))
-        page_num = int(sys.argv[3])
-        out_png = Path(os.path.abspath(sys.argv[4]))
-        rot_deg = int(sys.argv[5]) % 360
-        skew_deg = float(sys.argv[6])
-        max_dim = int(sys.argv[7]) if len(sys.argv) == 8 else None
-        print(json.dumps(render_single_normalized_thumb(pdf_path, page_num, out_png, rot_deg, skew_deg, max_dim)))
-        return 0
 
-    if len(sys.argv) < 3:
-        print(json.dumps({"ok": False, "code": "INVALID_ARGS", "message": "Expected <pdf_path> <norm_thumbs_dir>."}))
-        return 0
+        if len(sys.argv) < 3:
+            print(json.dumps({"ok": False, "code": "INVALID_ARGS", "message": "Expected <pdf_path> <norm_thumbs_dir>."}))
+            return 0
 
-    pdf_path = Path(os.path.abspath(sys.argv[1]))
-    norm_thumbs_dir = Path(os.path.abspath(sys.argv[2]))
-    print(json.dumps(triage_pdf(pdf_path, norm_thumbs_dir)))
-    return 0
+        pdf_path = Path(os.path.abspath(sys.argv[1]))
+        norm_thumbs_dir = Path(os.path.abspath(sys.argv[2]))
+        print(json.dumps(triage_pdf(pdf_path, norm_thumbs_dir)))
+        return 0
+    except Exception as exc:
+        print(json.dumps({"ok": False, "code": "PAGE_TRIAGE_FAILED", "message": f"Page triage worker error: {exc}"}))
+        return 0
 
 
 if __name__ == "__main__":

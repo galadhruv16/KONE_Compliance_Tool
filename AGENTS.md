@@ -16,8 +16,9 @@ Before inspecting, modifying, or designing any feature, you **MUST** read the wo
    - `Docs/SYSTEM_DESIGN.md` — Modular monolith architecture, Node + Python worker topology, and data models.
    - `Docs/API_DESIGN.md` — REST `/api/v1` endpoint contracts, error schemas, and query variants.
    - `Docs/DOMAIN_RULES.md` — Parameter normalization, unit conversions, drawing hierarchy (`G`/`I`/`A`/`B`/`M`/`S`/`L`/Floor-Chart), and MS2 gate semantics.
-   - `Docs/DECISIONS.md` — Architecture Decision Records (`DEC-001` through `DEC-013`).
-   - `Docs/IMPLEMENTATION_PLAN.md` — Completed phases (`1`–`8`) and deferred Branch C (`Phase 9`).
+   - `Docs/DECISIONS.md` — Architecture Decision Records (`DEC-001` through `DEC-014`).
+   - `Docs/IMPLEMENTATION_PLAN.md` — Completed phases (`1`–`8`), upcoming Dynamic V2 (`Phase 8B` -> `Docs/DYNAMIC_GAD_V2_PLAN.md`), and deferred Branch C (`Phase 9`).
+   - `Docs/DYNAMIC_GAD_V2_PLAN.md` — Fresh step-by-step plan (`Phase V2.1`–`Phase V2.6`, `DEC-014`) for zero-hardcoding dynamic GAD extraction, position-independent equipment counts, and visual comment previews.
    - `Docs/SECURITY.md`, `Docs/LOGGING.md`, `Docs/TESTING.md`, `Docs/TASK_TEMPLATE.md` — Privacy, redacted logging, and testing contracts.
 
 > **Important:** Because `Docs/` contains project specifications and internal references, it is **excluded from Git tracking** and stays only on the local machine. When working in this local workspace, read `Docs/*.md` directly from disk. If cloning cleanly from GitHub where `Docs/` is absent, follow `AGENTS.md`, `README.md`, and `CHANGELOG.md`, and inspect the codebase directly before proposing changes.
@@ -62,7 +63,7 @@ npm start         # Auto-provisions setup if needed, builds, and launches backen
 npm run dev       # Starts backend + Vite dev frontend concurrently
 npm run setup     # Installs npm dependencies + provisions backend/python/.venv packages
 npm run build     # Type-checks and builds backend (tsc) and frontend (tsc -b && vite build)
-npm test          # Runs backend automated tests (12 test files / 17 suites / 47 tests)
+npm test          # Runs backend automated tests (12 test files / 17 suites / 50 tests)
 ```
 
 ---

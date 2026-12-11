@@ -488,6 +488,95 @@ assert len(fc_list[0]["elevatorIds"]) == 6, fc_list
 `;
     await execFileAsync(pyExe, ['-c', pyScript, pdfPath]);
   });
+
+  it('repairs OCR angle digits, stacked reaction headers, Car vs CWT DBG, CH bounds, Floor Chart device codes, and 2-lift Similar-To primary direction', async () => {
+    const pyExe = path.resolve(process.cwd(), 'python/.venv/Scripts/python.exe');
+    const pyScript = `
+import os, sys
+sys.path.insert(0, os.path.abspath("python"))
+import sheet_discovery as sd
+import spec_extractor as se
+
+# 1. 2-lift similar-to primary direction
+rules, _ = sd.extract_similar_to_and_exceptions("T1-PE03 similar to T1-PE04")
+assert len(rules) == 1 and rules[0]["primaryLiftId"] == "T1-PE03", rules
+
+# 2. Angle OCR repair ("B0°" -> 80°)
+val, unit = se.parse_numeric_and_unit("B0°")
+assert val == 80.0 and unit == "°", (val, unit)
+
+# 3. Stacked OCR reaction table ("Equiomenl Number", "In machine rpom", "71-PE03")
+rx_toks = [
+    se.SpatialToken(0.42, 0.74, 0.50, 0.75, "MAXIMUM REACTION LOADS", "RAPIDOCR_CROP"),
+    se.SpatialToken(0.41, 0.76, 0.45, 0.77, "Equiomenl Number", "RAPIDOCR_CROP"),
+    se.SpatialToken(0.46, 0.76, 0.51, 0.77, "T1-PE01,T1-PE02", "RAPIDOCR_CROP"),
+    se.SpatialToken(0.52, 0.76, 0.56, 0.77, "71-PE03,T1-PE04", "RAPIDOCR_CROP"),
+    se.SpatialToken(0.41, 0.77, 0.45, 0.78, "(In machine rpom)", "RAPIDOCR_CROP"),
+    se.SpatialToken(0.46, 0.77, 0.51, 0.78, "T1-PE05,T1-PE06", "RAPIDOCR_CROP"),
+    se.SpatialToken(0.41, 0.78, 0.44, 0.79, "Load", "RAPIDOCR_CROP"),
+    se.SpatialToken(0.48, 0.78, 0.49, 0.79, "kN", "RAPIDOCR_CROP"),
+    se.SpatialToken(0.53, 0.78, 0.54, 0.79, "kN", "RAPIDOCR_CROP"),
+    se.SpatialToken(0.41, 0.80, 0.43, 0.81, "RM5", "RAPIDOCR_CROP"),
+    se.SpatialToken(0.48, 0.80, 0.49, 0.81, "41.0", "RAPIDOCR_CROP"),
+    se.SpatialToken(0.53, 0.80, 0.54, 0.81, "43.0", "RAPIDOCR_CROP"),
+]
+rx_out = se.parse_reaction_loads_tables(rx_toks, 6, ["T1-PE01"], "RAPIDOCR_CROP")
+rm5_col1 = [s for s in rx_out if s["canonicalKey"] == "reaction_mr_rm5" and s["numericValue"] == 41.0]
+assert rm5_col1 and rm5_col1[0]["elevatorScope"] == ["T1-PE01", "T1-PE02", "T1-PE05", "T1-PE06"], rx_out
+
+# 4. Dimension callouts: reject "260 CH", prefer Car 1830 DBG (incl. comma OCR) over CWT 1070 DBG
+callouts = se.extract_dimension_and_hardware_callouts(
+    [
+        se.SpatialToken(0.2, 0.2, 0.25, 0.22, "260 CH", "RAPIDOCR_CROP"),
+        se.SpatialToken(0.2, 0.3, 0.25, 0.32, "1070 DBG", "RAPIDOCR_CROP"),
+        se.SpatialToken(0.2, 0.4, 0.25, 0.42, "1830, DBG", "RAPIDOCR_CROP"),
+    ],
+    3,
+    ["T1-PE01"],
+    "RAPIDOCR_CROP",
+)
+assert not any(c["canonicalKey"] == "car_height_ch" for c in callouts), callouts
+dbg_vals = [c["numericValue"] for c in callouts if c["canonicalKey"] == "guide_rail_dbg"]
+assert dbg_vals == [1830.0], dbg_vals
+
+# 5. Floor-chart fixture normalization ("HL-H", "LCSS", clipped "-7;9-51", "10152") + bottom Floor NO=1 recovery
+fc_toks = [
+    se.SpatialToken(0.30, 0.05, 0.32, 0.06, "Floor NO", "RAPIDOCR_CROP"),
+    se.SpatialToken(0.36, 0.05, 0.39, 0.06, "Floor Mark", "RAPIDOCR_CROP"),
+    se.SpatialToken(0.41, 0.05, 0.44, 0.06, "Floor Distance", "RAPIDOCR_CROP"),
+    se.SpatialToken(0.18, 0.08, 0.22, 0.09, "LANDING NO", "RAPIDOCR_CROP"),
+    se.SpatialToken(0.19, 0.10, 0.20, 0.11, "A", "RAPIDOCR_CROP"),
+    se.SpatialToken(0.10, 0.13, 0.14, 0.14, "LCSS", "RAPIDOCR_CROP"),
+    se.SpatialToken(0.18, 0.13, 0.21, 0.14, "-7;9-51", "RAPIDOCR_CROP"),
+    se.SpatialToken(0.10, 0.16, 0.14, 0.17, "HL-H", "RAPIDOCR_CROP"),
+    se.SpatialToken(0.18, 0.16, 0.21, 0.17, "1-7;9-51", "RAPIDOCR_CROP"),
+    se.SpatialToken(0.10, 0.18, 0.14, 0.19, "HU-H", "RAPIDOCR_CROP"),
+    se.SpatialToken(0.18, 0.18, 0.21, 0.19, "10152", "RAPIDOCR_CROP"),
+    se.SpatialToken(0.30, 0.20, 0.32, 0.21, "53", "RAPIDOCR_CROP"),
+    se.SpatialToken(0.36, 0.20, 0.39, 0.21, "52", "RAPIDOCR_CROP"),
+    se.SpatialToken(0.30, 0.212, 0.32, 0.222, "3", "RAPIDOCR_CROP"),
+    se.SpatialToken(0.36, 0.212, 0.39, 0.222, "2", "RAPIDOCR_CROP"),
+    se.SpatialToken(0.41, 0.212, 0.44, 0.222, "3050", "RAPIDOCR_CROP"),
+    se.SpatialToken(0.30, 0.224, 0.32, 0.234, "2", "RAPIDOCR_CROP"),
+    se.SpatialToken(0.36, 0.224, 0.39, 0.234, "1", "RAPIDOCR_CROP"),
+    se.SpatialToken(0.41, 0.224, 0.44, 0.234, "3050", "RAPIDOCR_CROP"),
+    # Bottom stop Floor NO=1 missing from OCR, only Mark="G" and Dist="4100" present at +1*median_dy
+    se.SpatialToken(0.36, 0.236, 0.39, 0.246, "G", "RAPIDOCR_CROP"),
+    se.SpatialToken(0.41, 0.236, 0.44, 0.246, "4100", "RAPIDOCR_CROP"),
+]
+fc = se.parse_single_floor_chart_strip(fc_toks, 13, 0, ["T1-PE01"], "RAPIDOCR_CROP")
+codes = {b["deviceCode"] for b in fc["fixtureBindings"]}
+assert "LCS5" in codes and "HLI-H" in codes, fc["fixtureBindings"]
+assert fc["totalRows"] == 4, fc["stops"]
+stop52 = next(s for s in fc["stops"] if s["floorMark"] == "52")
+stop1 = next(s for s in fc["stops"] if s["floorMark"] == "1")
+stopG = next(s for s in fc["stops"] if s["floorNo"] == 1)
+assert "HLI-H" in stop52["landingDevices"], stop52
+assert "LCS5" in stop1["landingDevices"] and "HLI-H" in stop1["landingDevices"], stop1
+assert stopG["floorMark"] == "G" and stopG["floorDistanceMm"] == 4100, stopG
+`;
+    await execFileAsync(pyExe, ['-c', pyScript]);
+  });
 });
 
 describe('GAD-F7 Extraction Gate & REST API (/api/v1/gads/projects/:id/extract)', () => {

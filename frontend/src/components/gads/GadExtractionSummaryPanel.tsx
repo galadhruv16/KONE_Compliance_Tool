@@ -1,9 +1,9 @@
 import React, { useMemo, useState } from 'react';
-import {
+import type {
   GadPageExtractionResult,
   GadProjectExtractionData,
   GadSpecParamEntry,
-} from '../services/gadApi.js';
+} from '../../types/gad.js';
 
 export interface GadExtractionSummaryPanelProps {
   extraction: GadProjectExtractionData;
@@ -310,6 +310,12 @@ export const GadExtractionSummaryPanel: React.FC<GadExtractionSummaryPanelProps>
                         ))}
                       </tbody>
                     </table>
+                    {chart.stops.length > 30 && (
+                      <div style={styles.truncatedNote}>
+                        Showing first 30 of {chart.stops.length} extracted floor stops (all stops
+                        are compared in the MS2 Floor-Chart Diff Matrix).
+                      </div>
+                    )}
                   </div>
                 </div>
               );

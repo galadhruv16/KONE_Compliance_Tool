@@ -20,7 +20,6 @@ export const ProcessingModal: React.FC<{
   return (
     <div style={styles.overlay}>
       <div style={styles.modalCard}>
-        {/* Header */}
         <div style={styles.header}>
           <img src="/assets/kone-logo.png" alt="KONE" style={styles.logo} />
           <h2 style={styles.title}>Comparing Elevator Specifications</h2>
@@ -29,12 +28,10 @@ export const ProcessingModal: React.FC<{
           </p>
         </div>
 
-        {/* Progress Bar */}
         <div style={styles.progressBarWrapper}>
           <div style={{ ...styles.progressBarFill, width: `${progressPercent}%` }} />
         </div>
 
-        {/* Friendly Steps List */}
         <div style={styles.stepsContainer}>
           {steps.map((step, idx) => {
             const isCompleted = step.status === 'COMPLETED';

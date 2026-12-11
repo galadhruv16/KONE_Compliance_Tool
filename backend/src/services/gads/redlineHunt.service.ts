@@ -66,10 +66,11 @@ export class PythonRedlineHunterWorker implements RedlineHunterWorker {
 
     try {
       await fs.writeFile(tmpInputPath, JSON.stringify(input), 'utf8');
+      const timeoutMs = Math.min(1_200_000, Math.max(300_000, input.pairs.length * 35_000));
       const parsed = await runPythonWorkerJson<RedlineHuntRawOutput>(
         this.scriptPath,
         ['--input', tmpInputPath],
-        300_000
+        timeoutMs
       );
 
       if (!parsed.ok || !Array.isArray(parsed.candidates)) {
@@ -91,7 +92,7 @@ export class PythonRedlineHunterWorker implements RedlineHunterWorker {
         throw new PdfValidationError(
           err.code,
           err.message || 'Redline hunter worker failed.',
-          500
+          err.httpStatus
         );
       }
       throw new PdfValidationError(

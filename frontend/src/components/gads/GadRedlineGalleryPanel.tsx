@@ -1,13 +1,10 @@
 import React, { useMemo, useState } from 'react';
-import {
-  GadProjectRedlineData,
-  getGadRedlineCropUrl,
-  getGadThumbnailUrl,
-} from '../services/gadApi.js';
+import { getGadRedlineCropUrl, getGadThumbnailUrl } from '../../services/gadApi.js';
+import type { GadProjectRedlineData } from '../../types/gad.js';
 import {
   HighResProofViewerModal,
   ProofPaneSource,
-} from './HighResProofViewerModal.js';
+} from '../common/HighResProofViewerModal.js';
 
 export interface GadRedlineGalleryPanelProps {
   projectId: string;
@@ -143,14 +140,21 @@ export const GadRedlineGalleryPanel: React.FC<GadRedlineGalleryPanelProps> = ({
           {redlines.filteredNoise.length === 0 ? (
             <div style={styles.emptyNotice}>No noise/stamp regions logged.</div>
           ) : (
-            redlines.filteredNoise.slice(0, 60).map((item, idx) => (
-              <div key={idx} style={styles.noiseRow}>
-                <span style={styles.noiseBadge}>{item.category}</span>
-                <span>
-                  Page {item.sourcePage} — {item.label}
-                </span>
-              </div>
-            ))
+            <>
+              {redlines.filteredNoise.slice(0, 60).map((item, idx) => (
+                <div key={`${item.sourcePage}-${item.category}-${idx}`} style={styles.noiseRow}>
+                  <span style={styles.noiseBadge}>{item.category}</span>
+                  <span>
+                    Page {item.sourcePage} — {item.label}
+                  </span>
+                </div>
+              ))}
+              {redlines.filteredNoise.length > 60 && (
+                <div style={styles.truncatedNote}>
+                  Showing first 60 of {redlines.filteredNoise.length} masked grid/stamp regions.
+                </div>
+              )}
+            </>
           )}
         </div>
       ) : visibleCandidates.length === 0 ? (
@@ -395,6 +399,14 @@ const styles: Record<string, React.CSSProperties> = {
     borderRadius: 999,
     backgroundColor: '#E2E8F0',
     color: '#334155',
+  },
+  truncatedNote: {
+    padding: '8px 10px',
+    fontSize: 11,
+    color: '#64748B',
+    backgroundColor: '#F8FAFC',
+    borderRadius: 6,
+    border: '1px solid #E2E8F0',
   },
   emptyNotice: {
     padding: 14,
