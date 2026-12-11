@@ -233,6 +233,103 @@ describe('GAD-F6 Dynamic Mapping Proposal Engine', () => {
     assert.strictEqual(summary.unmatchedSlCount, 0);
     assert.strictEqual(summary.unmatchedApprovedCount, 0);
   });
+
+  it('merges split SL G-sheets, isolates I-sheet sub-views (Hook Plan vs MR vs Shaft Overview), and pairs co-hosted Floor 52 B-9', () => {
+    const slSheets: GadPageDiscovery[] = [
+      makeDiscoveryPage(1, 'G_SHEET', {
+        sheetCode: 'G-1',
+        elevatorIds: ['T1-PE01', 'T1-PE02', 'T1-PE03'],
+      }),
+      makeDiscoveryPage(2, 'G_SHEET', {
+        sheetCode: 'G-2',
+        elevatorIds: ['T1-PE04', 'T1-PE05', 'T1-PE06'],
+      }),
+      makeDiscoveryPage(3, 'I_SHEET', {
+        sheetCode: 'I-1',
+        subViews: ['CAR_SHAFT_SECTION', 'MACHINE_ROOM_PLAN'],
+        elevatorIds: ['T1-PE01'],
+      }),
+      makeDiscoveryPage(4, 'I_SHEET', {
+        sheetCode: 'I-7',
+        subViews: ['MACHINE_ROOM_PLAN'],
+        elevatorIds: ['T1-PE01', 'T1-PE02', 'T1-PE03', 'T1-PE04', 'T1-PE05', 'T1-PE06'],
+      }),
+      makeDiscoveryPage(5, 'I_SHEET', {
+        sheetCode: 'I-8',
+        subViews: ['SHAFT_OVERVIEW'],
+        elevatorIds: ['T1-PE01', 'T1-PE02', 'T1-PE03', 'T1-PE04', 'T1-PE05', 'T1-PE06'],
+      }),
+      makeDiscoveryPage(6, 'FLOOR_CHART', {
+        sheetCode: 'B-9 (Floor Chart)',
+        subViews: ['FLOOR_CHART_SCHEDULE', 'LANDING_OPENING_VIEW'],
+        elevatorIds: ['T1-PE01', 'T1-PE02', 'T1-PE03', 'T1-PE04'],
+      }),
+    ];
+
+    const approvedSheets: GadPageDiscovery[] = [
+      makeDiscoveryPage(1, 'G_SHEET', {
+        sheetCode: 'G-1',
+        elevatorIds: ['T1-PE01', 'T1-PE02', 'T1-PE03', 'T1-PE04', 'T1-PE05', 'T1-PE06'],
+      }),
+      makeDiscoveryPage(2, 'I_SHEET', {
+        sheetCode: 'I-1',
+        subViews: ['CAR_SHAFT_SECTION'],
+        elevatorIds: ['T1-PE01'],
+        similarToRules: [
+          {
+            rawText: 'T1-PE01 SIMILAR TO T1-PE02, T1-PE05, T1-PE06',
+            ruleType: 'SIMILAR_TO',
+            primaryLiftId: 'T1-PE01',
+            coveredLiftIds: ['T1-PE01', 'T1-PE02', 'T1-PE05', 'T1-PE06'],
+          },
+        ],
+      }),
+      makeDiscoveryPage(3, 'I_SHEET', {
+        sheetCode: 'I-7',
+        subViews: ['MACHINE_ROOM_PLAN'],
+        elevatorIds: ['T1-PE01', 'T1-PE02', 'T1-PE03', 'T1-PE04', 'T1-PE05', 'T1-PE06'],
+      }),
+      makeDiscoveryPage(4, 'I_SHEET', {
+        sheetCode: 'I-8',
+        subViews: ['SHAFT_OVERVIEW'],
+        elevatorIds: ['T1-PE01', 'T1-PE02', 'T1-PE03', 'T1-PE04', 'T1-PE05', 'T1-PE06'],
+      }),
+      makeDiscoveryPage(5, 'I_SHEET', {
+        sheetCode: 'I-5',
+        subViews: ['HOOK_TERRACE_PLAN'],
+        elevatorIds: ['T1-PE01', 'T1-PE02', 'T1-PE03', 'T1-PE04', 'T1-PE05', 'T1-PE06'],
+      }),
+      makeDiscoveryPage(6, 'LAYOUT_B_SHEET', {
+        sheetCode: 'B-9',
+        subViews: ['LANDING_OPENING_VIEW'],
+        elevatorIds: ['T1-PE01', 'T1-PE02', 'T1-PE03', 'T1-PE04', 'T1-PE05', 'T1-PE06'],
+      }),
+    ];
+
+    const mapping = proposeProjectMapping(slSheets, approvedSheets);
+
+    // Split G-1/G-2 SL pages merge into single Approved G-1
+    const gPairs = mapping.sheetPairs.filter((p) => p.sheetCategory === 'G_SHEET');
+    assert.strictEqual(gPairs.length, 1);
+    assert.deepStrictEqual(gPairs[0].slPageNumbers, [1, 2]);
+    assert.deepStrictEqual(gPairs[0].approvedPageNumbers, [1]);
+
+    // SHAFT_OVERVIEW (SL p5 <-> APP p4) and HOOK_TERRACE_PLAN (APP p5 unmatched) remain cleanly separated
+    const shaftOverviewPair = mapping.sheetPairs.find((p) => p.slPageNumbers.includes(5));
+    assert.ok(shaftOverviewPair);
+    assert.deepStrictEqual(shaftOverviewPair.approvedPageNumbers, [4]);
+
+    const hookUnmatched = mapping.sheetPairs.find(
+      (p) => p.pairKind === 'UNMATCHED_APPROVED_SHEET' && p.approvedPageNumbers.includes(5)
+    );
+    assert.ok(hookUnmatched, 'Hook Terrace Plan must not falsely pair with SL I-7 MR or I-8 Shaft Overview');
+
+    // Co-hosted Floor 52 B-9 pairs SL p6 (FLOOR_CHART w/ LANDING_OPENING_VIEW) <-> APP p6 (LAYOUT_B_SHEET)
+    const b9Pair = mapping.sheetPairs.find((p) => p.approvedPageNumbers.includes(6));
+    assert.ok(b9Pair);
+    assert.deepStrictEqual(b9Pair.slPageNumbers, [6]);
+    assert.notStrictEqual(b9Pair.pairKind, 'UNMATCHED_APPROVED_SHEET');
+  });
 });
 
 describe('GAD-F6 Interactive Mapping REST API', () => {

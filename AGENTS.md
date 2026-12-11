@@ -36,10 +36,10 @@ This repository is a strictly local/offline modular monolith supporting two acti
   - **Pipeline stages:**
     1. **Workspace & Dual PDF Upload (`GAD-F1`–`GAD-F3`):** Magic-byte `%PDF-` validation, PyMuPDF inventory, raw/normalized PNG thumbnail rendering.
     2. **Page Triage (`GAD-F4`):** OpenCV scan rotation/skew normalization (`0°`/`90°`/`180°`/`270°`), non-drawing admin/email/SDS cover filtering with manual override tray.
-    3. **Sheet Discovery & Mapping Gate (`GAD-F5`–`GAD-F6`):** `AutoCAD SHX` / `RapidOCR` / vector title-block extraction classifying `G_SHEET`, `I_SHEET`, `LAYOUT_A_SHEET`, `LAYOUT_B_SHEET`, `FLOOR_CHART`, `LANDING_DRAWING` (`L`), `CAR_INTERIOR_DRAWING` (`S`), and `COP_DRAWING` (`M`); dynamic lift discovery; `"Similar To"` detection; human-verified `mapping.json` gate before comparison.
-    4. **Structured Extraction (`GAD-F7`):** Spec tables, 4x high-DPI `"DESCRIPTION OF ITEMS"` tables, geometric `COP Position` (`Center`/`Left`/`Right`), combined & split `FloorChartMatrix` schedules, and native Adobe annotations.
-    5. **Redline Hunting (`GAD-F8`):** Grid-bubble/stamp masking, OpenCV HSV color ink detection, multi-scale whole-sheet SL template alignment (`find_aligned_sl_box`), aligned residual checkmark suppression (`evaluate_aligned_residual`), paired proof crops, and pluggable `VisionReader` (`OfflineRapidOcrVisionReader` default).
-    6. **Comparison, MS2 Review & Export (`GAD-F9`–`GAD-F10`):** `"Similar To"` virtual fleet hydration, sheet-pair-scoped Layer 1 spec diff, Floor-Chart diff matrix, deterministic MS2 verdicts (`SUPPLY_LINE_IMPACT`, `LOCAL_CONSTRUCTION_ONLY`, `REQUIRES_ENGINEERING_REVIEW`), 2600px cached Hi-Res modal (`?variant=hires`, up to `500%` synced zoom/pan in `<HighResProofViewerModal />`), engineer sign-off persistence, and 4-sheet `.xlsx`/`.csv` checklist export.
+    3. **Sheet Discovery & Mapping Gate (`GAD-F5`–`GAD-F6`):** `AutoCAD SHX` / `RapidOCR` / vector title-block extraction classifying `G_SHEET`, `I_SHEET`, `LAYOUT_A_SHEET`, `LAYOUT_B_SHEET`, `FLOOR_CHART`, `LANDING_DRAWING` (`L`), `CAR_INTERIOR_DRAWING` (`S`), and `COP_DRAWING` (`M`) alongside semantic `subViews` tags (`MACHINE_ROOM_PLAN`, `SHAFT_OVERVIEW`, `HOOK_TERRACE_PLAN`, `LANDING_OPENING_VIEW`, etc.); scoped view-owner vs contract title-block lift discovery; `"Similar To"` detection; asymmetric split/combined merging & human-verified `mapping.json` gate before comparison.
+    4. **Structured Extraction (`GAD-F7`):** Dynamic N-column G-sheet spec tables, `EN81-20` Headroom & Pit clearances, relocated `MAXIMUM REACTION LOADS` / `Guide Rail Force` (`B`/`I` sheets), 4x high-DPI `"DESCRIPTION OF ITEMS"` tables, geometric `COP Position` (`Center`/`Left`/`Right`), combined/split/4-up `FloorChartMatrix` schedules, and native Adobe annotations.
+    5. **Redline Hunting (`GAD-F8`):** Grid-bubble/stamp masking, OpenCV HSV color ink detection, multi-scale whole-sheet SL template alignment (`find_aligned_sl_box`), aligned residual checkmark suppression (`evaluate_aligned_residual`), lift-overlap pair narrowing + candidate IoU deduplication (`deduplicateRedlineCandidates`), paired proof crops, and pluggable `VisionReader` (`OfflineRapidOcrVisionReader` default).
+    6. **Comparison, MS2 Review & Export (`GAD-F9`–`GAD-F10`):** `"Similar To"` virtual fleet hydration, sheet-pair-scoped Layer 1 spec diff, cross-sheet relocatable entity diff (`en81_row_*`, `reaction_mr_*`, `reaction_pit_*`, `guide_rail_*`), unmatched sheet surfacing (`unmatched_sl_sheet` / `unmatched_approved_sheet`), Floor-Chart diff matrix, deterministic MS2 verdicts (`SUPPLY_LINE_IMPACT`, `LOCAL_CONSTRUCTION_ONLY`, `REQUIRES_ENGINEERING_REVIEW`), 2600px cached Hi-Res modal (`?variant=hires`, up to `500%` synced zoom/pan in `<HighResProofViewerModal />`), engineer sign-off persistence, and 4-sheet `.xlsx`/`.csv` checklist export.
 - **Future Branch C (Deferred — Phase 9):** KTOC ↔ AutoCAD Group PDF verification (`POST /api/v1/drawings/verify-ktoc`). Do **not** build speculative Branch C code unless explicitly requested.
 
 ---
@@ -62,7 +62,7 @@ npm start         # Auto-provisions setup if needed, builds, and launches backen
 npm run dev       # Starts backend + Vite dev frontend concurrently
 npm run setup     # Installs npm dependencies + provisions backend/python/.venv packages
 npm run build     # Type-checks and builds backend (tsc) and frontend (tsc -b && vite build)
-npm test          # Runs backend automated tests (12 test files / 17 suites / 43 tests)
+npm test          # Runs backend automated tests (12 test files / 17 suites / 47 tests)
 ```
 
 ---

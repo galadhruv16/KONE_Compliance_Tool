@@ -353,6 +353,141 @@ assert any(s["canonicalKey"] == "cop_main_width_mm" and s["numericValue"] == 225
 `;
     await execFileAsync(pyExe, ['-c', pyScript, slPdfPath, appPdfPath]);
   });
+
+  it('extracts grouped G-sheet columns without neighbor bleed, EN81-20 clearances, relocated reaction loads, and split Floor NO charts', async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'kone-f7-asym-'));
+    tempRoots.push(tmpDir);
+    const pdfPath = path.join(tmpDir, 'asymmetric_entities.pdf');
+    const pyExe = path.resolve(process.cwd(), 'python/.venv/Scripts/python.exe');
+
+    const pyScript = `
+import fitz, sys, os, json
+from pathlib import Path
+sys.path.insert(0, os.path.abspath("python"))
+import sheet_discovery as sd
+import spec_extractor as se
+
+out_pdf = sys.argv[1]
+doc = fitz.open()
+
+# p1: 2-column G-sheet right next to Important Information block + bottom title block
+p1 = doc.new_page(width=1190, height=842)
+p1.insert_text((55, 48), "TECHNICAL SPECIFICATION FOR ELEVATOR", fontsize=8)
+p1.insert_text((212, 48), "T1-PE01~2, T1-PE05~6", fontsize=7)
+p1.insert_text((302, 48), "T1-PE03, T1-PE04", fontsize=7)
+p1.insert_text((55, 62), "Equipment Number", fontsize=8)
+p1.insert_text((212, 62), "T1-PE01~2, T1-PE05~6", fontsize=7)
+p1.insert_text((302, 62), "T1-PE03, T1-PE04", fontsize=7)
+p1.insert_text((55, 82), "Car mass (K)+Car sling mass (T)", fontsize=8)
+p1.insert_text((212, 82), "3170 kg", fontsize=8)
+p1.insert_text((302, 82), "3288 kg", fontsize=8)
+p1.insert_text((55, 98), "No. of floors", fontsize=8)
+p1.insert_text((212, 98), "52", fontsize=8)
+p1.insert_text((302, 98), "53", fontsize=8)
+p1.insert_text((395, 48), "Important information for builders:", fontsize=8)
+p1.insert_text((1080, 815), "G-1", fontsize=8)
+p1.insert_text((950, 795), "T1-PE01~T1-PE06", fontsize=8)
+
+# p2: A-sheet with EN81-20 HEADROOM & PIT DIMENSIONS
+p2 = doc.new_page(width=1190, height=842)
+p2.insert_text((890, 440), "HEADROOM & PIT DIMENSIONS", fontsize=8)
+p2.insert_text((1000, 455), "ACTUAL", fontsize=7)
+p2.insert_text((1070, 455), "MINIMUM", fontsize=7)
+p2.insert_text((890, 475), "1.5.2.5.7.1", fontsize=7)
+p2.insert_text((1000, 475), "2239 mm", fontsize=7)
+p2.insert_text((1070, 475), "500 mm", fontsize=7)
+p2.insert_text((890, 495), "8.5.2.5.7.1", fontsize=7)
+p2.insert_text((1000, 495), "1229 mm", fontsize=7)
+p2.insert_text((1070, 495), "35 mm", fontsize=7)
+p2.insert_text((1080, 815), "A-1", fontsize=8)
+p2.insert_text((950, 795), "T1-PE01", fontsize=8)
+
+# p3: Relocated I-5 page with Hook check vs Grouped MR Reaction Loads beside OPENINGS
+p3 = doc.new_page(width=1190, height=842)
+p3.insert_text((420, 620), "MAXIMUM REACTION LOADS", fontsize=8)
+p3.insert_text((415, 636), "Equipment Number", fontsize=7)
+p3.insert_text((515, 636), "T1-PE01", fontsize=7)
+p3.insert_text((575, 636), "T1-PE03", fontsize=7)
+p3.insert_text((445, 650), "Load", fontsize=7)
+p3.insert_text((520, 650), "kN", fontsize=7)
+p3.insert_text((580, 650), "kN", fontsize=7)
+p3.insert_text((420, 668), "RM5", fontsize=7)
+p3.insert_text((520, 668), "41", fontsize=7)
+p3.insert_text((580, 668), "52", fontsize=7)
+p3.insert_text((665, 636), "OPENINGS", fontsize=8)
+p3.insert_text((1080, 815), "I-5", fontsize=8)
+
+# p4: I-2 with Similar-To primary direction rule & standalone HOOK PLAN on p5
+p4 = doc.new_page(width=1190, height=842)
+p4.insert_text((250, 140), "T1-PE01 similar to T1-PE02, T1-PE05, T1-PE06", fontsize=8)
+p4.insert_text((250, 165), "CAR PLAN SECTION", fontsize=8)
+p4.insert_text((1080, 815), "I-1", fontsize=8)
+
+p5 = doc.new_page(width=1190, height=842)
+p5.insert_text((320, 140), "PLAN FOR HOOK (TERRACE PLAN)", fontsize=9)
+p5.insert_text((1080, 815), "I-5", fontsize=8)
+
+# p6: Floor chart with split Floor / NO header and bottom T1-PE01~PE06 legend
+p6 = doc.new_page(width=1190, height=842)
+p6.insert_text((310, 42), "Floor", fontsize=7)
+p6.insert_text((334, 42), "NO", fontsize=7)
+p6.insert_text((385, 42), "Floor Mark", fontsize=7)
+p6.insert_text((455, 42), "Floor Distance", fontsize=7)
+p6.insert_text((540, 42), "LANDING CALL AND INDICATOR", fontsize=7)
+p6.insert_text((315, 70), "2", fontsize=7)
+p6.insert_text((390, 70), "1", fontsize=7)
+p6.insert_text((462, 70), "3350", fontsize=7)
+p6.insert_text((315, 90), "1", fontsize=7)
+p6.insert_text((390, 90), "G", fontsize=7)
+p6.insert_text((462, 90), "4200", fontsize=7)
+p6.insert_text((365, 120), "T1-PE01~PE06", fontsize=8)
+p6.insert_text((1080, 815), "B-8", fontsize=8)
+
+doc.save(out_pdf)
+doc.close()
+
+disc_in = Path(out_pdf).with_suffix(".disc.json")
+disc_in.write_text(json.dumps({
+    "pdfPath": out_pdf,
+    "originalName": "asymmetric_entities.pdf",
+    "pages": [{"pageNumber": i+1, "rotationDeg": 0, "skewDeg": 0.0, "pageRole": "DRAWING", "sourceKind": "NATIVE_TEXT"} for i in range(6)],
+}), encoding="utf-8")
+disc = sd.discover_pages(disc_in)["pages"]
+assert disc[3]["similarToRules"][0]["primaryLiftId"] == "T1-PE01", disc[3]
+assert set(disc[3]["similarToRules"][0]["coveredLiftIds"]) == {"T1-PE01", "T1-PE02", "T1-PE05", "T1-PE06"}
+assert "HOOK_TERRACE_PLAN" in disc[4]["subViews"], disc[4]
+assert disc[4]["sheetCategory"] == "I_SHEET"
+
+ext = se.extract_project_specs({
+    "slPdfPath": out_pdf,
+    "approvedPdfPath": out_pdf,
+    "slPages": [
+        {"pageNumber": 1, "sheetCategory": "G_SHEET", "sheetCode": "G-1", "rotationDeg": 0, "skewDeg": 0.0, "elevatorIds": ["T1-PE01","T1-PE02","T1-PE03","T1-PE04","T1-PE05","T1-PE06"]},
+        {"pageNumber": 2, "sheetCategory": "LAYOUT_A_SHEET", "sheetCode": "A-1", "rotationDeg": 0, "skewDeg": 0.0, "elevatorIds": ["T1-PE01"]},
+        {"pageNumber": 3, "sheetCategory": "I_SHEET", "sheetCode": "I-5", "rotationDeg": 0, "skewDeg": 0.0, "elevatorIds": ["T1-PE01","T1-PE03"]},
+        {"pageNumber": 6, "sheetCategory": "FLOOR_CHART", "sheetCode": "B-8", "rotationDeg": 0, "skewDeg": 0.0, "elevatorIds": ["T1-PE01","T1-PE02","T1-PE03","T1-PE04","T1-PE05","T1-PE06"]},
+    ],
+    "approvedPages": [],
+})
+g_specs = [s for s in ext["slPages"][0]["specParams"] if s["canonicalKey"] == "car_mass_k_t"]
+col1 = [s for s in g_specs if s["numericValue"] == 3170]
+col2 = [s for s in g_specs if s["numericValue"] == 3288]
+assert len(col1) == 1 and col1[0]["elevatorScope"] == ["T1-PE01", "T1-PE02", "T1-PE05", "T1-PE06"], g_specs
+assert len(col2) == 1 and col2[0]["elevatorScope"] == ["T1-PE03", "T1-PE04"], g_specs
+
+a_specs = {s["canonicalKey"]: s["numericValue"] for s in ext["slPages"][1]["specParams"]}
+assert a_specs.get("en81_row_1") == 2239 and a_specs.get("en81_row_8") == 1229, a_specs
+
+rx_specs = ext["slPages"][2]["specParams"]
+assert any(s["canonicalKey"] == "reaction_mr_rm5" and s["numericValue"] == 41 and s["elevatorScope"] == ["T1-PE01"] for s in rx_specs), rx_specs
+assert any(s["canonicalKey"] == "reaction_mr_rm5" and s["numericValue"] == 52 and s["elevatorScope"] == ["T1-PE03"] for s in rx_specs), rx_specs
+
+fc_list = ext["slPages"][3]["floorCharts"]
+assert len(fc_list) == 1 and fc_list[0]["totalRows"] == 2, fc_list
+assert len(fc_list[0]["elevatorIds"]) == 6, fc_list
+`;
+    await execFileAsync(pyExe, ['-c', pyScript, pdfPath]);
+  });
 });
 
 describe('GAD-F7 Extraction Gate & REST API (/api/v1/gads/projects/:id/extract)', () => {

@@ -28,7 +28,10 @@ import {
   OfflineRapidOcrVisionReader,
   PocVisionApiReader,
 } from '../src/services/gads/visionReader.service.js';
-import { GadWorkspaceStore } from '../src/services/gads/workspace.store.js';
+import {
+  deduplicateRedlineCandidates,
+  GadWorkspaceStore,
+} from '../src/services/gads/workspace.store.js';
 import {
   GadPageDiscovery,
   GadPageTriageState,
@@ -896,6 +899,215 @@ describe('GAD-F8 Redline Hunt REST API & Crop Serving', () => {
       [
         [1, 1],
         [2, 1],
+      ]
+    );
+  });
+
+  it('narrows multi-SL × multi-APP redline hunt pairs by overlapping lifts and deduplicates identical overlapping candidates', async () => {
+    // 1. Unit check for deduplicateRedlineCandidates
+    const merged = deduplicateRedlineCandidates([
+      {
+        findingId: 'red-1',
+        pairId: 'pair-3',
+        slPageNumber: 3,
+        approvedPageNumber: 2,
+        sheetCategory: 'I_SHEET',
+        sheetCode: 'I-1',
+        elevatorIds: ['T1-PE01'],
+        detectorKind: 'COLOR_INK_HSV',
+        inkColor: 'BLUE',
+        approvedRectNorm: [0.40, 0.25, 0.55, 0.35],
+        slRectNorm: [0.40, 0.25, 0.55, 0.35],
+        approvedCropFilename: 'a1.png',
+        slCropFilename: 's1.png',
+        ocrText: 'Note *2 cancel trap door',
+        nearestCadContext: [],
+        ocrConfidence: 0.91,
+        visionReaderMode: 'OFFLINE_OCR',
+        requiresHumanReview: true,
+        reviewReason: 'Blue ink note',
+      },
+      {
+        findingId: 'red-2',
+        pairId: 'pair-3',
+        slPageNumber: 4,
+        approvedPageNumber: 2,
+        sheetCategory: 'I_SHEET',
+        sheetCode: 'I-1',
+        elevatorIds: ['T1-PE02'],
+        detectorKind: 'COLOR_INK_HSV',
+        inkColor: 'BLUE',
+        approvedRectNorm: [0.402, 0.251, 0.548, 0.352],
+        slRectNorm: [0.402, 0.251, 0.548, 0.352],
+        approvedCropFilename: 'a2.png',
+        slCropFilename: 's2.png',
+        ocrText: 'Note *2 cancel trap door',
+        nearestCadContext: [],
+        ocrConfidence: 0.9,
+        visionReaderMode: 'OFFLINE_OCR',
+        requiresHumanReview: true,
+        reviewReason: 'Blue ink note',
+      },
+    ]);
+    assert.strictEqual(merged.length, 1);
+    assert.deepStrictEqual(merged[0].elevatorIds, ['T1-PE01', 'T1-PE02']);
+
+    // 2. Integration check: 2 SL (PE01, PE02) × 2 APP (PE01, PE02) narrows from 4 pairs -> 2 matching pairs
+    const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'kone-gad-f8-nxm-'));
+    tempRoots.push(tempRoot);
+    const store = new GadWorkspaceStore(tempRoot);
+
+    const makePages = (count: number) =>
+      Array.from({ length: count }, (_, idx) => ({
+        pageNumber: idx + 1,
+        widthPt: 1190,
+        heightPt: 842,
+        orientation: 'LANDSCAPE' as const,
+        pdfRotationDeg: 0,
+        textCharCount: 100,
+        vectorPathCount: 10,
+        imageCount: 0,
+        annotCount: 0,
+        hasShxAnnotations: false,
+        hasAdobeMarkups: false,
+        encodingKind: 'NATIVE_TEXT' as const,
+        thumbFilename: `page_000${idx + 1}.png`,
+      }));
+
+    const inspector: PdfInventoryInspector = {
+      async inspectAndRender(_pdfPath: string, thumbsDir: string): Promise<PdfInspectionResult> {
+        await fs.mkdir(thumbsDir, { recursive: true });
+        for (let p = 1; p <= 2; p += 1) {
+          await fs.writeFile(path.join(thumbsDir, `page_000${p}.png`), Buffer.from('PNG'));
+        }
+        return {
+          pageCount: 2,
+          producer: 'UnitTest',
+          creator: 'UnitTest',
+          documentEncodingSummary: 'NATIVE_TEXT',
+          pages: makePages(2),
+        };
+      },
+    };
+
+    const triageWorker: PageTriageWorker = {
+      async triagePdf(_pdfPath: string, normDir: string): Promise<GadPageTriageState[]> {
+        await fs.mkdir(normDir, { recursive: true });
+        for (let p = 1; p <= 2; p += 1) {
+          await fs.writeFile(path.join(normDir, `page_000${p}_norm.png`), Buffer.from('PNG'));
+        }
+        return Array.from({ length: 2 }, (_, idx) => ({
+          pageNumber: idx + 1,
+          pageClass: 'CAD_DRAWING' as const,
+          autoSkipped: false,
+          effectiveSkipped: false,
+          manualOverride: null,
+          detectedRotationFixDeg: 0,
+          effectiveRotationDeg: 0,
+          skewDeg: 0,
+          confidence: 0.99,
+          reasons: ['test'],
+          normThumbFilename: `page_000${idx + 1}_norm.png`,
+        }));
+      },
+      async renderSingleNormalizedThumb(_p, _n, outPng) {
+        await fs.writeFile(outPng, Buffer.from('PNG'));
+      },
+    };
+
+    const discoveryWorker: SheetDiscoveryWorker = {
+      async discoverPages(): Promise<GadPageDiscovery[]> {
+        return [
+          makeDiscoveryPage(1, 'I_SHEET', { sheetCode: 'I-1', elevatorIds: ['T1-PE01'] }),
+          makeDiscoveryPage(2, 'I_SHEET', { sheetCode: 'I-2', elevatorIds: ['T1-PE02'] }),
+        ];
+      },
+    };
+
+    const specWorker: SpecExtractionWorker = {
+      async extractSpecs(input: SpecExtractionInput) {
+        return {
+          slPages: input.slPages.map((pg) => ({
+            slot: 'slPdf',
+            pageNumber: pg.pageNumber,
+            sheetCategory: pg.sheetCategory,
+            sheetCode: pg.sheetCode,
+            extractionMethod: 'NATIVE_PDF',
+            specParams: [],
+            dimensionCallouts: [],
+            floorCharts: [],
+            digitalAnnotations: [],
+            warnings: [],
+          })),
+          approvedPages: input.approvedPages.map((pg) => ({
+            slot: 'approvedPdf',
+            pageNumber: pg.pageNumber,
+            sheetCategory: pg.sheetCategory,
+            sheetCode: pg.sheetCode,
+            extractionMethod: 'NATIVE_PDF',
+            specParams: [],
+            dimensionCallouts: [],
+            floorCharts: [],
+            digitalAnnotations: [],
+            warnings: [],
+          })),
+        };
+      },
+    };
+
+    let capturedPairs: RedlineHuntInput['pairs'] = [];
+    const huntWorker: RedlineHunterWorker = {
+      async huntRedlines(input: RedlineHuntInput) {
+        capturedPairs = input.pairs;
+        return { pagesScanned: 2, candidates: [], filteredNoise: [] };
+      },
+    };
+
+    const app = createApp({
+      gadWorkspaceStore: store,
+      gadPdfInspector: inspector,
+      gadPageTriageWorker: triageWorker,
+      gadSheetDiscoveryWorker: discoveryWorker,
+      gadSpecExtractionWorker: specWorker,
+      gadRedlineHunterWorker: huntWorker,
+      gadVisionReader: new OfflineRapidOcrVisionReader(),
+    });
+
+    const createRes = await request(app)
+      .post('/api/v1/gads/projects')
+      .send({ projectName: 'N x M Redline Narrowing', towerOrScope: 'T1-PE01,T1-PE02' });
+    const projectId = createRes.body.data.project.projectId as string;
+
+    await request(app)
+      .post(`/api/v1/gads/projects/${projectId}/files`)
+      .attach('slPdf', makeFakePdfBuffer(), 'sl.pdf')
+      .attach('approvedPdf', makeFakePdfBuffer(), 'app.pdf');
+    await request(app).post(`/api/v1/gads/projects/${projectId}/triage`);
+    await request(app).post(`/api/v1/gads/projects/${projectId}/discover`);
+    const propRes = await request(app).post(`/api/v1/gads/projects/${projectId}/mapping/propose`);
+    const mapping = propRes.body.data.mapping;
+    await request(app)
+      .put(`/api/v1/gads/projects/${projectId}/mapping`)
+      .send({
+        elevators: mapping.elevators,
+        sheetPairs: [
+          {
+            ...mapping.sheetPairs[0],
+            slPageNumbers: [1, 2],
+            approvedPageNumbers: [1, 2],
+            resolutionStatus: 'CONFIRMED',
+          },
+        ],
+        lock: true,
+      });
+    await request(app).post(`/api/v1/gads/projects/${projectId}/extract`);
+    const huntRes = await request(app).post(`/api/v1/gads/projects/${projectId}/redlines/hunt`);
+    assert.strictEqual(huntRes.status, 200);
+    assert.deepStrictEqual(
+      capturedPairs.map((p) => [p.slPage?.pageNumber ?? null, p.approvedPage?.pageNumber ?? null]),
+      [
+        [1, 1],
+        [2, 2],
       ]
     );
   });

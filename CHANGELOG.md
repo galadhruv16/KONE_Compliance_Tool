@@ -7,7 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Added & Improved (Current: M/S/L Signalization Sheets, 500% Hi-Res Proof Viewer & Template-Aligned Redline Hunter)
+### Added & Improved (Current: Asymmetric Entity-Normalized GAD Architecture — Stages 1–3, Paused at Stable Point)
+- **Stage 1 — Semantic Sub-View Triage, Scoped Lift Ownership & Asymmetric Mapping (`gad.ts`, `pdf_utils.py`, `sheet_discovery.py`, `mappingProposal.service.ts`, `workspace.store.ts`):**
+  - Added `GadSubViewTag`, optional `subViews?: GadSubViewTag[]`, and `contractElevatorIds?: string[]` on `GadPageDiscovery` (`backend/src/types/gad.ts`) to distinguish view owner lifts from title-block contract lift lists and tag view roles (`MACHINE_ROOM_PLAN`, `SHAFT_OVERVIEW`, `HOOK_TERRACE_PLAN`, `CAR_SHAFT_SECTION`, `AUTHORITY_CLEARANCE_TABLE`, `REACTION_LOADS_MR`, `REACTION_LOADS_PIT`, `LANDING_OPENING_VIEW`, `FLOOR_CHART_SCHEDULE`).
+  - Hardened `expand_lift_token_or_range` in `backend/python/pdf_utils.py` with `ALWAYS_NON_LIFT_PREFIXES` (`RM`, `RP`, `EN`, etc.) and common RapidOCR lift-ID repairs (`P[01` → `PE01`, `PEO6`/`PED3` → `PE06`/`PE03`).
+  - Updated `backend/python/sheet_discovery.py` with `classify_sub_views`, `"PLAN FOR HOOK"` → `I_SHEET`, scoped lift extraction (`_extract_scoped_lift_candidates`), multi-region RapidOCR + CLAHE faint-scan fallback, bare suffix deduplication against prefixed lift IDs, and `"similar to"` vs `"similar elevator of"` primary-lift direction detection.
+  - Updated `backend/src/services/gads/mappingProposal.service.ts` with `evaluateSubViewMatch` (isolating `HOOK_TERRACE_PLAN`, `SHAFT_OVERVIEW`, standalone `MACHINE_ROOM_PLAN`, and `LANDING_OPENING_VIEW`), N-to-1 split `G_SHEET` merging, 1-to-N `I_SHEET` MR merging, and co-hosted `FLOOR_CHART` / `LAYOUT_B_SHEET` pairing, plus preserved page-level `discovery.elevatorIds` in `buildExtractionPageInputs` (`workspace.store.ts`).
+- **Stage 2 — Entity-Normalized Spec, EN81-20, Relocated Reaction Loads & Multi-Strip Floor Charts (`spec_extractor.py`):**
+  - Replaced fixed column bounds in `parse_spec_table_from_tokens` with neighbor-anchored dynamic right bounds (`Important information` /Neighbor exclusion), excluded top border grid index digits from `header_row_toks`, and anchored column centers on lift-ID headers so grouped `G_SHEET` columns (e.g. `PE01,02,05,06` vs `PE03,04`) never bleed across columns.
+  - Added `parse_authority_clearance_table` for A-sheet `HEADROOM & PIT DIMENSIONS` (`en81_row_1`..`en81_row_10`) and `parse_reaction_loads_tables` (`REACTION_ROW_RULES`: `reaction_mr_rm5`..`rm10`, `reaction_pit_rp1`..`rp5_upwards`, `guide_rail_fx_car`..`fy_cwt`) handling both per-lift B-sheets and multi-column relocated I-sheet reaction tables beside `OPENINGS`.
+  - Updated Floor Chart extraction with `_find_floor_no_headers` (split `Floor` / `NO` + `Floor Mark` fallback), split left/right high-DPI header scans, adaptive narrow-spacing bounds (`dx < 0.23`), and bottom range-legend lift scope overrides.
+- **Stage 3 — Cross-Sheet Relocatable Entity Diff & Redline Hunt Deduplication (`comparisonEngine.service.ts`, `workspace.store.ts`):**
+  - Expanded `SUPPLY_LINE_IMPACT_KEYS` in `backend/src/services/gads/comparisonEngine.service.ts` with G-sheet engineering specs (`floors_stops`, `accel_rate`, `undercut_angle`, `balancing_factor`, `car_mass_k_t`, electrical parameters) and `en81_row_1`..`en81_row_10`, while routing `reaction_mr_*`, `reaction_pit_*`, and `guide_rail_*` under `REQUIRES_ENGINEERING_REVIEW` (`DEC-011`).
+  - Added cross-sheet comparison in `runDeterministicComparison` specifically for relocatable structural/clearance entities (`en81_row_*`, `reaction_mr_*`, `reaction_pit_*`, `guide_rail_*`) across relocated sheets (e.g. `B-1 ↔ I-5`), keeping `M`/`S`/`L` hardware strictly sheet-pair-scoped, and surfaced un-omitted `UNMATCHED_APPROVED_SHEET` pages (`unmatched_approved_sheet`) under `REQUIRES_ENGINEERING_REVIEW`.
+  - Added lift-overlap narrowing for `N × M` multi-SL × multi-Approved hunt pairs, cross-pair `(slPage, appPage)` deduplication, and `deduplicateRedlineCandidates` (`rectIoU >= 0.65`) merging duplicate redline detections while unioning `elevatorIds` in `backend/src/services/gads/workspace.store.ts`.
+- **Verification & Handoff (Paused Cleanly at Stage 3):**
+  - Added Stage 1–3 regression tests in `backend/tests/gadMappingProposal.test.ts`, `gadSpecExtraction.test.ts`, `gadComparisonEngine.test.ts`, and `gadRedlineHunt.test.ts`.
+  - `npm run build` (`backend tsc` + `frontend tsc -b && vite build`): passed (`dist/assets/index-8JO3epVW.js`, built in `2.05s`).
+  - `npm test`: **`47 / 47` tests passed across `17 / 17` suites** (`fail 0`, `skipped 0`).
+  - Authored local continuation handoff document (`Docs/ENTITY_NORMALIZATION_HANDOFF.md`) detailing Stage 4+ remaining work (live asymmetric PDF E2E verification, view-level `redline_hunter` alignment across embedded vs combined sheets, faint scan UX, and UI sub-view badges).
+
+### Added & Improved (M/S/L Signalization Sheets, 500% Hi-Res Proof Viewer & Template-Aligned Redline Hunter)
 - **Documentation, Agent Instructions & Privacy Controls:**
   - Created root `AGENTS.md` instructing future AI agents to read local documentation, follow architectural/offline guardrails (`DEC-001`..`DEC-013`), preserve local `backend/workspaces/` state, and run build/test verification before finishing.
   - Updated `CHANGELOG.md`, `README.md`, and local `Docs/*.md` (`PRD.md`, `SYSTEM_DESIGN.md`, `API_DESIGN.md`, `IMPLEMENTATION_PLAN.md`, `DOMAIN_RULES.md`, `SECURITY.md`, `TESTING.md`, `Docs/AGENTS.md`) to match implemented code and remove stale Phase 5 / `Planned` markers.

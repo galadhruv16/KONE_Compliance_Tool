@@ -31,8 +31,8 @@ SPEC_ROW_RULES: List[Tuple[str, List[str]]] = [
     ("riser_fuses_lighting", ["riser fuses for separate lighting"]),
     ("short_circuit_lighting", ["short circuit current, lighting"]),
     ("short_circuit_mains", ["short circuit current, mains"]),
-    ("equipment_number", ["equipment number"]),
-    ("safety_code", ["safety code", "sofety code"]),
+    ("equipment_number", ["equipment number", "equinment number"]),
+    ("safety_code", ["safety code", "sofety code", "safely code"]),
     ("kone_product_type", ["kone product type", "product type"]),
     ("rated_load", ["rated load", "rated lood"]),
     ("num_persons", ["number of persons"]),
@@ -77,6 +77,24 @@ SPEC_ROW_RULES: List[Tuple[str, List[str]]] = [
     ("motor_output_power", ["motor output power"]),
     ("motor_rpm", ["motor rpm"]),
     ("max_starts_per_hour", ["maximum start/hour", "start/hour"]),
+]
+
+REACTION_ROW_RULES: List[Tuple[str, str, str, str]] = [
+    ("reaction_mr_rm5", "MR Reaction RM5", "MR", r"^rm5\b"),
+    ("reaction_mr_rm6", "MR Reaction RM6", "MR", r"^rm6\b"),
+    ("reaction_mr_rm7", "MR Reaction RM7", "MR", r"^rm7\b"),
+    ("reaction_mr_rm8", "MR Reaction RM8", "MR", r"^rm8\b"),
+    ("reaction_mr_rm9", "MR Reaction RM9", "MR", r"^rm9\b"),
+    ("reaction_mr_rm10", "MR Reaction RM10", "MR", r"^rm10\b"),
+    ("reaction_pit_rp1", "Pit Reaction RP1", "PIT", r"^rp1\b"),
+    ("reaction_pit_rp2", "Pit Reaction RP2", "PIT", r"^rp2\b"),
+    ("reaction_pit_rp3", "Pit Reaction RP3", "PIT", r"^rp3\b"),
+    ("reaction_pit_rp4", "Pit Reaction RP4", "PIT", r"^rp4\b"),
+    ("reaction_pit_rp5_upwards", "Pit Reaction RP5-Upwards", "PIT", r"^rp5\b"),
+    ("guide_rail_fx_car", "Guide Rail Force Fx car", "RAIL", r"^fx\s*car\b"),
+    ("guide_rail_fy_car", "Guide Rail Force Fy car", "RAIL", r"^fy\s*car\b"),
+    ("guide_rail_fx_cwt", "Guide Rail Force Fx cwt", "RAIL", r"^fx\s*cwt\b"),
+    ("guide_rail_fy_cwt", "Guide Rail Force Fy cwt", "RAIL", r"^fy\s*cwt\b"),
 ]
 
 DIM_KEY_MAP = {
@@ -407,65 +425,114 @@ def parse_spec_table_from_tokens(
     extraction_method: str,
 ) -> List[Dict[str, Any]]:
     """
-    Parse KONE's TECHNICAL SPECIFICATION FOR ELEVATOR multi-column table.
-    Handles single lift, 2-column paired lifts (PL01 | PL02), or grouped multi-lift columns
-    (T1-PE01-2, T1-PE05-6 | T1-PE03, T1-PE04).
+    Parse KONE's TECHNICAL SPECIFICATION FOR ELEVATOR multi-column table dynamically.
+    Handles 1, 2, 3, or more columns cleanly by detecting the right neighbor block edge
+    instead of using a fixed column width cutoff.
     """
-    candidates = [t for t in tokens if t.cx <= 0.36 and t.cy <= 0.88]
-    if not candidates:
-        return []
-
-    equip_toks = [t for t in candidates if "equipment number" in t.text.lower()]
+    equip_toks = [
+        t
+        for t in tokens
+        if re.search(r"equ[iprnuaewlmo]*m[aeo]nt\s*n[uv]mb", t.text, re.IGNORECASE)
+        and t.cx <= 0.25
+        and t.cy <= 0.25
+    ]
     spec_title_toks = [
-        t for t in candidates if "technical specification" in t.text.lower()
+        t
+        for t in tokens
+        if "technical specification" in t.text.lower() and t.cx <= 0.28 and t.cy <= 0.25
     ]
     if not equip_toks and not spec_title_toks:
         return []
 
     anchor_y = equip_toks[0].cy if equip_toks else spec_title_toks[0].cy
 
+    neighbor_toks = [
+        t
+        for t in tokens
+        if t.cx >= 0.30
+        and t.cy <= anchor_y + 0.25
+        and re.search(
+            r"import[ao]nt\s*inform|all\s+the\s+items\s+mark|electrical\s+schem|key\s+plan",
+            t.text,
+            re.IGNORECASE,
+        )
+    ]
+    table_right_bound = (
+        max(0.35, min(0.58, min(t.x0 for t in neighbor_toks) - 0.010))
+        if neighbor_toks
+        else 0.48
+    )
+
+    candidates = [t for t in tokens if t.cx <= table_right_bound + 0.015 and t.cy <= 0.88]
+    if not candidates:
+        return []
+
     # Detect label & value column centers from header/value tokens in table
     header_row_toks = [
         t
         for t in candidates
-        if abs(t.cy - anchor_y) <= 0.018 and t.cx > 0.12
+        if abs(t.cy - anchor_y) <= 0.024
+        and t.cx > 0.12
+        and t.cx <= table_right_bound - 0.004
+        and not (t.cy <= 0.045 and re.fullmatch(r"\d{1,2}|[A-H]", t.text.strip()))
+        and "technical specification" not in t.text.lower()
+        and "import" not in t.text.lower()
     ]
     if not header_row_toks and spec_title_toks:
         header_row_toks = [
             t
             for t in candidates
-            if abs(t.cy - spec_title_toks[0].cy) <= 0.020
+            if abs(t.cy - spec_title_toks[0].cy) <= 0.022
             and t.cx > 0.12
+            and t.cx <= table_right_bound - 0.004
+            and not (t.cy <= 0.045 and re.fullmatch(r"\d{1,2}|[A-H]", t.text.strip()))
             and "technical specification" not in t.text.lower()
         ]
 
-    # Exclude builder instructions column that starts ~x=0.32..0.33
     value_row_xs = [
         t.cx
         for t in candidates
-        if anchor_y - 0.005 <= t.cy <= anchor_y + 0.32
-        and 0.13 <= t.cx <= 0.305
+        if anchor_y + 0.008 <= t.cy <= anchor_y + 0.32
+        and 0.13 <= t.cx <= table_right_bound - 0.004
     ]
-    header_xs = [t.cx for t in header_row_toks if 0.13 <= t.cx <= 0.305]
-    col_centers = cluster_1d_centers(header_xs if header_xs else value_row_xs, gap=0.045)
+    lift_header_xs = [
+        t.cx
+        for t in header_row_toks
+        if 0.13 <= t.cx <= table_right_bound - 0.004
+        and expand_lift_token_or_range(t.text, from_equipment_field=True)
+    ]
+    header_xs = lift_header_xs or [
+        t.cx for t in header_row_toks if 0.13 <= t.cx <= table_right_bound - 0.004
+    ]
+    col_centers = cluster_1d_centers(header_xs if header_xs else value_row_xs, gap=0.038)
     if not col_centers:
         return []
 
-    max_col_x = max(col_centers) + 0.055
+    max_col_x = min(table_right_bound + 0.01, max(col_centers) + 0.055)
     label_x_max = min(col_centers) - 0.032
 
-    # Map each column center to its lift IDs
+    # Map each column center strictly to its nearest lift header(s), avoiding cross-column bleed
+    col_elevators_raw: List[List[str]] = [[] for _ in col_centers]
+    for h_t in header_row_toks:
+        if h_t.cx < label_x_max:
+            continue
+        nearest_i = min(range(len(col_centers)), key=lambda i: abs(h_t.cx - col_centers[i]))
+        if abs(h_t.cx - col_centers[nearest_i]) > 0.048:
+            continue
+        # Only parse header cell text inside column band (if wide OCR box merged neighbors, check x span)
+        for l_id in expand_lift_token_or_range(h_t.text, from_equipment_field=True):
+            if l_id not in col_elevators_raw[nearest_i]:
+                col_elevators_raw[nearest_i].append(l_id)
+
+    claimed_elsewhere = [set(c) for c in col_elevators_raw]
     col_elevators: List[List[str]] = []
-    for c_x in col_centers:
-        hdr_hits = [
-            t
-            for t in header_row_toks
-            if abs(t.cx - c_x) <= 0.04
-        ]
-        lifts: List[str] = []
-        for h_t in hdr_hits:
-            lifts.extend(expand_lift_token_or_range(h_t.text))
-        col_elevators.append(sorted(set(lifts)) if lifts else list(default_elevators))
+    for idx, lifts in enumerate(col_elevators_raw):
+        if lifts:
+            col_elevators.append(sorted(set(lifts)))
+        else:
+            others = set().union(*(claimed_elsewhere[j] for j in range(len(col_centers)) if j != idx))
+            rem = [d for d in default_elevators if d not in others]
+            col_elevators.append(rem if rem else list(default_elevators))
 
     # Group row labels anchored in left label column
     row_toks = sorted(
@@ -539,6 +606,270 @@ def parse_spec_table_from_tokens(
                     "confidence": 0.96 if extraction_method != "RAPIDOCR_CROP" else 0.86,
                 }
             )
+
+    return extracted
+
+
+def parse_authority_clearance_table(
+    tokens: List[SpatialToken],
+    page_number: int,
+    default_elevators: List[str],
+    extraction_method: str,
+) -> List[Dict[str, Any]]:
+    """
+    Parse KONE's 'HEADROOM & PIT DIMENSIONS' (EN81-20) table typically found on A-sheets.
+    Handles OCR punctuation slips like '1.5.2.5.6.2' or '(0)' for '(a)'.
+    """
+    hdr_toks = [
+        t
+        for t in tokens
+        if re.search(r"headroom\s*&\s*pit|clause\s*\(en\)", t.text, re.IGNORECASE)
+        and t.cx >= 0.50
+        and t.cy >= 0.40
+    ]
+    if not hdr_toks:
+        return []
+
+    hdr_y = min(t.cy for t in hdr_toks)
+    region_toks = [t for t in tokens if t.cx >= 0.72 and hdr_y - 0.01 <= t.cy <= hdr_y + 0.28]
+    if not region_toks:
+        return []
+
+    actual_hdrs = [t for t in region_toks if t.text.strip().upper() == "ACTUAL"]
+    min_hdrs = [t for t in region_toks if t.text.strip().upper() == "MINIMUM"]
+    clause_hdrs = [t for t in region_toks if "clause" in t.text.lower()]
+    if not actual_hdrs:
+        return []
+
+    actual_x = actual_hdrs[0].cx
+    min_x = min_hdrs[0].cx if min_hdrs else actual_x + 0.08
+    clause_y = clause_hdrs[0].cy if clause_hdrs else actual_hdrs[0].cy
+
+    # Determine table lift scope (e.g. T1-PE01 on Approved A-1 covering PE01,PE02,PE05,PE06 via Similar-To)
+    hdr_lifts: List[str] = []
+    for t in region_toks:
+        if hdr_y <= t.cy <= actual_hdrs[0].cy + 0.01:
+            for lid in expand_lift_token_or_range(t.text, from_equipment_field=True):
+                if lid not in hdr_lifts:
+                    hdr_lifts.append(lid)
+    scope = (
+        list(default_elevators)
+        if len(default_elevators) > 1 and (not hdr_lifts or any(l in default_elevators for l in hdr_lifts))
+        else (hdr_lifts or list(default_elevators))
+    )
+
+    body_toks = sorted(
+        [t for t in region_toks if t.cy > max(clause_y, actual_hdrs[0].cy) + 0.004],
+        key=lambda t: (t.cy, t.cx),
+    )
+
+    rows_y: List[List[SpatialToken]] = []
+    for tok in body_toks:
+        if "layout approved" in tok.text.lower() or "date:" in tok.text.lower():
+            break
+        if not rows_y or abs(tok.cy - rows_y[-1][0].cy) > 0.0055:
+            rows_y.append([tok])
+        else:
+            rows_y[-1].append(tok)
+
+    extracted: List[Dict[str, Any]] = []
+    seen_keys = set()
+    clause_row_pat = re.compile(r"^(\d{1,2})\s*\.\s*(5\.\d[\d.a-zA-Z()]*)", re.IGNORECASE)
+
+    for grp in rows_y:
+        grp_s = sorted(grp, key=lambda t: t.cx)
+        left_toks = [t for t in grp_s if t.cx < actual_x - 0.025]
+        if not left_toks:
+            continue
+        left_joined = " ".join(t.text.strip() for t in left_toks)
+        m_row = clause_row_pat.match(left_joined)
+        if not m_row:
+            continue
+
+        row_idx = m_row.group(1)
+        clause_raw = m_row.group(2)
+        canon_key = f"en81_row_{row_idx}"
+        if canon_key in seen_keys:
+            continue
+
+        val_toks = [t for t in grp_s if t.cx >= actual_x - 0.022]
+        if not val_toks:
+            continue
+        # Refuge space rows span ACTUAL..MINIMUM columns; numeric rows sit tightly under ACTUAL
+        actual_toks = [t for t in val_toks if abs(t.cx - actual_x) <= 0.032]
+        if not actual_toks and any("refuge" in t.text.lower() for t in val_toks):
+            raw_val = " ".join(t.text.strip() for t in val_toks if "refuge" in t.text.lower() or "x" in t.text.lower()).strip()
+            num_val, unit = (None, None)
+        elif actual_toks:
+            raw_val = actual_toks[0].text.strip()
+            if abs(actual_toks[0].cx - min_x) < abs(actual_toks[0].cx - actual_x):
+                continue
+            num_val, unit = parse_numeric_and_unit(raw_val)
+            if num_val is not None and not unit:
+                unit = "mm"
+                raw_val = f"{int(num_val) if float(num_val).is_integer() else num_val} mm"
+        else:
+            continue
+
+        seen_keys.add(canon_key)
+        extracted.append(
+            {
+                "parameterName": f"EN81 Clearance {row_idx} ({clause_raw})",
+                "canonicalKey": canon_key,
+                "elevatorScope": scope,
+                "rawValue": raw_val,
+                "numericValue": num_val,
+                "unit": unit,
+                "sourcePage": page_number,
+                "sourceRegion": "SPEC_TABLE",
+                "extractionMethod": extraction_method,
+                "confidence": 0.92 if extraction_method != "RAPIDOCR_CROP" else 0.86,
+            }
+        )
+
+    return extracted
+
+
+def parse_reaction_loads_tables(
+    tokens: List[SpatialToken],
+    page_number: int,
+    default_elevators: List[str],
+    extraction_method: str,
+) -> List[Dict[str, Any]]:
+    """
+    Parse KONE's 'MAXIMUM REACTION LOADS' (Machine Room RM5..RM10 & Pit RP1..RP5) and
+    'Guide Rail Force' (Fx/Fy car & cwt) tables on either B-sheets or combined I-sheets.
+    Handles 1-column per-lift tables and multi-column grouped tables (e.g. Approved I-5).
+    """
+    anchors = [
+        t
+        for t in tokens
+        if re.search(r"maximum\s*reaction|reaction\s*loads|guide\s*rail\s*force", t.text, re.IGNORECASE)
+    ]
+    row_hints = [
+        t
+        for t in tokens
+        if any(re.match(pat, t.text.strip(), re.IGNORECASE) for _, _, _, pat in REACTION_ROW_RULES)
+    ]
+    if not anchors and not row_hints:
+        return []
+
+    extracted: List[Dict[str, Any]] = []
+    seen_entries = set()
+
+    # Process left-to-right column clusters if both middle I-sheet and right B-sheet panels ever coexist
+    zone_bounds: List[Tuple[float, float]] = []
+    if any(t.cx >= 0.72 for t in anchors + row_hints):
+        zone_bounds.append((0.74, 1.0))
+    if any(t.cx < 0.72 for t in anchors + row_hints):
+        zone_bounds.append((0.30, 0.70))
+
+    for x_min, x_max in zone_bounds:
+        z_toks = [t for t in tokens if x_min <= t.cx <= x_max and t.cy >= 0.25 and t.cy <= 0.89]
+        if not z_toks:
+            continue
+
+        # Exclude right-adjacent "OPENINGS" sub-table on Approved I-5 p6
+        openings_hdr = [t for t in z_toks if re.match(r"^openings$", t.text.strip(), re.I)]
+        openings_x = openings_hdr[0].x0 - 0.008 if openings_hdr else x_max
+
+        z_toks = [t for t in z_toks if t.cx <= openings_x]
+        rows_y: List[List[SpatialToken]] = []
+        for tok in sorted(z_toks, key=lambda t: (t.cy, t.cx)):
+            if not rows_y or abs(tok.cy - rows_y[-1][0].cy) > 0.0065:
+                rows_y.append([tok])
+            else:
+                rows_y[-1].append(tok)
+
+        # Dynamically update column headers whenever an 'Equipment Number' / 'Load | KN' header block appears
+        col_centers: List[float] = []
+        col_scopes: List[List[str]] = []
+        pending_hdr_tokens: List[SpatialToken] = []
+
+        for grp in rows_y:
+            grp_s = sorted(grp, key=lambda t: t.cx)
+            joined_low = " ".join(t.text.lower() for t in grp_s)
+
+            if re.search(r"equ[iprnuaewlm]*m[aeo]nt\s*numb", joined_low):
+                pending_hdr_tokens = [
+                    t for t in grp_s if not re.search(r"equ[iprnuaewlm]*m[aeo]nt", t.text, re.I)
+                ]
+                continue
+
+            if "in machine room" in joined_low and any(expand_lift_token_or_range(t.text) for t in grp_s):
+                pending_hdr_tokens.extend(
+                    t for t in grp_s if expand_lift_token_or_range(t.text)
+                )
+                continue
+
+            if re.search(r"\bload\b", joined_low) and re.search(r"\bkn\b", joined_low):
+                kn_toks = sorted([t for t in grp_s if t.text.strip().upper() == "KN"], key=lambda t: t.cx)
+                if kn_toks:
+                    col_centers = [t.cx for t in kn_toks]
+                    col_scopes = []
+                    for c_x in col_centers:
+                        matched_lifts: List[str] = []
+                        for ht in pending_hdr_tokens:
+                            if abs(ht.cx - c_x) <= 0.045 or len(col_centers) == 1:
+                                for lid in expand_lift_token_or_range(ht.text, from_equipment_field=True):
+                                    if lid not in matched_lifts:
+                                        matched_lifts.append(lid)
+                        col_scopes.append(matched_lifts or list(default_elevators))
+                continue
+
+            # Match RM5..RM10, RP1..RP5, Fx/Fy row against active KN columns (or fallback single right col)
+            matched_rule: Optional[Tuple[str, str, str, str]] = None
+            label_tok: Optional[SpatialToken] = None
+            for tok in grp_s:
+                for rule in REACTION_ROW_RULES:
+                    if re.match(rule[3], tok.text.strip(), re.IGNORECASE):
+                        matched_rule = rule
+                        label_tok = tok
+                        break
+                if matched_rule:
+                    break
+
+            if not matched_rule or not label_tok:
+                continue
+
+            canon_key, param_label, _, _ = matched_rule
+            val_toks = [
+                t
+                for t in grp_s
+                if t.cx > label_tok.cx + 0.015 and re.match(r"^[+-]?\d+(?:\.\d+)?$", t.text.strip())
+            ]
+            if not val_toks:
+                continue
+
+            if not col_centers:
+                col_centers = [val_toks[0].cx]
+                col_scopes = [list(default_elevators)]
+
+            for vt in val_toks:
+                nearest_idx = min(range(len(col_centers)), key=lambda i: abs(vt.cx - col_centers[i]))
+                if abs(vt.cx - col_centers[nearest_idx]) > 0.045:
+                    continue
+                scope = col_scopes[nearest_idx] if nearest_idx < len(col_scopes) else list(default_elevators)
+                raw_num = vt.text.strip()
+                num_val = float(raw_num)
+                dedupe = (canon_key, tuple(scope), raw_num)
+                if dedupe in seen_entries:
+                    continue
+                seen_entries.add(dedupe)
+                extracted.append(
+                    {
+                        "parameterName": param_label,
+                        "canonicalKey": canon_key,
+                        "elevatorScope": scope,
+                        "rawValue": f"{raw_num} kN",
+                        "numericValue": num_val,
+                        "unit": "kN",
+                        "sourcePage": page_number,
+                        "sourceRegion": "SPEC_TABLE",
+                        "extractionMethod": extraction_method,
+                        "confidence": 0.92 if extraction_method != "RAPIDOCR_CROP" else 0.85,
+                    }
+                )
 
     return extracted
 
@@ -1124,6 +1455,44 @@ def expand_floor_range_tokens(spec: Optional[str]) -> List[str]:
     return marks
 
 
+def _find_floor_no_headers(tokens: List[SpatialToken]) -> List[SpatialToken]:
+    """
+    Locate 'Floor NO' anchor tokens cleanly, handling cases where RapidOCR splits 'Floor'
+    and 'NO' across stacked boxes or where 'Floor NO' appears beside 'Floor Mark'.
+    """
+    direct = [
+        t
+        for t in tokens
+        if re.search(r"fl[o0][oe]r\s*n[o0]", t.text, re.IGNORECASE)
+        and "landing" not in t.text.lower()
+    ]
+    anchors = list(direct)
+
+    floor_only = [t for t in tokens if re.fullmatch(r"fl[o0][oe]rs?", t.text.strip(), re.I)]
+    no_only = [t for t in tokens if re.fullmatch(r"n[o0]\.?", t.text.strip(), re.I)]
+    for ft in floor_only:
+        if any(abs(ft.cx - a.cx) <= 0.025 and abs(ft.cy - a.cy) <= 0.025 for a in anchors):
+            continue
+        if any(abs(ft.cx - nt.cx) <= 0.025 and abs(ft.cy - nt.cy) <= 0.025 for nt in no_only):
+            anchors.append(ft)
+
+    # Secondary fallback via 'Floor Mark' when 'Floor NO' column header was fragmented by scan noise
+    mark_hdrs = [t for t in tokens if re.search(r"fl[o0][oe]r\s*m[ao]rk", t.text, re.I)]
+    for mt in mark_hdrs:
+        approx_x = mt.x0 - 0.044
+        if not any(abs(approx_x - a.cx) <= 0.032 and abs(mt.cy - a.cy) <= 0.032 for a in anchors):
+            has_col_digits = any(
+                abs(t.cx - approx_x) <= 0.024 and t.cy > mt.cy + 0.01 and re.match(r"^\d{1,3}$", t.text.strip())
+                for t in tokens
+            )
+            if has_col_digits:
+                anchors.append(
+                    SpatialToken(approx_x - 0.01, mt.y0, approx_x + 0.01, mt.y1, "Floor NO", mt.source)
+                )
+
+    return sorted(anchors, key=lambda t: t.cx)
+
+
 def parse_single_floor_chart_strip(
     tokens: List[SpatialToken],
     page_number: int,
@@ -1136,11 +1505,7 @@ def parse_single_floor_chart_strip(
     - Optional Signalization header block (KDS330, LCS4/5/6, LCI4/5/6, FRD, HLI-H, Side A/C ranges)
     - Floor stop grid (Floor NO | Service Floor A/C | Floor Mark | Floor Distance (mm))
     """
-    floor_no_hdrs = [
-        t
-        for t in tokens
-        if re.search(r"floor\s*n[o0]", t.text, re.IGNORECASE)
-    ]
+    floor_no_hdrs = _find_floor_no_headers(tokens)
     if not floor_no_hdrs:
         return None
 
@@ -1193,6 +1558,18 @@ def parse_single_floor_chart_strip(
 
     series = None
     strip_lifts: List[str] = []
+    prefix_hint = ""
+    for dl in default_elevators:
+        if "-" in dl:
+            prefix_hint = dl.split("-", 1)[0]
+            break
+
+    def parse_fc_lifts(txt: str) -> List[str]:
+        norm_txt = txt
+        if prefix_hint:
+            norm_txt = re.sub(r"\b1[1I]-(?=(?:PE|PL|TE|FE)\d)", f"{prefix_hint}-", norm_txt, flags=re.I)
+        return expand_lift_token_or_range(norm_txt)
+
     # Check strictly above/beside header first for strip-specific lift ID (e.g. T1-PE05 or PL01)
     top_strip_tokens = sorted(
         [
@@ -1207,7 +1584,7 @@ def parse_single_floor_chart_strip(
         m_kds = re.search(r"\b(KDS\d{2,3})\b", t.text, re.IGNORECASE)
         if m_kds and not series:
             series = m_kds.group(1).upper()
-        for lift in expand_lift_token_or_range(t.text):
+        for lift in parse_fc_lifts(t.text):
             if lift not in strip_lifts:
                 strip_lifts.append(lift)
 
@@ -1292,14 +1669,22 @@ def parse_single_floor_chart_strip(
         if not unique_rows or abs(r.cy - unique_rows[-1].cy) > 0.0055:
             unique_rows.append(r)
 
-    if not strip_lifts:
-        last_stop_y = unique_rows[-1].cy
-        for t in tokens:
-            if last_stop_y < t.cy <= last_stop_y + 0.04:
-                for lift in expand_lift_token_or_range(t.text):
-                    if lift not in strip_lifts:
-                        strip_lifts.append(lift)
-    if not strip_lifts:
+    # Always check bottom legend directly beneath the stop grid (e.g. "T1-PE01~PE06" on Approved B-8)
+    # so combined charts override any single fixture-caption lift token (e.g. "T1-PE05" on Landing Call header).
+    last_stop_y = unique_rows[-1].cy
+    bottom_lifts: List[str] = []
+    has_bottom_range = False
+    for t in tokens:
+        if last_stop_y + 0.001 < t.cy <= last_stop_y + 0.065:
+            if re.search(r"(?:~|to|\-)\s*(?:[A-Z]{1,4}\d+|\d{1,2})", t.text, re.I):
+                has_bottom_range = True
+            for lift in parse_fc_lifts(t.text):
+                if lift not in bottom_lifts:
+                    bottom_lifts.append(lift)
+
+    if bottom_lifts and (not strip_lifts or len(bottom_lifts) > len(strip_lifts) or has_bottom_range):
+        strip_lifts = bottom_lifts
+    elif not strip_lifts:
         strip_lifts = list(default_elevators)
 
     has_distinct_c_col = col_c_x is not None
@@ -1429,9 +1814,9 @@ def extract_page_structured(
             )
         else:
             used_ocr = True
-            table_box = (0.015, 0.02, 0.34, 0.88)
+            table_box = (0.015, 0.02, 0.48, 0.89)
             table_bgr = render_crop_bgr(
-                page, table_box, rotation_deg, skew_deg, scale=3.0, max_side=2200
+                page, table_box, rotation_deg, skew_deg, scale=3.4, max_side=2600
             )
             table_tokens = ocr_bgr_to_tokens(ocr_engine, table_bgr, region_box=table_box)
             all_tokens.extend(table_tokens)
@@ -1439,7 +1824,47 @@ def extract_page_structured(
                 table_tokens, page_number, default_elevators, "RAPIDOCR_CROP"
             )
 
-    # 2. Floor Charts (supports combined 1 chart/page & multi-chart 2-3 strips/page,
+    # 1B. EN81-20 Authority Clearance Table ("HEADROOM & PIT DIMENSIONS") on A-sheets
+    if sheet_category == "LAYOUT_A_SHEET" or any(
+        "headroom & pit" in t.text.lower() for t in all_tokens
+    ):
+        if has_dense_cad_tokens:
+            auth_method = "CAD_ANNOT_TEXT" if bulk_cad_square else "NATIVE_TEXT"
+            spec_params.extend(
+                parse_authority_clearance_table(native_tokens, page_number, default_elevators, auth_method)
+            )
+        else:
+            used_ocr = True
+            auth_box = (0.73, 0.48, 0.995, 0.82)
+            auth_bgr = render_crop_bgr(
+                page, auth_box, rotation_deg, skew_deg, scale=3.6, max_side=2400
+            )
+            auth_tokens = ocr_bgr_to_tokens(ocr_engine, auth_bgr, region_box=auth_box)
+            all_tokens.extend(auth_tokens)
+            spec_params.extend(
+                parse_authority_clearance_table(auth_tokens, page_number, default_elevators, "RAPIDOCR_CROP")
+            )
+
+    # 1C. Reaction Loads & Guide Rail Force Tables ("MAXIMUM REACTION LOADS") on B-sheets & I-sheets
+    if sheet_category == "LAYOUT_B_SHEET":
+        if has_dense_cad_tokens:
+            rx_method = "CAD_ANNOT_TEXT" if bulk_cad_square else "NATIVE_TEXT"
+            spec_params.extend(
+                parse_reaction_loads_tables(native_tokens, page_number, default_elevators, rx_method)
+            )
+        else:
+            used_ocr = True
+            rx_box = (0.75, 0.34, 0.995, 0.72)
+            rx_bgr = render_crop_bgr(
+                page, rx_box, rotation_deg, skew_deg, scale=3.6, max_side=2400
+            )
+            rx_tokens = ocr_bgr_to_tokens(ocr_engine, rx_bgr, region_box=rx_box)
+            all_tokens.extend(rx_tokens)
+            spec_params.extend(
+                parse_reaction_loads_tables(rx_tokens, page_number, default_elevators, "RAPIDOCR_CROP")
+            )
+
+    # 2. Floor Charts (supports combined 1 chart/page & multi-chart 2-4 strips/page,
     # including scanned B-sheet / I-sheet / G-sheet pages that embed floor-chart strips)
     should_check_floor_chart = (
         sheet_category in ("FLOOR_CHART", "LAYOUT_B_SHEET", "I_SHEET", "G_SHEET")
@@ -1448,12 +1873,7 @@ def extract_page_structured(
     if should_check_floor_chart:
         if has_dense_cad_tokens:
             fc_method = "CAD_ANNOT_TEXT" if bulk_cad_square else "NATIVE_TEXT"
-            hdrs = [
-                t
-                for t in all_tokens
-                if re.search(r"\bfloor\s*n[o0]\b", t.text, re.I)
-                and "landing" not in t.text.lower()
-            ]
+            hdrs = _find_floor_no_headers(all_tokens)
             x_clusters = cluster_1d_centers([h.cx for h in hdrs], gap=0.05)
             for idx, xc in enumerate(x_clusters):
                 left_x = max(0.0, xc - 0.115) if idx == 0 else max(xc - 0.025, (x_clusters[idx - 1] + xc) * 0.5)
@@ -1466,29 +1886,47 @@ def extract_page_structured(
                     floor_charts.append(fc)
         else:
             used_ocr = True
-            coarse_bgr = render_crop_bgr(
-                page, (0.0, 0.0, 1.0, 1.0), rotation_deg, skew_deg, scale=1.9, max_side=1900
-            )
-            coarse_tokens = ocr_bgr_to_tokens(ocr_engine, coarse_bgr)
-            all_tokens.extend(coarse_tokens)
+            if sheet_category in ("FLOOR_CHART", "LAYOUT_B_SHEET"):
+                # Split high-DPI header band into left + right halves to catch all 1..4-up Floor NO headers
+                hdr_tokens: List[SpatialToken] = []
+                for half_box in ((0.01, 0.02, 0.54, 0.14), (0.48, 0.02, 0.99, 0.14)):
+                    h_bgr = render_crop_bgr(
+                        page, half_box, rotation_deg, skew_deg, scale=3.6, max_side=2200
+                    )
+                    hdr_tokens.extend(ocr_bgr_to_tokens(ocr_engine, h_bgr, region_box=half_box))
+                all_tokens.extend(hdr_tokens)
+                hdrs = _find_floor_no_headers(hdr_tokens)
+            else:
+                coarse_bgr = render_crop_bgr(
+                    page, (0.0, 0.0, 1.0, 1.0), rotation_deg, skew_deg, scale=1.9, max_side=1900
+                )
+                coarse_tokens = ocr_bgr_to_tokens(ocr_engine, coarse_bgr)
+                all_tokens.extend(coarse_tokens)
+                hdrs = _find_floor_no_headers(coarse_tokens)
 
-            hdrs = [
-                t
-                for t in coarse_tokens
-                if re.search(r"floor\s*n[o0]", t.text, re.I)
-                and "landing" not in t.text.lower()
-            ]
             x_clusters = cluster_1d_centers([h.cx for h in hdrs], gap=0.05)
             for idx, xc in enumerate(x_clusters):
-                left_x = max(0.0, xc - 0.105) if idx == 0 else max(xc - 0.022, (x_clusters[idx - 1] + xc) * 0.5 + 0.015)
-                right_x = (
-                    min(1.0, xc + 0.13)
-                    if idx + 1 == len(x_clusters)
-                    else min(x_clusters[idx + 1] - 0.010, xc + 0.13)
-                )
+                if idx == 0:
+                    left_x = max(0.0, xc - 0.115)
+                else:
+                    dx_prev = xc - x_clusters[idx - 1]
+                    left_x = (
+                        max(x_clusters[idx - 1] + 0.085, xc - 0.115)
+                        if dx_prev < 0.23
+                        else max(xc - 0.115, (x_clusters[idx - 1] + xc) * 0.5)
+                    )
+                if idx + 1 == len(x_clusters):
+                    right_x = min(1.0, xc + 0.13)
+                else:
+                    dx_next = x_clusters[idx + 1] - xc
+                    right_x = (
+                        min(xc + 0.095, x_clusters[idx + 1] - 0.102)
+                        if dx_next < 0.23
+                        else min(x_clusters[idx + 1] - 0.015, xc + 0.13)
+                    )
                 strip_box = (left_x, 0.02, right_x, 0.84)
                 strip_bgr = render_crop_bgr(
-                    page, strip_box, rotation_deg, skew_deg, scale=3.2, max_side=2400
+                    page, strip_box, rotation_deg, skew_deg, scale=3.6, max_side=2700
                 )
                 strip_tokens = ocr_bgr_to_tokens(ocr_engine, strip_bgr, region_box=strip_box)
                 all_tokens.extend(strip_tokens)
@@ -1508,11 +1946,45 @@ def extract_page_structured(
             all_tokens.extend(ocr_bgr_to_tokens(ocr_engine, full_bgr))
         elif sheet_category == "G_SHEET":
             # Scan remaining right drawing canvas outside the left spec table
-            rest_box = (0.33, 0.02, 0.99, 0.96)
+            rest_box = (0.48, 0.02, 0.99, 0.96)
             rest_bgr = render_crop_bgr(
                 page, rest_box, rotation_deg, skew_deg, scale=2.0, max_side=2000
             )
             all_tokens.extend(ocr_bgr_to_tokens(ocr_engine, rest_bgr, region_box=rest_box))
+        elif sheet_category in ("FLOOR_CHART", "LAYOUT_B_SHEET"):
+            full_bgr = render_crop_bgr(
+                page, (0.0, 0.0, 1.0, 1.0), rotation_deg, skew_deg, scale=2.0, max_side=2000
+            )
+            all_tokens.extend(ocr_bgr_to_tokens(ocr_engine, full_bgr))
+
+    # 3A. Reaction loads relocated onto combined I-sheets (e.g. Approved I-5 p6)
+    if sheet_category == "I_SHEET" and not has_dense_cad_tokens:
+        rx_hints = [
+            t
+            for t in all_tokens
+            if re.search(r"maximum\s*reaction|reaction\s*loads|\brm[5-9]\b|\brm10\b", t.text, re.I)
+        ]
+        if rx_hints:
+            rx_cx = sum(t.cx for t in rx_hints) / len(rx_hints)
+            rx_cy = sum(t.cy for t in rx_hints) / len(rx_hints)
+            i_rx_box = (
+                max(0.02, rx_cx - 0.14),
+                max(0.05, rx_cy - 0.08),
+                min(0.98, rx_cx + 0.18),
+                min(0.95, rx_cy + 0.18),
+            )
+            i_rx_bgr = render_crop_bgr(
+                page, i_rx_box, rotation_deg, skew_deg, scale=4.0, max_side=2400
+            )
+            i_rx_tokens = ocr_bgr_to_tokens(ocr_engine, i_rx_bgr, region_box=i_rx_box)
+            all_tokens.extend(i_rx_tokens)
+            spec_params.extend(
+                parse_reaction_loads_tables(i_rx_tokens, page_number, default_elevators, "RAPIDOCR_CROP")
+            )
+    elif sheet_category == "I_SHEET" and has_dense_cad_tokens:
+        spec_params.extend(
+            parse_reaction_loads_tables(all_tokens, page_number, default_elevators, "NATIVE_TEXT")
+        )
 
     callout_method = (
         "CAD_ANNOT_TEXT"

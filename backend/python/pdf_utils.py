@@ -54,6 +54,46 @@ NON_LIFT_TOKENS = {
 }
 
 
+# Prefixes that belong strictly to product models, code standards, or reaction load tables — NEVER elevator IDs
+ALWAYS_NON_LIFT_PREFIXES = (
+    "RM",
+    "RP",
+    "PT",
+    "PC",
+    "EN",
+    "DN",
+    "CN",
+    "ED",
+    "ON",
+    "NM",
+    "KW",
+    "KM",
+    "KV",
+    "KD",
+    "DR",
+    "PP",
+    "LN",
+    "AM",
+    "HS",
+    "HR",
+    "HV",
+    "HL",
+    "LC",
+    "OP",
+    "PG",
+    "FL",
+    "SH",
+    "PH",
+    "CH",
+    "BB",
+    "DD",
+    "WW",
+    "WD",
+    "LL",
+    "HH",
+)
+
+
 def expand_lift_token_or_range(raw_text: str, from_equipment_field: bool = False) -> List[str]:
     """
     Dynamically discover elevator identifiers and expand ranges such as:
@@ -66,6 +106,9 @@ def expand_lift_token_or_range(raw_text: str, from_equipment_field: bool = False
         return []
 
     cleaned = raw_text.replace("–", "-").replace("—", "-")
+    # Repair common OCR character slips in prefixed lift tags (e.g. "T1-P[01" -> "T1-PE01", "T1-PEO6"/"T1-PED3" -> "T1-PE06"/"T1-PE03")
+    cleaned = re.sub(r"(?<=[A-Z]\d-)P\[(?=\d)", "PE", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r"(?<=[A-Z]\d-PE)[OD](?=\d)", "0", cleaned, flags=re.IGNORECASE)
     found: List[str] = []
 
     def add_unique(val: str) -> None:
@@ -73,6 +116,9 @@ def expand_lift_token_or_range(raw_text: str, from_equipment_field: bool = False
         if not v:
             return
         compact = v.replace("-", "")
+        tail = v.split("-")[-1]
+        if any(re.match(rf"^{pfx}\d+$", tail) for pfx in ALWAYS_NON_LIFT_PREFIXES):
+            return
         if not from_equipment_field and (compact in NON_LIFT_TOKENS or v in NON_LIFT_TOKENS):
             return
         if re.match(r"^(M|P)\d{5,}$", compact):
@@ -97,7 +143,7 @@ def expand_lift_token_or_range(raw_text: str, from_equipment_field: bool = False
         num_right_str = m.group(5)
         if alpha_left != alpha_right:
             continue
-        if alpha_left in {"G", "A", "B", "I", "R", "FL", "FFL", "REV", "SH", "PH", "CH", "PG"}:
+        if alpha_left in {"G", "A", "B", "I", "R", "FL", "FFL", "REV", "SH", "PH", "CH", "PG", "RM", "RP", "PT", "PC", "EN", "DN", "CN", "ON", "ED", "RM"}:
             continue
         start_n = int(num_left_str)
         end_n = int(num_right_str)

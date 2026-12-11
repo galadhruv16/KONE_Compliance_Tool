@@ -775,6 +775,390 @@ describe('GAD-F9 Fleet Normalization, 3-Layer Diff & MS2 Gate Engine', () => {
       assert.strictEqual(hit.slPageNumber, hit.approvedPageNumber);
     }
   });
+
+  it('compares relocated EN81-20 & reaction load tables cross-sheet while keeping M/S/L isolated and surfacing unmatched Approved Hook sheets', () => {
+    const slDisc: GadPageDiscovery[] = [
+      makeDiscoveryPage(1, 'G_SHEET', { sheetCode: 'G-1', elevatorIds: ['T1-PE01'] }),
+      makeDiscoveryPage(11, 'LAYOUT_A_SHEET', { sheetCode: 'A-1', elevatorIds: ['T1-PE01'] }),
+      makeDiscoveryPage(17, 'LAYOUT_B_SHEET', { sheetCode: 'B-1', elevatorIds: ['T1-PE01'] }),
+      makeDiscoveryPage(21, 'CAR_INTERIOR_DRAWING', { sheetCode: 'M-1', elevatorIds: ['T1-PE01'] }),
+    ];
+    const appDisc: GadPageDiscovery[] = [
+      makeDiscoveryPage(1, 'G_SHEET', { sheetCode: 'G-1', elevatorIds: ['T1-PE01'] }),
+      makeDiscoveryPage(6, 'I_SHEET', { sheetCode: 'I-5', elevatorIds: ['T1-PE01'] }),
+      makeDiscoveryPage(7, 'I_SHEET', {
+        sheetCode: 'I-5 Hook Plan',
+        subViews: ['HOOK_TERRACE_PLAN'],
+        elevatorIds: ['T1-PE01'],
+      }),
+      makeDiscoveryPage(8, 'LAYOUT_A_SHEET', { sheetCode: 'A-1', elevatorIds: ['T1-PE01'] }),
+      makeDiscoveryPage(10, 'LAYOUT_B_SHEET', { sheetCode: 'B-1', elevatorIds: ['T1-PE01'] }),
+      makeDiscoveryPage(12, 'COP_DRAWING', { sheetCode: 'S-1', elevatorIds: ['T1-PE01'] }),
+    ];
+
+    const mapping: GadProjectMapping = {
+      version: 1,
+      proposedAt: new Date().toISOString(),
+      locked: true,
+      lockedAt: new Date().toISOString(),
+      elevators: [
+        {
+          elevatorId: 'T1-PE01',
+          slPages: [1, 11, 17, 21],
+          approvedPages: [1, 6, 7, 8, 10, 12],
+          similarToElevatorId: null,
+          status: 'MAPPED',
+        },
+      ],
+      sheetPairs: [
+        {
+          pairId: 'pair-g',
+          pairKind: 'EXACT_MATCH',
+          sheetCategory: 'G_SHEET',
+          label: 'G-1',
+          slPageNumbers: [1],
+          approvedPageNumbers: [1],
+          coveredElevators: ['T1-PE01'],
+          resolutionStatus: 'CONFIRMED',
+          notes: '',
+        },
+        {
+          pairId: 'pair-b',
+          pairKind: 'EXACT_MATCH',
+          sheetCategory: 'LAYOUT_B_SHEET',
+          label: 'B-1',
+          slPageNumbers: [17],
+          approvedPageNumbers: [10],
+          coveredElevators: ['T1-PE01'],
+          resolutionStatus: 'CONFIRMED',
+          notes: '',
+        },
+        {
+          pairId: 'pair-m',
+          pairKind: 'UNMATCHED_SL_SHEET',
+          sheetCategory: 'CAR_INTERIOR_DRAWING',
+          label: 'M-1',
+          slPageNumbers: [21],
+          approvedPageNumbers: [],
+          coveredElevators: ['T1-PE01'],
+          resolutionStatus: 'INTENTIONALLY_OMITTED',
+          notes: 'Skipped M-1 in test',
+        },
+        {
+          pairId: 'pair-hook',
+          pairKind: 'UNMATCHED_APPROVED_SHEET',
+          sheetCategory: 'I_SHEET',
+          label: 'I-5 Hook Plan',
+          slPageNumbers: [],
+          approvedPageNumbers: [7],
+          coveredElevators: ['T1-PE01'],
+          resolutionStatus: 'PROPOSED',
+          notes: 'Standalone Terrace Hook Plan',
+        },
+      ],
+    };
+
+    const extraction: GadProjectExtractionData = {
+      version: 1,
+      mappingVersion: 1,
+      extractedAt: new Date().toISOString(),
+      slPages: [
+        {
+          slot: 'slPdf',
+          pageNumber: 1,
+          sheetCategory: 'G_SHEET',
+          sheetCode: 'G-1',
+          extractionMethod: 'NATIVE_TEXT',
+          specParams: [
+            {
+              parameterName: 'Car mass (K)+Car sling mass (T)',
+              canonicalKey: 'car_mass_k_t',
+              elevatorScope: ['T1-PE01'],
+              rawValue: '3170 kg',
+              numericValue: 3170,
+              unit: 'kg',
+              sourcePage: 1,
+              sourceRegion: 'SPEC_TABLE',
+              extractionMethod: 'NATIVE_TEXT',
+              confidence: 0.96,
+            },
+          ],
+          dimensionCallouts: [],
+          floorCharts: [],
+          digitalAnnotations: [],
+          warnings: [],
+        },
+        {
+          slot: 'slPdf',
+          pageNumber: 11,
+          sheetCategory: 'LAYOUT_A_SHEET',
+          sheetCode: 'A-1',
+          extractionMethod: 'NATIVE_TEXT',
+          specParams: [
+            {
+              parameterName: 'EN81 Clearance 8 (5.2.5.7.1)',
+              canonicalKey: 'en81_row_8',
+              elevatorScope: ['T1-PE01'],
+              rawValue: '3379 mm',
+              numericValue: 3379,
+              unit: 'mm',
+              sourcePage: 11,
+              sourceRegion: 'SPEC_TABLE',
+              extractionMethod: 'NATIVE_TEXT',
+              confidence: 0.92,
+            },
+          ],
+          dimensionCallouts: [],
+          floorCharts: [],
+          digitalAnnotations: [],
+          warnings: [],
+        },
+        {
+          slot: 'slPdf',
+          pageNumber: 17,
+          sheetCategory: 'LAYOUT_B_SHEET',
+          sheetCode: 'B-1',
+          extractionMethod: 'NATIVE_TEXT',
+          specParams: [
+            {
+              parameterName: 'MR Reaction RM5',
+              canonicalKey: 'reaction_mr_rm5',
+              elevatorScope: ['T1-PE01'],
+              rawValue: '41 kN',
+              numericValue: 41,
+              unit: 'kN',
+              sourcePage: 17,
+              sourceRegion: 'SPEC_TABLE',
+              extractionMethod: 'NATIVE_TEXT',
+              confidence: 0.92,
+            },
+          ],
+          dimensionCallouts: [],
+          floorCharts: [],
+          digitalAnnotations: [],
+          warnings: [],
+        },
+        {
+          slot: 'slPdf',
+          pageNumber: 21,
+          sheetCategory: 'CAR_INTERIOR_DRAWING',
+          sheetCode: 'M-1',
+          extractionMethod: 'NATIVE_TEXT',
+          specParams: [
+            {
+              parameterName: '9 Handrail',
+              canonicalKey: 'item_9_handrail',
+              elevatorScope: ['T1-PE01'],
+              rawValue: 'HR61',
+              numericValue: null,
+              unit: null,
+              sourcePage: 21,
+              sourceRegion: 'SPEC_TABLE',
+              extractionMethod: 'NATIVE_TEXT',
+              confidence: 0.92,
+            },
+          ],
+          dimensionCallouts: [],
+          floorCharts: [],
+          digitalAnnotations: [],
+          warnings: [],
+        },
+      ],
+      approvedPages: [
+        {
+          slot: 'approvedPdf',
+          pageNumber: 1,
+          sheetCategory: 'G_SHEET',
+          sheetCode: 'G-1',
+          extractionMethod: 'RAPIDOCR_CROP',
+          specParams: [
+            {
+              parameterName: 'Car mass (K)+Car sling mass (T)',
+              canonicalKey: 'car_mass_k_t',
+              elevatorScope: ['T1-PE01'],
+              rawValue: '3288 kg',
+              numericValue: 3288,
+              unit: 'kg',
+              sourcePage: 1,
+              sourceRegion: 'SPEC_TABLE',
+              extractionMethod: 'RAPIDOCR_CROP',
+              confidence: 0.86,
+            },
+          ],
+          dimensionCallouts: [],
+          floorCharts: [],
+          digitalAnnotations: [],
+          warnings: [],
+        },
+        {
+          slot: 'approvedPdf',
+          pageNumber: 6,
+          sheetCategory: 'I_SHEET',
+          sheetCode: 'I-5',
+          extractionMethod: 'RAPIDOCR_CROP',
+          specParams: [
+            {
+              parameterName: 'MR Reaction RM5',
+              canonicalKey: 'reaction_mr_rm5',
+              elevatorScope: ['T1-PE01'],
+              rawValue: '55 kN',
+              numericValue: 55,
+              unit: 'kN',
+              sourcePage: 6,
+              sourceRegion: 'SPEC_TABLE',
+              extractionMethod: 'RAPIDOCR_CROP',
+              confidence: 0.86,
+            },
+          ],
+          dimensionCallouts: [],
+          floorCharts: [],
+          digitalAnnotations: [],
+          warnings: [],
+        },
+        {
+          slot: 'approvedPdf',
+          pageNumber: 7,
+          sheetCategory: 'I_SHEET',
+          sheetCode: 'I-5 Hook Plan',
+          extractionMethod: 'RAPIDOCR_CROP',
+          specParams: [],
+          dimensionCallouts: [],
+          floorCharts: [],
+          digitalAnnotations: [],
+          warnings: [],
+        },
+        {
+          slot: 'approvedPdf',
+          pageNumber: 8,
+          sheetCategory: 'LAYOUT_A_SHEET',
+          sheetCode: 'A-1',
+          extractionMethod: 'RAPIDOCR_CROP',
+          specParams: [
+            {
+              parameterName: 'EN81 Clearance 8 (5.2.5.7.1)',
+              canonicalKey: 'en81_row_8',
+              elevatorScope: ['T1-PE01'],
+              rawValue: '1229 mm',
+              numericValue: 1229,
+              unit: 'mm',
+              sourcePage: 8,
+              sourceRegion: 'SPEC_TABLE',
+              extractionMethod: 'RAPIDOCR_CROP',
+              confidence: 0.86,
+            },
+          ],
+          dimensionCallouts: [],
+          floorCharts: [],
+          digitalAnnotations: [],
+          warnings: [],
+        },
+        {
+          slot: 'approvedPdf',
+          pageNumber: 10,
+          sheetCategory: 'LAYOUT_B_SHEET',
+          sheetCode: 'B-1',
+          extractionMethod: 'RAPIDOCR_CROP',
+          specParams: [],
+          dimensionCallouts: [],
+          floorCharts: [],
+          digitalAnnotations: [],
+          warnings: [],
+        },
+        {
+          slot: 'approvedPdf',
+          pageNumber: 12,
+          sheetCategory: 'COP_DRAWING',
+          sheetCode: 'S-1',
+          extractionMethod: 'RAPIDOCR_CROP',
+          specParams: [
+            {
+              parameterName: '9 Handrail',
+              canonicalKey: 'item_9_handrail',
+              elevatorScope: ['T1-PE01'],
+              rawValue: 'HR64',
+              numericValue: null,
+              unit: null,
+              sourcePage: 12,
+              sourceRegion: 'SPEC_TABLE',
+              extractionMethod: 'RAPIDOCR_CROP',
+              confidence: 0.86,
+            },
+          ],
+          dimensionCallouts: [],
+          floorCharts: [],
+          digitalAnnotations: [],
+          warnings: [],
+        },
+      ],
+      summary: {
+        extractedAt: new Date().toISOString(),
+        mappingVersion: 1,
+        slPagesExtracted: 4,
+        approvedPagesExtracted: 6,
+        specParamCount: 8,
+        dimensionCalloutCount: 0,
+        floorChartCount: 0,
+        digitalAnnotationCount: 0,
+      },
+    };
+
+    const redlines: GadProjectRedlineData = {
+      version: 1,
+      extractionVersion: 1,
+      huntedAt: new Date().toISOString(),
+      visionReaderMode: 'OFFLINE_OCR',
+      candidates: [],
+      filteredNoise: [],
+      summary: {
+        huntedAt: new Date().toISOString(),
+        visionReaderMode: 'OFFLINE_OCR',
+        pagesScanned: 4,
+        totalCandidates: 0,
+        colorInkCount: 0,
+        crossOutDiffCount: 0,
+        noiseFilteredCount: 0,
+        requiresReviewCount: 0,
+      },
+    };
+
+    const res = runDeterministicComparison({
+      mapping,
+      extraction,
+      redlines,
+      slDiscovery: slDisc,
+      approvedDiscovery: appDisc,
+    });
+
+    const carMassDiff = res.findings.find((f) => f.parameterKey === 'car_mass_k_t');
+    assert.ok(carMassDiff);
+    assert.strictEqual(carMassDiff.classification, 'SUPPLY_LINE_IMPACT');
+
+    // Cross-sheet relocated entities matched even when A-1 was unpaired and RM5 moved B-1 -> I-5
+    const en81Diff = res.findings.find((f) => f.parameterKey === 'en81_row_8');
+    assert.ok(en81Diff);
+    assert.strictEqual(en81Diff.classification, 'SUPPLY_LINE_IMPACT');
+    assert.strictEqual(en81Diff.slPageNumber, 11);
+    assert.strictEqual(en81Diff.approvedPageNumber, 8);
+
+    const rm5Diff = res.findings.find((f) => f.parameterKey === 'reaction_mr_rm5');
+    assert.ok(rm5Diff);
+    assert.strictEqual(rm5Diff.classification, 'REQUIRES_ENGINEERING_REVIEW');
+    assert.strictEqual(rm5Diff.slPageNumber, 17);
+    assert.strictEqual(rm5Diff.approvedPageNumber, 6);
+    assert.strictEqual(rm5Diff.sheetCode, 'B-1 ↔ I-5');
+
+    // M/S/L handrail remains strictly pair-scoped (must NOT compare M-1 against S-1)
+    assert.strictEqual(
+      res.findings.some((f) => f.parameterKey === 'item_9_handrail'),
+      false
+    );
+
+    // Standalone Approved Hook Plan surfaces under REQUIRES_ENGINEERING_REVIEW
+    const unmatchedApp = res.findings.find((f) => f.parameterKey === 'unmatched_approved_sheet');
+    assert.ok(unmatchedApp);
+    assert.strictEqual(unmatchedApp.classification, 'REQUIRES_ENGINEERING_REVIEW');
+    assert.strictEqual(unmatchedApp.approvedPageNumber, 7);
+  });
 });
 
 describe('GAD-F9 Comparison REST API (/api/v1/gads/projects/:id/compare)', () => {

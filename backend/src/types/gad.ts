@@ -47,6 +47,21 @@ export type GadSimilarToRuleType =
   | 'ALL_ELEVATORS_SAME'
   | 'TYPICAL_FOR';
 
+export type GadSubViewTag =
+  | 'TECH_SPEC_TABLE'
+  | 'CAR_SHAFT_SECTION'
+  | 'MACHINE_ROOM_PLAN'
+  | 'SHAFT_OVERVIEW'
+  | 'HOOK_TERRACE_PLAN'
+  | 'AUTHORITY_CLEARANCE_TABLE'
+  | 'BUILDER_PIT_FORCES'
+  | 'BUILDER_GUIDE_RAILS'
+  | 'REACTION_LOADS_MR'
+  | 'REACTION_LOADS_PIT'
+  | 'LANDING_OPENING_VIEW'
+  | 'FLOOR_CHART_SCHEDULE'
+  | 'BRACKET_DETAIL';
+
 export interface GadSimilarToRule {
   rawText: string;
   ruleType: GadSimilarToRuleType;
@@ -64,6 +79,8 @@ export interface GadPageDiscovery {
   towerOrGroupTags: string[];
   equipmentRaw: string | null;
   elevatorIds: string[];
+  contractElevatorIds?: string[];
+  subViews?: GadSubViewTag[];
   similarToRules: GadSimilarToRule[];
   exceptionNotes: string[];
   sourceMethod: 'NATIVE_AND_SHX' | 'RAPIDOCR_REGIONS' | 'HYBRID';

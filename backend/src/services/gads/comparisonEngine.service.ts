@@ -23,6 +23,8 @@ const SUPPLY_LINE_IMPACT_KEYS = new Set<string>([
   'rated_speed',
   'travel',
   'stops_floors',
+  'floors_stops',
+  'accel_rate',
   'car_entrances',
   'landing_door_type',
   'door_width',
@@ -42,12 +44,37 @@ const SUPPLY_LINE_IMPACT_KEYS = new Set<string>([
   'control_system',
   'machine_type',
   'traction_sheave_dia',
+  'undercut_angle',
   'roping_arrangement',
   'suspension_ropes',
   'osg_car',
   'osg_rope_car',
+  'balancing_factor',
+  'car_mass_k_t',
   'main_supply_voltage',
+  'frequency',
+  'riser_fuses',
+  'riser_fuses_lighting',
+  'nominal_line_current',
+  'max_rms_current',
+  'main_fuses',
+  'lighting_fuses',
+  'thermal_losses',
   'motor_output_power',
+  'motor_rpm',
+  'max_starts_per_hour',
+  'short_circuit_mains',
+  'short_circuit_lighting',
+  'en81_row_1',
+  'en81_row_2',
+  'en81_row_3',
+  'en81_row_4',
+  'en81_row_5',
+  'en81_row_6',
+  'en81_row_7',
+  'en81_row_8',
+  'en81_row_9',
+  'en81_row_10',
   'shaft_headroom_sh',
   'pit_depth_ph',
   'car_height_ch',
@@ -562,6 +589,8 @@ export function runDeterministicComparison(input: {
     });
   };
 
+  const comparedPairEntityKeys = new Set<string>();
+
   for (const pair of pairedSheetPairs) {
     const slPairPages = pair.slPageNumbers
       .map((n) => slPagesByNo.get(n))
@@ -611,6 +640,8 @@ export function runDeterministicComparison(input: {
           }
           continue;
         }
+
+        comparedPairEntityKeys.add(`${liftId}|${canonKey}`);
 
         if (!areSpecValuesEquivalent(canonKey, slParam, appParam)) {
           const cls = classifySpecKeyMs2(canonKey);
@@ -672,6 +703,61 @@ export function runDeterministicComparison(input: {
     }
   }
 
+  // Cross-sheet comparison for relocatable engineering/structural tables (EN81 clearances,
+  // MR/Pit reaction loads, Guide Rail forces) that may move between B-sheets and I-sheets,
+  // while keeping M/S/L hardware and callout checks strictly scoped within each mapped pair.
+  const isRelocatableEntityKey = (key: string): boolean =>
+    key.startsWith('en81_row_') ||
+    key.startsWith('reaction_mr_') ||
+    key.startsWith('reaction_pit_') ||
+    key.startsWith('guide_rail_');
+
+  if (pairedSheetPairs.length > 0) {
+    for (const liftId of hydratedElevators) {
+      const inheritedFrom = inheritanceMap.get(liftId) ?? null;
+      const slAllSpecs = collectSpecMapForLift(extraction.slPages, liftId, inheritedFrom);
+      const appAllSpecs = collectSpecMapForLift(extraction.approvedPages, liftId, inheritedFrom);
+
+      for (const [canonKey, slParam] of slAllSpecs.entries()) {
+        if (!isRelocatableEntityKey(canonKey)) continue;
+        if (comparedPairEntityKeys.has(`${liftId}|${canonKey}`)) continue;
+
+        const appParam = appAllSpecs.get(canonKey);
+        if (!appParam) continue;
+
+        if (!areSpecValuesEquivalent(canonKey, slParam, appParam)) {
+          const slPg = slPagesByNo.get(slParam.sourcePage);
+          const appPg = appPagesByNo.get(appParam.sourcePage);
+          const crossSheetCode =
+            slPg?.sheetCode && appPg?.sheetCode && slPg.sheetCode !== appPg.sheetCode
+              ? `${slPg.sheetCode} ↔ ${appPg.sheetCode}`
+              : (appPg?.sheetCode ?? slPg?.sheetCode ?? null);
+          const cls = classifySpecKeyMs2(canonKey);
+          pushSpecBucket(
+            `relocated|${canonKey}|${slParam.sourcePage}|${appParam.sourcePage}|${slParam.rawValue}|${appParam.rawValue}`,
+            {
+              liftId,
+              inheritedFrom,
+              sheetCategory: appPg?.sheetCategory ?? slPg?.sheetCategory ?? 'LAYOUT_B_SHEET',
+              sheetCode: crossSheetCode,
+              slPageNumber: slParam.sourcePage,
+              approvedPageNumber: appParam.sourcePage,
+              parameterKey: canonKey,
+              title: `${slParam.parameterName} Mismatch`,
+              slValue: slParam.rawValue,
+              approvedValue: appParam.rawValue,
+              classification: cls,
+              rationale:
+                cls === 'SUPPLY_LINE_IMPACT'
+                  ? `${slParam.parameterName} changed from "${slParam.rawValue}" (SL p${slParam.sourcePage}${slPg?.sheetCode ? ` ${slPg.sheetCode}` : ''}) to "${appParam.rawValue}" (Approved p${appParam.sourcePage}${appPg?.sheetCode ? ` ${appPg.sheetCode}` : ''}), impacting factory specification.`
+                  : `${slParam.parameterName} differs between SL p${slParam.sourcePage}${slPg?.sheetCode ? ` ${slPg.sheetCode}` : ''} ("${slParam.rawValue}") and relocated Approved table on p${appParam.sourcePage}${appPg?.sheetCode ? ` ${appPg.sheetCode}` : ''} ("${appParam.rawValue}"); verify engineering impact.`,
+            }
+          );
+        }
+      }
+    }
+  }
+
   // Fallback for elevators without paired G/I sheets (e.g. partial mapping or cross-sheet G-sheet Similar-To)
   if (pairedSheetPairs.length === 0) {
     for (const liftId of hydratedElevators) {
@@ -720,7 +806,7 @@ export function runDeterministicComparison(input: {
 
   findings.push(...Array.from(specDiffBuckets.values()));
 
-  // Layer 3A: Unmatched SL sheets flagged missing (DEC-011)
+  // Layer 3A: Unmatched SL / Customer-Approved sheets flagged for review (DEC-011)
   for (const pair of mapping.sheetPairs) {
     if (pair.pairKind === 'UNMATCHED_SL_SHEET' && pair.resolutionStatus === 'FLAGGED_MISSING') {
       findings.push({
@@ -738,6 +824,30 @@ export function runDeterministicComparison(input: {
         approvedValue: 'Missing from Customer-Approved PDF',
         rationale:
           'Supply-Line sheet has no paired Customer-Approved drawing; flagged for MS2 review (DEC-011).',
+        slCropFilename: null,
+        approvedCropFilename: null,
+        similarToExpanded: false,
+        signOff: null,
+      });
+    } else if (
+      pair.pairKind === 'UNMATCHED_APPROVED_SHEET' &&
+      pair.resolutionStatus !== 'INTENTIONALLY_OMITTED'
+    ) {
+      findings.push({
+        findingId: `unmatched-${pair.pairId}`,
+        layer: 'MARKUP_OR_COVERAGE',
+        classification: 'REQUIRES_ENGINEERING_REVIEW',
+        elevatorIds: pair.coveredElevators.length > 0 ? pair.coveredElevators : hydratedElevators,
+        sheetCategory: pair.sheetCategory,
+        sheetCode: pair.label,
+        slPageNumber: null,
+        approvedPageNumber: pair.approvedPageNumbers[0] ?? null,
+        parameterKey: 'unmatched_approved_sheet',
+        title: `Unmatched Customer-Approved Sheet (${pair.label})`,
+        slValue: 'Absent from Supply-Line PDF',
+        approvedValue: `Approved Page(s) ${pair.approvedPageNumbers.join(', ')}`,
+        rationale:
+          'Customer-Approved sheet has no corresponding Supply-Line sheet (e.g. standalone Terrace/Hook plan or extra detail); verify scope at MS2 (DEC-011).',
         slCropFilename: null,
         approvedCropFilename: null,
         similarToExpanded: false,
