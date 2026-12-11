@@ -1,54 +1,173 @@
-# KONE TDS–KTOC & Drawing Compliance Tool
+# KONE Compliance Tool (TDS–KTOC & Compare GADs)
 
-Internal, strictly offline compliance-assistance tool for verifying KONE elevator engineering documents:
+Internal, strictly offline engineering compliance and Milestone 2 (`MS2`) verification workbench for KONE elevator documentation.
 
-1. **TDS ↔ KTOC Order Form (`Branch A` — Implemented):** Compare Customer Excel TDS workbooks against KONE KTOC order PDFs (`/ktoc-tds`).
-2. **Compare GADs (`Branch B` — Implemented):** Supply-Line Drawing (VariPDM) ↔ Customer-Approved Drawing comparison inside isolated local project workspaces (`/gads`), supporting `G`/`I`/`A`/`B`/`M`/`S`/`L`/Floor-Chart sheets, `"Similar To"` fleet hydration, 2600px Hi-Res side-by-side proof zoom, template-aligned red-pen & cross-out hunting, MS2 Release Gate sign-offs, and 4-sheet Excel / CSV export.
-3. **KTOC ↔ AutoCAD Group PDFs (`Branch C` — Future / Deferred):** Verify system-generated AutoCAD group drawing PDFs against KTOC specifications.
+From the root landing selector (`/` — *"What do you want to do?"*), engineers can launch either active workflow branch:
 
-## Architecture & Security Policy
+1. **Branch A — Compare KTOC Document with TDS (`/ktoc-tds`):** Stateless specification checker comparing a Customer Excel Technical Data Sheet (`.xlsx` / `.xls`) against a KONE ERP KTOC order form (`.pdf`).
+2. **Branch B — Compare GADs (`/gads`):** End-to-end visual and structured comparison between a compiled **Supply-Line Drawing PDF** (VariPDM vector strokes / AutoCAD SHX / text) and a **Customer-Approved Drawing PDF** (native text, Adobe markups, or scanned red-pen PDFs) inside isolated local project workspaces (`backend/workspaces/<projectId>/`).
+3. **Branch C — KTOC ↔ AutoCAD Group PDFs *(Deferred / Future Phase 9)*:** Direct KTOC-to-AutoCAD drawing verification, deferred until Branch B validation is complete.
 
-- **100% Local & Offline:** Zero third-party cloud APIs (no Groq SDK, Gemini, OpenAI, or cloud OCR). Built to run on standard CPU-only workstations without a dedicated GPU.
-- **Modular Monolith:**
-  - [`AGENTS.md`](AGENTS.md): Mandatory operating guide, tools, and guardrails for AI agents and contributors.
-  - [`CHANGELOG.md`](CHANGELOG.md): Full step-by-step development log.
-  - `Docs/` *(Local-only, gitignored)*: Private architecture, PRD, API design, security, logging, testing, domain rules, and decision logs.
-  - `backend/`: Node.js, Express, and TypeScript API server (`backend/python/`: offline PyMuPDF + OpenCV + RapidOCR + ONNX Runtime worker pipeline).
-  - `frontend/`: React, TypeScript, and Vite single-page application.
+---
 
-## Prerequisites
+## Key Features
 
-- Node.js v22+ (tested on Node v22.14.0; required for `--env-file-if-exists=.env`)
-- npm v10+
-- Python 3.10+ (tested on Python 3.13; used to auto-provision `backend/python/.venv` if missing)
+### Branch A — TDS ↔ KTOC Compliance Checker (`/ktoc-tds`)
+- Dynamic multi-elevator sheet/column discovery from arbitrary customer Excel workbooks and KONE KTOC PDFs (`50 MB` upload cap per file, magic-byte validated).
+- Deterministic unit normalization and exact numeric equality checks (rejecting ranges, ambiguous aliases, and unverified units into `REVIEW_REQUIRED` / `NOT_COMPARABLE`).
+- Offline alias resolution (`MockGroqProvider` deterministic token normalizer — zero external LLM/API calls) and CSV discrepancy export with Excel cell and PDF page/column provenance.
 
-## Quick Start (One Command from Root)
+### Branch B — Compare GADs Workspace Pipeline (`/gads`)
+1. **Isolated Workspaces & Dual PDF Ingestion (`100 MB`/file):** Per-project local directories (`files/`, `pages/`, `crops/`, `reports/`) storing state cleanly without an external database server.
+2. **Scan Normalization & Admin-Page Triage (`page_triage.py`):** OpenCV automatic `90°` / `180°` / `270°` rotation and skew correction, blank/cover/email/submittal page filtering into a manual override tray, and normalized preview rendering.
+3. **Sheet Classification & Scoped Lift Discovery (`sheet_discovery.py`):**
+   - Extracts title-block metadata from `AutoCAD SHX Text`, VariPDM vector strokes, and multi-region `RapidOCR` (with CLAHE fallback for faint scans).
+   - Classifies `G_SHEET`, `I_SHEET`, `LAYOUT_A_SHEET`, `LAYOUT_B_SHEET`, `FLOOR_CHART`, `LANDING_DRAWING` (`L`), `CAR_INTERIOR_DRAWING` (`S`), `COP_DRAWING` (`M`), and semantic sub-views (`MACHINE_ROOM_PLAN`, `SHAFT_OVERVIEW`, `HOOK_TERRACE_PLAN`, `LANDING_OPENING_VIEW`, `CAR_SHAFT_SECTION`, etc.).
+   - Separates view-owner lifts from contract title-block lift ranges (`contractElevatorIds`), ignores non-lift prefixes (`RM`, `RP`, `EN`, etc.), and detects `"Similar To"` / `"Similar Elevator Of"` / `"MIRROR"` rules.
+4. **Interactive Elevator & Document Mapping Gate (`mappingProposal.service.ts`):**
+   - Proposes N-to-1 split `G_SHEET` merges, 1-to-N `"Similar To"` links, combined/split Floor Chart links, `I_SHEET` sub-view pairings, and co-hosted `B-sheet` / `Floor Chart` links while surfacing `UNMATCHED_SL_SHEET` and `UNMATCHED_APPROVED_SHEET` pages for explicit human confirmation before locking `mapping.json`.
+5. **Structured CAD Spec & Schedule Extraction (`spec_extractor.py`):**
+   - Neighbor-bounded multi-column `G_SHEET` spec table parser (`TECHNICAL SPECIFICATION FOR ELEVATOR`) preventing column bleed across grouped lifts.
+   - `EN81-20` `HEADROOM & PIT DIMENSIONS` parser (`en81_row_1`..`en81_row_10`), relocated `MAXIMUM REACTION LOADS` (`RM5..RM10` MR & `RP1..RP5` Pit) and `Guide Rail Force` parsers across `B`-sheets and `I`-sheets, `M`/`S`/`L` 4x OCR `"DESCRIPTION OF ITEMS"` tables, geometric `COP Position` (`Center` / `Left` / `Right`), and 1-to-4-strip normalized `FloorChartMatrix` schedules.
+   - Native Adobe PDF markup extraction (`FreeText`, `Ink`, `Highlight`, `StrikeOut`, etc.) with nearest CAD text context.
+6. **Template-Aligned Redline Hunting (`redline_hunter.py` & `workspace.store.ts`):**
+   - Masks static CAD frames, axis grid bubbles (`X3`, `Y4`), and client approval stamps (`L&T`, `LODHA`, `DMS`, circular seals).
+   - Combines OpenCV HSV colored-ink segmentation (`RED`, `BLUE`, `MAGENTA`, `HIGHLIGHTER`) with multi-scale whole-sheet SL template alignment (`find_aligned_sl_box`), aligned residual checkmark suppression (`✓`), lift-overlap `N × M` narrowing, and IoU deduplication (`deduplicateRedlineCandidates`) to produce context-padded paired crops enriched by offline `OfflineRapidOcrVisionReader`.
+7. **Deterministic MS2 Gate, 500% Hi-Res Viewer & Checklist Export (`comparisonEngine.service.ts`, `checklistExport.service.ts`):**
+   - Hydrates `"Similar To"` fleets with per-lift overrides, keeps `M`/`S`/`L` comparisons strictly sheet-pair-scoped, compares relocatable structural/clearance entities (`en81_row_*`, `reaction_*`, `guide_rail_*`) cross-sheet with exact source-page links, and classifies findings strictly into `SUPPLY_LINE_IMPACT` (blocks MS2), `LOCAL_CONSTRUCTION_ONLY`, or `REQUIRES_ENGINEERING_REVIEW`.
+   - Frontend dashboard supports per-lift / per-layer / classification filtering, interactive stop-by-stop Floor-Chart diff matrices, synced **100%–500% 2600px Hi-Res Proof Viewer** (`?variant=hires`), persistent engineer sign-off overrides (`results.json`), and **4-sheet Excel (`.xlsx`)** / **CSV** exports.
 
-Run from the repository root (`KONE_Compliance_Tool/`):
+---
 
-```bash
-npm start
+## Architecture, Privacy & Safety Policy
+
+- **100% Local & CPU-Only Offline Execution:** Zero external LLM, cloud OCR, or network API calls (`OfflineRapidOcrVisionReader`, offline `MockGroqProvider`). Designed to run cleanly on standard CPU-only workstations.
+- **Fail-Loudly Safety Policy:** Ambiguous mappings, failed OCR, unmatched drawings, or unmapped parameter changes never auto-clear as matches; they block under `REVIEW_REQUIRED` / `REQUIRES_ENGINEERING_REVIEW`.
+- **Private Data Exclusion:** Local engineering docs (`Docs/`), project workspaces (`backend/workspaces/`), uploaded files (`uploads/`), `.env*` secrets, and `.pdf`/`.xlsx`/`.csv`/`.pptx`/`.dwg` fixtures are gitignored and never tracked in version control.
+
+---
+
+## Repository Structure
+
+```text
+KONE_Compliance_Tool/
+├── AGENTS.md                        # Mandatory AI coding agent & contributor rules
+├── CHANGELOG.md                     # Detailed milestone, bug-fix & verification log
+├── package.json                     # Root runner scripts (setup, start, dev, build, test)
+├── scripts/
+│   └── bootstrap.mjs                # Auto-provisions npm deps, .env, Python .venv & spawns apps
+├── backend/
+│   ├── .env.example                 # Default PORT=5050, NODE_ENV, LOG_LEVEL, CORS_ORIGIN
+│   ├── python/
+│   │   ├── requirements.txt         # pymupdf, opencv-python-headless, numpy, rapidocr, onnxruntime
+│   │   ├── pdf_utils.py             # Shared PDF/image rotation, deskew & lift token helpers
+│   │   ├── pdf_inventory.py         # Encoding detection & raw thumbnail rendering
+│   │   ├── page_triage.py           # Scan orientation normalization & admin-page filtering
+│   │   ├── sheet_discovery.py       # Sheet classification, sub-views & Similar-To discovery
+│   │   ├── spec_extractor.py        # Multi-col G-specs, EN81, Reactions, Floor Charts, M/S/L tables
+│   │   └── redline_hunter.py        # HSV ink, noise masking, template alignment & proof crops
+│   ├── src/
+│   │   ├── app.ts / server.ts       # Express server (:5050), CORS, error & upload middleware
+│   │   ├── types/gad.ts             # Canonical GAD discovery, mapping, extraction & MS2 types
+│   │   ├── routes/                  # health.routes.ts, compliance.routes.ts, gadWorkspaces.routes.ts
+│   │   ├── controllers/             # Zod validation & structured REST responses
+│   │   ├── engine/ / parsers/       # Branch A Excel/PDF parsers & deterministic compliance engine
+│   │   └── services/gads/           # Mapping proposal, comparison engine, store, export & workers
+│   └── tests/                       # Node test suite (12 test files / 17 suites / 47 tests)
+└── frontend/
+    └── src/
+        ├── App.tsx                  # Client routes: /, /gads, /gads/projects/:id, /ktoc-tds
+        ├── pages/                   # ModeSelectorPage, GadWorkspacesPage, GadProjectDetailPage,
+        │                            # LandingPage, ResultsDashboard
+        ├── components/              # GadMappingWorkbench, GadExtractionSummaryPanel,
+        │                            # GadRedlineGalleryPanel, GadMs2DashboardPanel,
+        │                            # HighResProofViewerModal, ProcessingModal, AppHeader
+        └── services/gadApi.ts       # Typed Branch B API client
 ```
 
-This single command automatically:
-1. Verifies Node.js v22+ and creates `backend/.env` from `backend/.env.example` if missing.
-2. Installs any missing `backend/` and `frontend/` npm dependencies.
-3. Creates and populates `backend/python/.venv` from `backend/python/requirements.txt` if missing.
-4. Builds `backend/` TypeScript into `backend/dist/` and launches **both** the Backend API (`http://localhost:5050`) and Frontend UI (`http://localhost:3030`) with prefixed logs and unified `Ctrl+C` shutdown.
+---
 
-Additional root commands:
-- `npm run dev` — Setup + start both servers in hot-reload watch mode (`tsx watch` + Vite).
-- `npm run setup` — Run environment, npm, and Python `.venv` setup checks without starting servers.
-- `npm run build` — Build both backend and frontend bundles.
-- `npm test` — Run all backend automated tests.
+## Prerequisites & Environment Setup
 
-## Verification Commands
+### System Prerequisites
+- **Node.js:** `>= 22.0.0` (required for `--env-file-if-exists=.env` and built-in `node --test`)
+- **npm:** `>= 10.0.0`
+- **Python:** `3.10+` (used automatically to create `backend/python/.venv`)
 
-### Backend
-- Run tests: `npm test`
-- Type-check and build: `npm run build`
-- Start compiled production server: `npm start`
+### Environment Variables
+If `backend/.env` does not exist yet, `npm start` / `npm run setup` copies [`backend/.env.example`](backend/.env.example) automatically:
 
-### Frontend
-- Type-check and build: `npm run build`
-- Preview production build: `npm run preview`
+```env
+PORT=5050
+NODE_ENV=development
+LOG_LEVEL=info
+CORS_ORIGIN=http://localhost:3030
+```
+
+---
+
+## Quick Start & Workspace Commands
+
+Run all commands from the repository root (`KONE_Compliance_Tool/`):
+
+```bash
+# 1. One-command setup, build & start (recommended)
+# Creates backend/.env, installs npm deps, provisions backend/python/.venv,
+# compiles backend (tsc) + frontend (Vite), and starts both servers:
+#   - Backend API: http://localhost:5050
+#   - Frontend UI: http://localhost:3030
+npm start
+
+# 2. Hot-reload development mode (tsx watch backend + Vite dev frontend)
+npm run dev
+
+# 3. Provision environment, npm packages, and Python .venv without starting servers
+npm run setup
+
+# 4. Type-check and build both backend (tsc) and frontend (tsc -b && vite build)
+npm run build
+
+# 5. Run all backend automated tests (unit, Python worker & REST API integration)
+npm test
+```
+
+---
+
+## REST API Overview (`/api/v1`)
+
+| Method & Path | Purpose |
+|---|---|
+| `GET /api/v1/health` | Service health check & correlation ID verification |
+| `POST /api/v1/compliance/compare` | **Branch A:** Compare `tdsFile` (`.xlsx`/`.xls`) vs. `ktocFile` (`.pdf`) |
+| `GET/POST/DELETE /api/v1/gads/projects` | **Branch B:** Create, list, fetch, or delete isolated GAD workspaces |
+| `POST /api/v1/gads/projects/:id/files` | Upload `slPdf` & `approvedPdf` compiled PDFs and run PyMuPDF inventory |
+| `POST /api/v1/gads/projects/:id/triage` | Auto-rotate/deskew scans and classify admin pages vs. CAD sheets |
+| `PATCH /api/v1/gads/projects/:id/triage` | Override triage skip state or manual rotation angle per page |
+| `POST /api/v1/gads/projects/:id/discover` | Classify sheets, `subViews`, lifts, exceptions, and `"Similar To"` rules |
+| `POST /api/v1/gads/projects/:id/mapping/propose` | Auto-propose elevator & sheet pairs (`mapping.json` draft) |
+| `GET/PUT /api/v1/gads/projects/:id/mapping` | Inspect, edit, and lock the `mapping.json` Mapping Gate |
+| `POST/GET /api/v1/gads/projects/:id/extract` / `extraction` | Run or read spec, EN81-20, reaction & Floor-Chart extraction |
+| `POST /api/v1/gads/projects/:id/redlines/hunt` | Run OpenCV/RapidOCR redline hunting & aligned crop generation |
+| `GET /api/v1/gads/projects/:id/redlines` | Fetch deduplicated redline candidates & filtered noise summary |
+| `GET /api/v1/gads/projects/:id/crops/:file` | Serve paired SL/Approved visual proof crop PNGs |
+| `GET /api/v1/gads/projects/:id/files/:slot/pages/:n/thumbnail` | Serve raw, normalized, or `?variant=hires` (2600px cached) page PNG |
+| `POST /api/v1/gads/projects/:id/compare` | Run 3-layer deterministic diff & compute MS2 Gate verdict |
+| `GET /api/v1/gads/projects/:id/results` | Fetch persisted `results.json` findings, Floor-Chart diff & verdict |
+| `PATCH /api/v1/gads/projects/:id/findings/:fid/sign-off` | Persist engineer MS2 sign-off decision & recalculate verdict |
+| `GET /api/v1/gads/projects/:id/export?format=xlsx\|csv` | Export 4-sheet MS2 Red-Pen Checklist workbook or CSV |
+
+---
+
+## Tech Stack
+
+- **Backend:** Node.js `>=22`, Express `^4.21.2`, TypeScript `^5.7.2`, Zod `^4.6.7`, Multer `^2.5.0`, ExcelJS `^4.4.0`, `pdf-parse` `^2.4.5`, Node built-in `node --test` + `tsx` + Supertest
+- **Frontend:** React `^18.3.1`, TypeScript `^5.7.2`, Vite `^6.0.7`
+- **Python CV / OCR Worker (`backend/python/.venv`):** PyMuPDF (`>=1.25.0,<1.27.0`), OpenCV Headless (`>=4.10.0,<4.13.0`), NumPy (`>=2.0.0,<2.4.0`), RapidOCR (`>=3.4.0,<4.0.0`), ONNX Runtime (`>=1.20.0,<1.35.0`)
+
+---
+
+## Verification Status
+
+- **`npm run build`:** Backend TypeScript (`tsc`) and Frontend (`tsc -b && vite build`) pass cleanly.
+- **`npm test`:** **`47 / 47` tests passing across `17 / 17` suites** in `12` test files (`fail 0`, `skipped 0`), covering both Branch A (`TDS ↔ KTOC`) and Branch B (`Compare GADs` Stages 1–3).
+- **Development Log:** See [`CHANGELOG.md`](CHANGELOG.md) for the complete chronological change history.
