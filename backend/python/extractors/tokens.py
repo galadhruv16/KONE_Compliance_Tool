@@ -1,6 +1,7 @@
 import re
 from typing import Any, Dict, List, Optional, Tuple
 
+import cv2
 import fitz  # PyMuPDF
 import numpy as np
 
@@ -86,7 +87,7 @@ def parse_numeric_and_unit(raw: str) -> Tuple[Optional[float], Optional[str]]:
     cleaned = re.sub(r"^B(?=\d+\s*°)", "8", cleaned)
     cleaned = re.sub(r"(?<=\d)O(?=\s*(?:°|mm|kg|kW|A|rpm|Hz)\b)", "0", cleaned)
     m = re.match(
-        r"^([+-]?\d+(?:\.\d+)?)\s*(°|deg|mm|m/s2|m/s²|m/s|kg|kW|kA|KA|kN|rpm|Hz|V|A|%)?",
+        r"^([+-]?\d+(?:\.\d+)?)\s*(°|deg|mm|m/s2|m/s²|m/s|m2|m²|kg|kW|kA|KA|kN|rpm|Hz|V|A|%)?",
         cleaned,
         re.IGNORECASE,
     )
@@ -268,6 +269,7 @@ def ocr_bgr_to_tokens(
     engine: Any,
     bgr: np.ndarray,
     region_box: Tuple[float, float, float, float] = (0.0, 0.0, 1.0, 1.0),
+    source_tag: str = "RAPIDOCR_CROP",
 ) -> List[SpatialToken]:
     out = engine(bgr)
     boxes = getattr(out, "boxes", None)
@@ -289,5 +291,107 @@ def ocr_bgr_to_tokens(
         x1 = region_box[0] + max(xs) * rw
         y0 = region_box[1] + min(ys) * rh
         y1 = region_box[1] + max(ys) * rh
-        tokens.append(SpatialToken(x0, y0, x1, y1, txt, "RAPIDOCR_CROP"))
+        tokens.append(SpatialToken(x0, y0, x1, y1, txt, source_tag))
     return tokens
+
+
+def _filter_horizontal_tokens(
+    tokens: List[SpatialToken],
+    img_w: int,
+    img_h: int,
+    region_box: Tuple[float, float, float, float],
+) -> List[SpatialToken]:
+    """Keep only upright horizontal text boxes (or <=2 char square markers), dropping vertical text garble."""
+    rw = max(region_box[2] - region_box[0], 1e-6)
+    rh = max(region_box[3] - region_box[1], 1e-6)
+    kept: List[SpatialToken] = []
+    for tok in tokens:
+        box_w_px = ((tok.x1 - tok.x0) / rw) * img_w
+        box_h_px = ((tok.y1 - tok.y0) / rh) * img_h
+        if box_w_px >= box_h_px * 0.80 or len(tok.text.strip()) <= 2:
+            kept.append(tok)
+    return kept
+
+
+def ocr_bgr_dual_orientation(
+    engine: Any,
+    bgr: np.ndarray,
+    region_box: Tuple[float, float, float, float] = (0.0, 0.0, 1.0, 1.0),
+) -> List[SpatialToken]:
+    """
+    Run orientation-aware RapidOCR:
+    1. Upright 0-deg pass keeping horizontal boxes (eliminating garbled vertical text like 260CH / 455PH).
+    2. 90-deg CW pass reading vertical CAD dimension strings upright, mapped back to upright page coords.
+    """
+    h, w = bgr.shape[:2]
+    rw = region_box[2] - region_box[0]
+    rh = region_box[3] - region_box[1]
+
+    raw_0 = ocr_bgr_to_tokens(engine, bgr, region_box=region_box, source_tag="RAPIDOCR_CROP")
+    kept_0 = _filter_horizontal_tokens(raw_0, w, h, region_box)
+
+    rot_bgr = rotate_bgr_clockwise(bgr, 90)
+    rot_h, rot_w = rot_bgr.shape[:2]
+    raw_90 = ocr_bgr_to_tokens(
+        engine, rot_bgr, region_box=(0.0, 0.0, 1.0, 1.0), source_tag="RAPIDOCR_90"
+    )
+    horiz_90 = _filter_horizontal_tokens(raw_90, rot_w, rot_h, (0.0, 0.0, 1.0, 1.0))
+
+    combined = list(kept_0)
+    for rt in horiz_90:
+        if len(rt.text.strip()) <= 1:
+            continue
+        ux0 = region_box[0] + rt.y0 * rw
+        ux1 = region_box[0] + rt.y1 * rw
+        uy0 = region_box[1] + (1.0 - rt.x1) * rh
+        uy1 = region_box[1] + (1.0 - rt.x0) * rh
+        mapped = SpatialToken(
+            max(0.0, min(1.0, ux0)),
+            max(0.0, min(1.0, uy0)),
+            max(0.0, min(1.0, ux1)),
+            max(0.0, min(1.0, uy1)),
+            rt.text,
+            "RAPIDOCR_90",
+        )
+        is_dup = any(
+            abs(mapped.cx - ex.cx) <= 0.025
+            and abs(mapped.cy - ex.cy) <= 0.025
+            and mapped.text.upper() == ex.text.upper()
+            for ex in combined
+        )
+        if not is_dup:
+            combined.append(mapped)
+
+    return combined
+
+
+def recrop_verify_token(
+    page: fitz.Page,
+    norm_rect: Tuple[float, float, float, float],
+    rotation_deg: int,
+    skew_deg: float,
+    ocr_engine: Any,
+    try_vertical: bool = True,
+    pad: float = 0.025,
+) -> List[SpatialToken]:
+    """
+    Re-crop a tight region around an uncertain callout at 4.5x DPI + mild CLAHE
+    contrast enhancement, trying 0-deg (and optionally 90-deg CW) OCR.
+    """
+    crop_box = (
+        max(0.0, norm_rect[0] - pad),
+        max(0.0, norm_rect[1] - pad),
+        min(1.0, norm_rect[2] + pad),
+        min(1.0, norm_rect[3] + pad),
+    )
+    bgr = render_crop_bgr(page, crop_box, rotation_deg, skew_deg, scale=4.5, max_side=1600)
+    lab = cv2.cvtColor(bgr, cv2.COLOR_BGR2LAB)
+    l_ch, a_ch, b_ch = cv2.split(lab)
+    l_eq = cv2.createCLAHE(clipLimit=1.8, tileGridSize=(8, 8)).apply(l_ch)
+    enhanced = cv2.cvtColor(cv2.merge([l_eq, a_ch, b_ch]), cv2.COLOR_LAB2BGR)
+
+    if try_vertical:
+        return ocr_bgr_dual_orientation(ocr_engine, enhanced, region_box=crop_box)
+    h, w = enhanced.shape[:2]
+    toks = ocr_bgr_to_tokens(ocr_engine, enhanced, region_box=crop_box, source_tag="RAPIDOCR_RECROP")
+    return _filter_horizontal_tokens(toks, w, h, crop_box)

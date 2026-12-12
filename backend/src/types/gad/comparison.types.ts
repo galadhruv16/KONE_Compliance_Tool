@@ -45,6 +45,7 @@ export interface GadComparisonFinding {
   rationale: string;
   slCropFilename: string | null;
   approvedCropFilename: string | null;
+  locationLabel?: string | null;
   similarToExpanded: boolean;
   signOff: GadEngineerSignOff | null;
 }
@@ -72,8 +73,64 @@ export interface GadElevatorFloorDiffMatrix {
   approvedSourcePage: number | null;
   totalStopsSl: number;
   totalStopsApproved: number;
+  travelSumMmSl?: number | null;
+  travelSumMmApproved?: number | null;
+  gSheetTravelMmSl?: number | null;
+  gSheetTravelMmApproved?: number | null;
   diffCount: number;
   rows: GadFloorDiffCell[];
+}
+
+export type GadTableRowSection = 'G_SHEET_CORE' | 'STRUCTURAL_DIM' | 'MSL_ITEMS';
+
+export type GadTableRowStatus = 'MATCH' | 'MISMATCH' | 'VERIFY' | 'MISSING';
+
+export type GadRowVerifyDecision =
+  | 'CONFIRMED_MATCH_OCR_CORRECTED'
+  | 'CONFIRMED_SL_IMPACT'
+  | 'CONFIRMED_LOCAL_ONLY';
+
+export interface GadRowVerificationOverride {
+  decision: GadRowVerifyDecision;
+  correctedSlValue: string | null;
+  correctedApprovedValue: string | null;
+  comment: string;
+  verifiedAt: string;
+}
+
+export interface GadElevatorComparisonRow {
+  rowId: string;
+  elevatorId: string;
+  section: GadTableRowSection;
+  parameterKey: string;
+  parameterLabel: string;
+  component: string;
+  slSheetCode: string | null;
+  slPageNumber: number | null;
+  approvedSheetCode: string | null;
+  approvedPageNumber: number | null;
+  slValue: string | null;
+  approvedValue: string | null;
+  status: GadTableRowStatus;
+  initialStatus: GadTableRowStatus;
+  verificationNote: string | null;
+  slRectNorm?: [number, number, number, number] | null;
+  approvedRectNorm?: [number, number, number, number] | null;
+  linkedFindingId: string | null;
+  override: GadRowVerificationOverride | null;
+}
+
+export interface GadElevatorComparisonTable {
+  elevatorId: string;
+  inheritedFrom: string | null;
+  counts: {
+    total: number;
+    match: number;
+    mismatch: number;
+    verify: number;
+    missing: number;
+  };
+  rows: GadElevatorComparisonRow[];
 }
 
 export interface GadProjectComparisonResult {
@@ -91,4 +148,5 @@ export interface GadProjectComparisonResult {
   }>;
   findings: GadComparisonFinding[];
   floorDiffMatrices: GadElevatorFloorDiffMatrix[];
+  elevatorTables?: GadElevatorComparisonTable[];
 }

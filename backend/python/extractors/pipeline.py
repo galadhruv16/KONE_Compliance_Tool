@@ -12,23 +12,25 @@ logging.getLogger("RapidOCR").setLevel(logging.ERROR)
 from rapidocr import RapidOCR  # noqa: E402
 
 from extractors.callouts_and_msl import (
+    extract_b_sheet_shaft_specs,
     extract_dimension_and_hardware_callouts,
     extract_m_and_s_layout_features,
     parse_description_of_items_table,
+    verify_and_recover_page_dimensions,
 )
 from extractors.floor_chart import (
     _find_floor_no_headers,
+    locate_floor_chart_strip_boxes,
     parse_single_floor_chart_strip,
 )
 from extractors.spec_tables import (
-    parse_authority_clearance_table,
-    parse_reaction_loads_tables,
     parse_spec_table_from_tokens,
 )
 from extractors.tokens import (
     SpatialToken,
     cluster_1d_centers,
     collect_native_and_annot_tokens,
+    ocr_bgr_dual_orientation,
     ocr_bgr_to_tokens,
     render_crop_bgr,
 )
@@ -40,10 +42,24 @@ class _LazyRapidOCR:
     def __init__(self) -> None:
         self._engine: Optional[RapidOCR] = None
 
-    def __call__(self, img: Any) -> Any:
+    def __call__(self, img: Any, **kwargs: Any) -> Any:
         if self._engine is None:
             self._engine = RapidOCR(params={"Global.use_cls": False, "Global.log_level": "error"})
-        return self._engine(img)
+        use_det = kwargs.pop("use_det", True)
+        use_cls = kwargs.pop("use_cls", False)
+        use_rec = kwargs.pop("use_rec", True)
+        try:
+            return self._engine(img, use_det=use_det, use_cls=use_cls, use_rec=use_rec, **kwargs)
+        finally:
+            self._engine.use_det = True
+            self._engine.use_cls = False
+            self._engine.use_rec = True
+
+
+_FC_HINT_RE = re.compile(
+    r"floor\s*(?:n[o0]|m[ao]rk|dist)|service\s*floor|served\s*floor|main\s*floor|landing\s*call",
+    re.I,
+)
 
 
 def extract_page_structured(
@@ -71,6 +87,7 @@ def extract_page_structured(
     warnings: List[str] = []
 
     used_ocr = False
+    full_page_ocr_done = False
 
     if sheet_category == "G_SHEET" or any(
         "technical specification" in t.text.lower() for t in native_tokens
@@ -82,6 +99,7 @@ def extract_page_structured(
             )
         else:
             used_ocr = True
+            full_page_ocr_done = True
             table_box = (0.015, 0.02, 0.48, 0.89)
             table_bgr = render_crop_bgr(
                 page, table_box, rotation_deg, skew_deg, scale=3.4, max_side=2600
@@ -89,162 +107,124 @@ def extract_page_structured(
             table_tokens = ocr_bgr_to_tokens(ocr_engine, table_bgr, region_box=table_box)
             all_tokens.extend(table_tokens)
             spec_params = parse_spec_table_from_tokens(
-                table_tokens, page_number, default_elevators, "RAPIDOCR_CROP"
+                table_tokens,
+                page_number,
+                default_elevators,
+                "RAPIDOCR_CROP",
+                cell_recrop_ctx=(page, rotation_deg, skew_deg, ocr_engine),
             )
+            rest_box = (0.48, 0.02, 0.99, 0.96)
+            rest_bgr = render_crop_bgr(
+                page, rest_box, rotation_deg, skew_deg, scale=2.0, max_side=2000
+            )
+            all_tokens.extend(ocr_bgr_to_tokens(ocr_engine, rest_bgr, region_box=rest_box))
 
-    if sheet_category == "LAYOUT_A_SHEET" or any(
-        "headroom & pit" in t.text.lower() for t in all_tokens
-    ):
-        if has_dense_cad_tokens:
-            auth_method = "CAD_ANNOT_TEXT" if bulk_cad_square else "NATIVE_TEXT"
-            spec_params.extend(
-                parse_authority_clearance_table(native_tokens, page_number, default_elevators, auth_method)
-            )
-        else:
-            used_ocr = True
-            auth_box = (0.73, 0.48, 0.995, 0.82)
-            auth_bgr = render_crop_bgr(
-                page, auth_box, rotation_deg, skew_deg, scale=3.6, max_side=2400
-            )
-            auth_tokens = ocr_bgr_to_tokens(ocr_engine, auth_bgr, region_box=auth_box)
-            all_tokens.extend(auth_tokens)
-            spec_params.extend(
-                parse_authority_clearance_table(auth_tokens, page_number, default_elevators, "RAPIDOCR_CROP")
-            )
-
-    if sheet_category == "LAYOUT_B_SHEET":
-        if has_dense_cad_tokens:
-            rx_method = "CAD_ANNOT_TEXT" if bulk_cad_square else "NATIVE_TEXT"
-            spec_params.extend(
-                parse_reaction_loads_tables(native_tokens, page_number, default_elevators, rx_method)
-            )
-        else:
-            used_ocr = True
-            rx_box = (0.75, 0.34, 0.995, 0.72)
-            rx_bgr = render_crop_bgr(
-                page, rx_box, rotation_deg, skew_deg, scale=3.6, max_side=2400
-            )
-            rx_tokens = ocr_bgr_to_tokens(ocr_engine, rx_bgr, region_box=rx_box)
-            all_tokens.extend(rx_tokens)
-            spec_params.extend(
-                parse_reaction_loads_tables(rx_tokens, page_number, default_elevators, "RAPIDOCR_CROP")
-            )
-
-    should_check_floor_chart = (
-        sheet_category in ("FLOOR_CHART", "LAYOUT_B_SHEET", "I_SHEET", "G_SHEET")
-        or any(re.search(r"floor\s*n[o0]|landing call and", t.text, re.I) for t in all_tokens)
-    )
-    if should_check_floor_chart:
-        if has_dense_cad_tokens:
+    if has_dense_cad_tokens:
+        should_check_native_fc = (
+            sheet_category in ("FLOOR_CHART", "LAYOUT_B_SHEET", "I_SHEET", "G_SHEET")
+            or any(_FC_HINT_RE.search(t.text) for t in all_tokens)
+        )
+        if should_check_native_fc:
             fc_method = "CAD_ANNOT_TEXT" if bulk_cad_square else "NATIVE_TEXT"
             hdrs = _find_floor_no_headers(all_tokens)
-            x_clusters = cluster_1d_centers([h.cx for h in hdrs], gap=0.05)
-            for idx, xc in enumerate(x_clusters):
-                left_x = max(0.0, xc - 0.115) if idx == 0 else max(xc - 0.025, (x_clusters[idx - 1] + xc) * 0.5)
-                right_x = min(1.0, xc + 0.125) if idx + 1 == len(x_clusters) else min(x_clusters[idx + 1] - 0.012, xc + 0.125)
-                strip_toks = [t for t in all_tokens if left_x <= t.cx <= right_x]
-                fc = parse_single_floor_chart_strip(
-                    strip_toks, page_number, idx, default_elevators, fc_method
+            y_bands: List[List[SpatialToken]] = []
+            for h in sorted(hdrs, key=lambda t: (t.cy, t.cx)):
+                if not y_bands or abs(h.cy - y_bands[-1][0].cy) > 0.18:
+                    y_bands.append([h])
+                else:
+                    y_bands[-1].append(h)
+            strip_seq = 0
+            for b_idx, band in enumerate(y_bands):
+                band_y = sum(h.cy for h in band) / len(band)
+                top_y = max(0.0, band_y - 0.16)
+                bot_y = (
+                    (sum(h.cy for h in y_bands[b_idx + 1]) / len(y_bands[b_idx + 1])) - 0.12
+                    if b_idx + 1 < len(y_bands)
+                    else 1.0
                 )
-                if fc:
-                    floor_charts.append(fc)
-        else:
-            used_ocr = True
-            if sheet_category in ("FLOOR_CHART", "LAYOUT_B_SHEET"):
-                hdr_tokens: List[SpatialToken] = []
-                for half_box in ((0.01, 0.02, 0.54, 0.14), (0.48, 0.02, 0.99, 0.14)):
-                    h_bgr = render_crop_bgr(
-                        page, half_box, rotation_deg, skew_deg, scale=3.6, max_side=2200
+                x_clusters = cluster_1d_centers([h.cx for h in band], gap=0.05)
+                for idx, xc in enumerate(x_clusters):
+                    left_x = max(0.0, xc - 0.115) if idx == 0 else max(xc - 0.025, (x_clusters[idx - 1] + xc) * 0.5)
+                    right_x = min(1.0, xc + 0.125) if idx + 1 == len(x_clusters) else min(x_clusters[idx + 1] - 0.012, xc + 0.125)
+                    strip_toks = [
+                        t
+                        for t in all_tokens
+                        if left_x <= t.cx <= right_x and top_y <= t.cy <= bot_y
+                    ]
+                    fc = parse_single_floor_chart_strip(
+                        strip_toks, page_number, strip_seq, default_elevators, fc_method
                     )
-                    hdr_tokens.extend(ocr_bgr_to_tokens(ocr_engine, h_bgr, region_box=half_box))
-                all_tokens.extend(hdr_tokens)
-                hdrs = _find_floor_no_headers(hdr_tokens)
+                    if fc:
+                        floor_charts.append(fc)
+                        strip_seq += 1
+    else:
+        should_locate_scanned_fc = False
+        coarse_bgr = None
+        coarse_tokens: List[SpatialToken] = []
+
+        if sheet_category == "G_SHEET":
+            if any(_FC_HINT_RE.search(t.text) for t in all_tokens):
+                should_locate_scanned_fc = True
+                coarse_bgr = render_crop_bgr(
+                    page, (0.0, 0.0, 1.0, 1.0), rotation_deg, skew_deg, scale=2.2, max_side=2400
+                )
+                coarse_tokens = list(all_tokens)
+        elif sheet_category in ("FLOOR_CHART", "LAYOUT_B_SHEET", "I_SHEET", "LAYOUT_A_SHEET") or any(
+            _FC_HINT_RE.search(t.text) for t in all_tokens
+        ):
+            used_ocr = True
+            full_page_ocr_done = True
+            if sheet_category in ("I_SHEET", "LAYOUT_A_SHEET", "LAYOUT_B_SHEET"):
+                coarse_bgr = render_crop_bgr(
+                    page, (0.0, 0.0, 1.0, 1.0), rotation_deg, skew_deg, scale=2.4, max_side=2600
+                )
+                coarse_tokens = ocr_bgr_dual_orientation(ocr_engine, coarse_bgr)
             else:
                 coarse_bgr = render_crop_bgr(
-                    page, (0.0, 0.0, 1.0, 1.0), rotation_deg, skew_deg, scale=2.2, max_side=2200
+                    page, (0.0, 0.0, 1.0, 1.0), rotation_deg, skew_deg, scale=2.2, max_side=2400
                 )
                 coarse_tokens = ocr_bgr_to_tokens(ocr_engine, coarse_bgr)
-                all_tokens.extend(coarse_tokens)
-                hdrs = _find_floor_no_headers(coarse_tokens)
+            all_tokens.extend(coarse_tokens)
+            if sheet_category == "FLOOR_CHART" or any(
+                _FC_HINT_RE.search(t.text) for t in coarse_tokens
+            ):
+                should_locate_scanned_fc = True
 
-            x_clusters = cluster_1d_centers([h.cx for h in hdrs], gap=0.05)
-            for idx, xc in enumerate(x_clusters):
-                if idx == 0:
-                    left_x = max(0.0, xc - 0.115)
-                else:
-                    dx_prev = xc - x_clusters[idx - 1]
-                    left_x = (
-                        max(x_clusters[idx - 1] + 0.085, xc - 0.115)
-                        if dx_prev < 0.23
-                        else max(xc - 0.115, (x_clusters[idx - 1] + xc) * 0.5)
-                    )
-                if idx + 1 == len(x_clusters):
-                    right_x = min(1.0, xc + 0.13)
-                else:
-                    dx_next = x_clusters[idx + 1] - xc
-                    right_x = (
-                        min(xc + 0.095, x_clusters[idx + 1] - 0.102)
-                        if dx_next < 0.23
-                        else min(x_clusters[idx + 1] - 0.015, xc + 0.13)
-                    )
-                strip_box = (left_x, 0.02, right_x, 0.84)
+        if should_locate_scanned_fc and coarse_bgr is not None:
+            strip_boxes, extra_hdr_toks = locate_floor_chart_strip_boxes(
+                page,
+                rotation_deg,
+                skew_deg,
+                ocr_engine,
+                coarse_bgr,
+                coarse_tokens,
+                sheet_category,
+            )
+            all_tokens.extend(extra_hdr_toks)
+            for idx, strip_box in enumerate(strip_boxes):
                 strip_bgr = render_crop_bgr(
                     page, strip_box, rotation_deg, skew_deg, scale=3.6, max_side=2700
                 )
                 strip_tokens = ocr_bgr_to_tokens(ocr_engine, strip_bgr, region_box=strip_box)
                 all_tokens.extend(strip_tokens)
                 fc = parse_single_floor_chart_strip(
-                    strip_tokens, page_number, idx, default_elevators, "RAPIDOCR_CROP"
+                    strip_tokens,
+                    page_number,
+                    idx,
+                    default_elevators,
+                    "RAPIDOCR_CROP",
+                    row_verify_ctx=(page, rotation_deg, skew_deg, ocr_engine),
                 )
                 if fc:
                     floor_charts.append(fc)
 
-    if not has_dense_cad_tokens:
-        if not used_ocr:
-            used_ocr = True
-            full_bgr = render_crop_bgr(
-                page, (0.0, 0.0, 1.0, 1.0), rotation_deg, skew_deg, scale=2.2, max_side=2200
-            )
-            all_tokens.extend(ocr_bgr_to_tokens(ocr_engine, full_bgr))
-        elif sheet_category == "G_SHEET":
-            rest_box = (0.48, 0.02, 0.99, 0.96)
-            rest_bgr = render_crop_bgr(
-                page, rest_box, rotation_deg, skew_deg, scale=2.0, max_side=2000
-            )
-            all_tokens.extend(ocr_bgr_to_tokens(ocr_engine, rest_bgr, region_box=rest_box))
-        elif sheet_category in ("FLOOR_CHART", "LAYOUT_B_SHEET"):
-            full_bgr = render_crop_bgr(
-                page, (0.0, 0.0, 1.0, 1.0), rotation_deg, skew_deg, scale=2.0, max_side=2000
-            )
-            all_tokens.extend(ocr_bgr_to_tokens(ocr_engine, full_bgr))
-
-    if sheet_category == "I_SHEET" and not has_dense_cad_tokens:
-        rx_hints = [
-            t
-            for t in all_tokens
-            if re.search(r"maximum\s*reaction|reaction\s*loads|\brm[5-9]\b|\brm10\b", t.text, re.I)
-        ]
-        if rx_hints:
-            rx_cx = sum(t.cx for t in rx_hints) / len(rx_hints)
-            rx_cy = sum(t.cy for t in rx_hints) / len(rx_hints)
-            i_rx_box = (
-                max(0.02, rx_cx - 0.14),
-                max(0.05, rx_cy - 0.08),
-                min(0.98, rx_cx + 0.18),
-                min(0.95, rx_cy + 0.18),
-            )
-            i_rx_bgr = render_crop_bgr(
-                page, i_rx_box, rotation_deg, skew_deg, scale=4.0, max_side=2400
-            )
-            i_rx_tokens = ocr_bgr_to_tokens(ocr_engine, i_rx_bgr, region_box=i_rx_box)
-            all_tokens.extend(i_rx_tokens)
-            spec_params.extend(
-                parse_reaction_loads_tables(i_rx_tokens, page_number, default_elevators, "RAPIDOCR_CROP")
-            )
-    elif sheet_category == "I_SHEET" and has_dense_cad_tokens:
-        spec_params.extend(
-            parse_reaction_loads_tables(all_tokens, page_number, default_elevators, "NATIVE_TEXT")
+    if not has_dense_cad_tokens and not used_ocr:
+        used_ocr = True
+        full_page_ocr_done = True
+        full_bgr = render_crop_bgr(
+            page, (0.0, 0.0, 1.0, 1.0), rotation_deg, skew_deg, scale=2.2, max_side=2200
         )
+        all_tokens.extend(ocr_bgr_to_tokens(ocr_engine, full_bgr))
 
     callout_method = (
         "CAD_ANNOT_TEXT"
@@ -287,8 +267,31 @@ def extract_page_structured(
     spec_params.extend(ms_params)
 
     dimension_callouts = extract_dimension_and_hardware_callouts(
-        all_tokens, page_number, default_elevators, callout_method
+        all_tokens,
+        page_number,
+        default_elevators,
+        callout_method,
+        sheet_category=sheet_category,
     )
+    if sheet_category in ("I_SHEET", "LAYOUT_A_SHEET", "LAYOUT_B_SHEET", "G_SHEET"):
+        dimension_callouts = verify_and_recover_page_dimensions(
+            page,
+            all_tokens,
+            dimension_callouts,
+            page_number,
+            default_elevators,
+            rotation_deg,
+            skew_deg,
+            ocr_engine,
+            callout_method,
+            sheet_category=sheet_category,
+        )
+
+    b_equip_inventory: List[Dict[str, Any]] = []
+    if sheet_category == "LAYOUT_B_SHEET":
+        spec_params.extend(
+            extract_b_sheet_shaft_specs(all_tokens, page_number, default_elevators, callout_method)
+        )
 
     for da in digital_annotations:
         rx = (da["rectNorm"][0] + da["rectNorm"][2]) * 0.5
@@ -339,6 +342,7 @@ def extract_page_structured(
         "dimensionCallouts": dimension_callouts,
         "floorCharts": floor_charts,
         "digitalAnnotations": digital_annotations,
+        "landingEquipmentInventory": b_equip_inventory,
         "warnings": warnings,
     }
 

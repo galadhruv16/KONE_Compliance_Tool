@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { getGadRedlineCropUrl, getGadThumbnailUrl } from '../../services/gadApi.js';
-import type { GadProjectRedlineData } from '../../types/gad.js';
+import type { GadProjectRedlineData, GadRedlineFindingCandidate } from '../../types/gad.js';
 import {
   HighResProofViewerModal,
   ProofPaneSource,
@@ -14,7 +14,15 @@ export interface GadRedlineGalleryPanelProps {
   onReHunt: () => void;
 }
 
-type RedlineFilter = 'ALL' | 'COLOR_INK' | 'CROSSOUT_DIFF' | 'NOISE';
+type RedlineFilter = 'ALL' | 'DIGITAL' | 'COLOR_INK' | 'BLACK_HW';
+
+function isDigitalCand(c: GadRedlineFindingCandidate): boolean {
+  return c.detectorKind === 'DIGITAL_ANNOTATION' || c.detectorKind === 'ADOBE_DIGITAL_MARKUP';
+}
+
+function isBlackHwCand(c: GadRedlineFindingCandidate): boolean {
+  return c.detectorKind === 'BLACK_HANDWRITING' || c.detectorKind === 'BLACK_CROSSOUT_DIFF';
+}
 
 export const GadRedlineGalleryPanel: React.FC<GadRedlineGalleryPanelProps> = ({
   projectId,
@@ -24,6 +32,7 @@ export const GadRedlineGalleryPanel: React.FC<GadRedlineGalleryPanelProps> = ({
   onReHunt,
 }) => {
   const [filter, setFilter] = useState<RedlineFilter>('ALL');
+  const [showIgnoredStamps, setShowIgnoredStamps] = useState(false);
   const [zoomViewer, setZoomViewer] = useState<{
     title: string;
     subtitle?: string;
@@ -32,14 +41,30 @@ export const GadRedlineGalleryPanel: React.FC<GadRedlineGalleryPanelProps> = ({
     initialFocusPane?: 'split' | 'left' | 'right';
   } | null>(null);
 
+  const digitalCount = useMemo(
+    () => redlines.summary.digitalAnnotationCount ?? redlines.candidates.filter(isDigitalCand).length,
+    [redlines]
+  );
+  const blackHwCount = useMemo(
+    () => redlines.summary.blackHandwritingCount ?? redlines.candidates.filter(isBlackHwCand).length,
+    [redlines]
+  );
+
+  const ignoredStamps = useMemo(
+    () => redlines.filteredNoise.filter((n) => n.category === 'APPROVAL_STAMP'),
+    [redlines.filteredNoise]
+  );
+  const ignoredGridBorderCount = useMemo(
+    () => redlines.filteredNoise.length - ignoredStamps.length,
+    [redlines.filteredNoise.length, ignoredStamps.length]
+  );
+
   const visibleCandidates = useMemo(() => {
+    if (filter === 'DIGITAL') return redlines.candidates.filter(isDigitalCand);
     if (filter === 'COLOR_INK') {
       return redlines.candidates.filter((c) => c.detectorKind === 'COLOR_INK_HSV');
     }
-    if (filter === 'CROSSOUT_DIFF') {
-      return redlines.candidates.filter((c) => c.detectorKind === 'BLACK_CROSSOUT_DIFF');
-    }
-    if (filter === 'NOISE') return [];
+    if (filter === 'BLACK_HW') return redlines.candidates.filter(isBlackHwCand);
     return redlines.candidates;
   }, [filter, redlines.candidates]);
 
@@ -49,25 +74,25 @@ export const GadRedlineGalleryPanel: React.FC<GadRedlineGalleryPanelProps> = ({
     <section
       id="gad-redline-panel"
       style={styles.card}
-      aria-label="Scanned Red-Pen & Cross-Out Markup Hunter (GAD-F8)"
+      aria-label="Visual Comment & Annotation Locator (GAD-F8)"
     >
       <div style={styles.headerRow}>
         <div>
           <div style={styles.titleLine}>
             <h2 style={styles.heading}>
-              Scanned Red-Pen Markup &amp; Cross-Out Hunter (GAD-F8)
+              Visual Comment &amp; Annotation Locator (GAD-F8)
             </h2>
             <span style={styles.modeBadge}>
               {summary.visionReaderMode === 'POC_VISION_API'
                 ? 'POC VISION API'
-                : 'OFFLINE CPU OCR'}{' '}
+                : 'OFFLINE VISUAL LOCATOR'}{' '}
               • v{redlines.version}
             </span>
           </div>
           <p style={styles.subtext}>
-            Detects handwritten color ink and aligned black-ink cross-outs while filtering outer
-            grid bubbles and approval seals. Every scanned markup stays flagged for MS2 review until
-            confirmed.
+            Locates digital PDF annotations, colored-ink markups, and black-ink handwriting directly
+            as visual crop previews with page &amp; sheet-location tags and 1-click Hi-Res full-sheet
+            zoom. Repeating approval seals &amp; signatures are separated into the verification dropdown.
           </p>
         </div>
 
@@ -77,7 +102,7 @@ export const GadRedlineGalleryPanel: React.FC<GadRedlineGalleryPanelProps> = ({
           onClick={onReHunt}
           style={styles.reHuntBtn}
         >
-          {isHunting ? 'Scanning Redlines...' : 'Re-Scan Redlines'}
+          {isHunting ? 'Scanning Comments...' : 'Re-Scan Comments'}
         </button>
       </div>
 
@@ -88,35 +113,122 @@ export const GadRedlineGalleryPanel: React.FC<GadRedlineGalleryPanelProps> = ({
         </div>
         <div style={styles.kpiBox}>
           <span style={styles.kpiValue}>{summary.totalCandidates}</span>
-          <span style={styles.kpiLabel}>Markup Crops Captured</span>
+          <span style={styles.kpiLabel}>Comments &amp; Markups</span>
+        </div>
+        <div style={styles.kpiBox}>
+          <span style={styles.kpiValue}>{digitalCount}</span>
+          <span style={styles.kpiLabel}>Digital Annotations</span>
         </div>
         <div style={styles.kpiBox}>
           <span style={styles.kpiValue}>{summary.colorInkCount}</span>
-          <span style={styles.kpiLabel}>Color Ink (HSV)</span>
+          <span style={styles.kpiLabel}>Color Ink</span>
         </div>
         <div style={styles.kpiBox}>
-          <span style={styles.kpiValue}>{summary.crossOutDiffCount}</span>
-          <span style={styles.kpiLabel}>Cross-Outs / Structural</span>
+          <span style={styles.kpiValue}>{blackHwCount}</span>
+          <span style={styles.kpiLabel}>Black Handwriting</span>
         </div>
         <div style={styles.kpiBox}>
-          <span style={styles.kpiValue}>{summary.noiseFilteredCount}</span>
-          <span style={styles.kpiLabel}>Grid / Stamps Masked</span>
-        </div>
-        <div style={styles.kpiBox}>
-          <span style={{ ...styles.kpiValue, color: summary.requiresReviewCount > 0 ? '#B45309' : '#059669' }}>
-            {summary.requiresReviewCount}
+          <span style={{ ...styles.kpiValue, color: '#475569' }}>
+            {summary.ignoredStampCount ?? ignoredStamps.length}
           </span>
-          <span style={styles.kpiLabel}>Flagged for Review</span>
+          <span style={styles.kpiLabel}>Ignored Stamps</span>
         </div>
+      </div>
+
+      {/* Collapsible Ignored Signatures & Stamps Verification Dropdown */}
+      <div style={styles.stampsAccordion}>
+        <button
+          type="button"
+          onClick={() => setShowIgnoredStamps((prev) => !prev)}
+          style={styles.stampsToggleBtn}
+          aria-expanded={showIgnoredStamps}
+        >
+          <span>
+            {showIgnoredStamps ? '▾' : '▸'} Ignored Signatures &amp; Stamps ({ignoredStamps.length})
+          </span>
+          <span style={styles.stampsHint}>
+            {ignoredGridBorderCount > 0
+              ? `Also masked ${ignoredGridBorderCount} border/grid regions • `
+              : ''}
+            Click to visually verify nothing engineering-critical was suppressed
+          </span>
+        </button>
+
+        {showIgnoredStamps && (
+          <div style={styles.stampsDrawer}>
+            {ignoredStamps.length === 0 ? (
+              <div style={styles.emptyNotice}>No signatures or approval stamps were filtered.</div>
+            ) : (
+              <div style={styles.stampsGrid}>
+                {ignoredStamps.map((stamp, idx) => {
+                  const cropUrl = stamp.cropFilename
+                    ? getGadRedlineCropUrl(projectId, stamp.cropFilename, cacheVersion)
+                    : null;
+                  const fullAppUrl = getGadThumbnailUrl(
+                    projectId,
+                    'approved',
+                    stamp.sourcePage,
+                    cacheVersion,
+                    'hires'
+                  );
+                  return (
+                    <div
+                      key={`${stamp.sourcePage}-${stamp.cropFilename ?? idx}`}
+                      style={styles.stampCard}
+                    >
+                      <div style={styles.stampMetaRow}>
+                        <span style={styles.locationPill}>
+                          Page {stamp.sourcePage}
+                          {stamp.locationLabel ? ` · ${stamp.locationLabel}` : ''}
+                        </span>
+                        {stamp.inkColor && <span style={styles.inkPill}>{stamp.inkColor}</span>}
+                      </div>
+                      {cropUrl ? (
+                        <button
+                          type="button"
+                          style={styles.stampImgBtn}
+                          onClick={() =>
+                            setZoomViewer({
+                              title: `Ignored Stamp Verification — Page ${stamp.sourcePage}`,
+                              subtitle: `${stamp.locationLabel ?? 'Approval Zone'} • ${stamp.reason ?? stamp.label}`,
+                              leftPane: null,
+                              rightPane: {
+                                label: `Ignored Stamp Crop (p.${stamp.sourcePage})`,
+                                src: cropUrl,
+                                altSrc: fullAppUrl,
+                                altLabel: `Customer-Approved Full Hi-Res Sheet (p.${stamp.sourcePage})`,
+                              },
+                              initialFocusPane: 'right',
+                            })
+                          }
+                        >
+                          <img
+                            src={cropUrl}
+                            alt={`Ignored stamp page ${stamp.sourcePage}`}
+                            loading="lazy"
+                            style={styles.stampImg}
+                          />
+                        </button>
+                      ) : (
+                        <div style={styles.noStampCrop}>No crop preview</div>
+                      )}
+                      <div style={styles.stampReason}>{stamp.reason ?? stamp.label}</div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       <div style={styles.tabsRow}>
         {(
           [
-            { id: 'ALL', label: `All Crops (${redlines.candidates.length})` },
+            { id: 'ALL', label: `All Comments (${redlines.candidates.length})` },
+            { id: 'DIGITAL', label: `Digital Annotations (${digitalCount})` },
             { id: 'COLOR_INK', label: `Color Ink (${summary.colorInkCount})` },
-            { id: 'CROSSOUT_DIFF', label: `Black Cross-Outs (${summary.crossOutDiffCount})` },
-            { id: 'NOISE', label: `Masked Stamps & Grid (${redlines.filteredNoise.length})` },
+            { id: 'BLACK_HW', label: `Black Handwriting (${blackHwCount})` },
           ] as Array<{ id: RedlineFilter; label: string }>
         ).map((tab) => (
           <button
@@ -135,32 +247,10 @@ export const GadRedlineGalleryPanel: React.FC<GadRedlineGalleryPanelProps> = ({
         ))}
       </div>
 
-      {filter === 'NOISE' ? (
-        <div style={styles.listCol}>
-          {redlines.filteredNoise.length === 0 ? (
-            <div style={styles.emptyNotice}>No noise/stamp regions logged.</div>
-          ) : (
-            <>
-              {redlines.filteredNoise.slice(0, 60).map((item, idx) => (
-                <div key={`${item.sourcePage}-${item.category}-${idx}`} style={styles.noiseRow}>
-                  <span style={styles.noiseBadge}>{item.category}</span>
-                  <span>
-                    Page {item.sourcePage} — {item.label}
-                  </span>
-                </div>
-              ))}
-              {redlines.filteredNoise.length > 60 && (
-                <div style={styles.truncatedNote}>
-                  Showing first 60 of {redlines.filteredNoise.length} masked grid/stamp regions.
-                </div>
-              )}
-            </>
-          )}
-        </div>
-      ) : visibleCandidates.length === 0 ? (
+      {visibleCandidates.length === 0 ? (
         <div style={styles.emptyNotice}>
-          No redline markups detected under this filter. Clean pages remain eligible for deterministic
-          spec/floor-chart diffing in GAD-F9.
+          No comments or markups detected under this filter. Clean pages remain eligible for
+          deterministic spec/floor-chart diffing in GAD-F9.
         </div>
       ) : (
         <div style={styles.cardsGrid}>
@@ -180,16 +270,22 @@ export const GadRedlineGalleryPanel: React.FC<GadRedlineGalleryPanelProps> = ({
               ? getGadThumbnailUrl(projectId, 'sl', cand.slPageNumber, cacheVersion, 'hires')
               : null;
 
+            const digital = isDigitalCand(cand);
+            const blackHw = isBlackHwCand(cand);
+            const typeLabel = digital
+              ? 'Digital Annotation'
+              : blackHw
+                ? 'Black Handwriting / Cross-Out'
+                : `Color Ink (${cand.inkColor ?? 'INK'})`;
+
             const openCandViewer = (focusPane: 'split' | 'left' | 'right') => {
               setZoomViewer({
-                title: `${cand.findingId.toUpperCase()} — ${
-                  cand.detectorKind === 'COLOR_INK_HSV'
-                    ? `Color Ink (${cand.inkColor ?? 'INK'})`
-                    : 'Black Cross-Out / Structural'
+                title: `${cand.findingId.toUpperCase()} — ${typeLabel}`,
+                subtitle: `Page ${cand.approvedPageNumber}${
+                  cand.locationLabel ? ` · ${cand.locationLabel}` : ''
+                }${cand.slPageNumber ? ` ↔ SL p${cand.slPageNumber}` : ''}${
+                  cand.sheetCode ? ` • ${cand.sheetCode}` : ''
                 }`,
-                subtitle: `Approved p${cand.approvedPageNumber}${
-                  cand.slPageNumber ? ` ↔ SL p${cand.slPageNumber}` : ''
-                }${cand.sheetCode ? ` • ${cand.sheetCode}` : ''}`,
                 leftPane: slUrl
                   ? {
                       label: `Supply-Line Crop (p.${cand.slPageNumber ?? '—'})`,
@@ -217,59 +313,88 @@ export const GadRedlineGalleryPanel: React.FC<GadRedlineGalleryPanelProps> = ({
               });
             };
 
+            const showTypedDigital = digital && cand.ocrText.trim().length > 0;
+            const showOptionalOcrHint =
+              !digital && cand.ocrText.trim().length >= 3 && cand.ocrConfidence >= 0.70;
+
             return (
               <div key={cand.findingId} style={styles.findingCard}>
                 <div style={styles.findingHeader}>
                   <div style={styles.badgeGroup}>
                     <span style={styles.idPill}>{cand.findingId.toUpperCase()}</span>
+                    <span style={styles.locationPill}>
+                      Page {cand.approvedPageNumber}
+                      {cand.locationLabel ? ` · ${cand.locationLabel}` : ''}
+                    </span>
                     <span
                       style={{
                         ...styles.detectorPill,
-                        backgroundColor:
-                          cand.detectorKind === 'COLOR_INK_HSV' ? '#FEF2F2' : '#F1F5F9',
-                        color:
-                          cand.detectorKind === 'COLOR_INK_HSV' ? '#B91C1C' : '#1E293B',
+                        backgroundColor: digital
+                          ? '#EFF6FF'
+                          : blackHw
+                            ? '#F1F5F9'
+                            : '#FEF2F2',
+                        color: digital ? '#1D4ED8' : blackHw ? '#1E293B' : '#B91C1C',
                       }}
                     >
-                      {cand.detectorKind === 'COLOR_INK_HSV'
-                        ? `Color Ink (${cand.inkColor ?? 'INK'})`
-                        : 'Black Cross-Out / Structural'}
+                      {typeLabel}
                     </span>
                     {cand.requiresHumanReview && (
                       <span style={styles.reviewPill}>Needs Engineer Review</span>
                     )}
                   </div>
-                  <span style={styles.pageTrace}>
-                    Approved p{cand.approvedPageNumber}
-                    {cand.slPageNumber ? ` ↔ SL p${cand.slPageNumber}` : ''}
-                    {cand.sheetCode ? ` • ${cand.sheetCode}` : ''}
-                  </span>
+                  <div style={styles.headerActions}>
+                    <span style={styles.pageTrace}>
+                      {cand.sheetCode ? `${cand.sheetCode} • ` : ''}
+                      {cand.slPageNumber ? `SL p${cand.slPageNumber}` : 'Approved only'}
+                    </span>
+                    <button
+                      type="button"
+                      style={styles.hiResBtn}
+                      onClick={() => openCandViewer(slUrl ? 'split' : 'right')}
+                    >
+                      Open Hi-Res Full Sheet
+                    </button>
+                  </div>
                 </div>
 
                 <div style={styles.cropPairRow}>
-                  <div style={styles.cropCol}>
-                    <div style={styles.cropColTitle}>Supply-Line Reference Crop</div>
-                    {slUrl ? (
+                  {slUrl && (
+                    <div style={styles.cropCol}>
+                      <div style={styles.cropColTitle}>
+                        Supply-Line Reference (p.{cand.slPageNumber ?? '—'})
+                      </div>
                       <button
                         type="button"
                         style={styles.cropBtn}
                         onClick={() => openCandViewer('split')}
                       >
-                        <img src={slUrl} alt={`SL Crop ${cand.findingId}`} style={styles.cropImg} />
+                        <img
+                          src={slUrl}
+                          alt={`SL Crop ${cand.findingId}`}
+                          loading="lazy"
+                          style={styles.cropImg}
+                        />
                       </button>
-                    ) : (
-                      <div style={styles.noSlCrop}>No linked SL page crop</div>
-                    )}
-                  </div>
+                    </div>
+                  )}
 
                   <div style={styles.cropCol}>
-                    <div style={styles.cropColTitle}>Customer-Approved Redline Crop</div>
+                    <div style={styles.cropColTitle}>
+                      Customer-Approved Visual Comment Preview (p.{cand.approvedPageNumber}
+                      {cand.locationLabel ? ` · ${cand.locationLabel}` : ''})
+                    </div>
                     <button
                       type="button"
                       style={styles.cropBtn}
-                      onClick={() => openCandViewer('split')}
+                      onClick={() => openCandViewer(slUrl ? 'split' : 'right')}
                     >
-                      <img src={appUrl} alt={`Approved Crop ${cand.findingId}`} style={styles.cropImg} />
+                      <img
+                        src={appUrl}
+                        alt={`Approved Crop ${cand.findingId}`}
+                        loading="lazy"
+                        style={styles.cropImg}
+                      />
                     </button>
                   </div>
                 </div>
@@ -277,15 +402,26 @@ export const GadRedlineGalleryPanel: React.FC<GadRedlineGalleryPanelProps> = ({
                 <div style={styles.ocrBox}>
                   <div style={styles.ocrMeta}>
                     <span>
-                      <strong>OCR / VisionReader ({Math.round(cand.ocrConfidence * 100)}%):</strong>
+                      {showTypedDigital
+                        ? 'Digital Annotation Content:'
+                        : 'Visual Comment Inspection:'}
                     </span>
                     {cand.elevatorIds.length > 0 && (
                       <span>Lifts: {cand.elevatorIds.join(', ')}</span>
                     )}
                   </div>
-                  <div style={styles.ocrText}>
-                    {cand.ocrText || '(Unreadable handwriting / non-text ink stroke)'}
-                  </div>
+                  {showTypedDigital ? (
+                    <div style={styles.ocrText}>{cand.ocrText}</div>
+                  ) : showOptionalOcrHint ? (
+                    <div style={styles.ocrHintText}>
+                      OCR snippet ({Math.round(cand.ocrConfidence * 100)}%): {cand.ocrText}
+                    </div>
+                  ) : (
+                    <div style={styles.ocrHintText}>
+                      Handwritten comment preview — click the image or &ldquo;Open Hi-Res Full
+                      Sheet&rdquo; to inspect in full clarity.
+                    </div>
+                  )}
                   {cand.reviewReason && (
                     <div style={styles.reviewNote}>{cand.reviewReason}</div>
                   )}
@@ -357,7 +493,7 @@ const styles: Record<string, React.CSSProperties> = {
   },
   kpiGrid: {
     display: 'grid',
-    gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))',
+    gridTemplateColumns: 'repeat(auto-fit, minmax(135px, 1fr))',
     gap: 10,
     marginBottom: 14,
   },
@@ -372,6 +508,89 @@ const styles: Record<string, React.CSSProperties> = {
   },
   kpiValue: { fontSize: 20, fontWeight: 800, color: '#0F172A' },
   kpiLabel: { fontSize: 11, color: '#64748B', fontWeight: 600 },
+  stampsAccordion: {
+    marginBottom: 14,
+    border: '1px solid #E2E8F0',
+    borderRadius: 10,
+    backgroundColor: '#F8FAFC',
+    overflow: 'hidden',
+  },
+  stampsToggleBtn: {
+    width: '100%',
+    display: 'flex',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 8,
+    padding: '10px 14px',
+    border: 'none',
+    backgroundColor: '#F8FAFC',
+    color: '#1E293B',
+    fontSize: 13,
+    fontWeight: 700,
+    cursor: 'pointer',
+    textAlign: 'left',
+  },
+  stampsHint: {
+    fontSize: 11,
+    fontWeight: 500,
+    color: '#64748B',
+  },
+  stampsDrawer: {
+    padding: '12px 14px',
+    borderTop: '1px solid #E2E8F0',
+    backgroundColor: '#FFFFFF',
+  },
+  stampsGrid: {
+    display: 'grid',
+    gridTemplateColumns: 'repeat(auto-fill, minmax(210px, 1fr))',
+    gap: 10,
+  },
+  stampCard: {
+    border: '1px solid #E2E8F0',
+    borderRadius: 8,
+    padding: 8,
+    backgroundColor: '#F8FAFC',
+    display: 'flex',
+    flexDirection: 'column',
+    gap: 6,
+  },
+  stampMetaRow: {
+    display: 'flex',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    gap: 4,
+    flexWrap: 'wrap',
+  },
+  inkPill: {
+    fontSize: 10,
+    fontWeight: 700,
+    padding: '2px 6px',
+    borderRadius: 999,
+    backgroundColor: '#E2E8F0',
+    color: '#334155',
+  },
+  stampImgBtn: {
+    border: '1px solid #E2E8F0',
+    borderRadius: 6,
+    padding: 4,
+    backgroundColor: '#FFFFFF',
+    cursor: 'zoom-in',
+    display: 'flex',
+    justifyContent: 'center',
+    alignItems: 'center',
+    height: 110,
+  },
+  stampImg: { maxWidth: '100%', maxHeight: 100, objectFit: 'contain' },
+  noStampCrop: {
+    padding: 16,
+    textAlign: 'center',
+    fontSize: 11,
+    color: '#94A3B8',
+    backgroundColor: '#FFFFFF',
+    borderRadius: 6,
+  },
+  stampReason: { fontSize: 11, color: '#475569' },
   tabsRow: { display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 14 },
   tabBtn: {
     padding: '7px 12px',
@@ -380,33 +599,6 @@ const styles: Record<string, React.CSSProperties> = {
     fontSize: 12,
     fontWeight: 600,
     cursor: 'pointer',
-  },
-  listCol: { display: 'flex', flexDirection: 'column', gap: 6 },
-  noiseRow: {
-    display: 'flex',
-    alignItems: 'center',
-    gap: 10,
-    padding: '6px 10px',
-    borderRadius: 6,
-    backgroundColor: '#F8FAFC',
-    fontSize: 12,
-    color: '#334155',
-  },
-  noiseBadge: {
-    fontSize: 10,
-    fontWeight: 700,
-    padding: '2px 7px',
-    borderRadius: 999,
-    backgroundColor: '#E2E8F0',
-    color: '#334155',
-  },
-  truncatedNote: {
-    padding: '8px 10px',
-    fontSize: 11,
-    color: '#64748B',
-    backgroundColor: '#F8FAFC',
-    borderRadius: 6,
-    border: '1px solid #E2E8F0',
   },
   emptyNotice: {
     padding: 14,
@@ -440,6 +632,15 @@ const styles: Record<string, React.CSSProperties> = {
     backgroundColor: '#0F172A',
     color: '#FFFFFF',
   },
+  locationPill: {
+    fontSize: 11,
+    fontWeight: 700,
+    padding: '2px 8px',
+    borderRadius: 999,
+    backgroundColor: '#EEF2FF',
+    color: '#3730A3',
+    border: '1px solid #C7D2FE',
+  },
   detectorPill: {
     fontSize: 11,
     fontWeight: 700,
@@ -455,7 +656,18 @@ const styles: Record<string, React.CSSProperties> = {
     color: '#B45309',
     border: '1px solid #FDE68A',
   },
+  headerActions: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' },
   pageTrace: { fontSize: 12, color: '#64748B', fontWeight: 600 },
+  hiResBtn: {
+    padding: '4px 10px',
+    borderRadius: 6,
+    border: '1px solid #BFDBFE',
+    backgroundColor: '#EFF6FF',
+    color: '#0055D4',
+    fontSize: 11,
+    fontWeight: 700,
+    cursor: 'pointer',
+  },
   cropPairRow: {
     display: 'grid',
     gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))',
@@ -484,13 +696,12 @@ const styles: Record<string, React.CSSProperties> = {
     cursor: 'zoom-in',
     borderRadius: 6,
     overflow: 'hidden',
-    maxHeight: 210,
+    maxHeight: 230,
     display: 'flex',
     alignItems: 'center',
     justifyContent: 'center',
   },
-  cropImg: { maxWidth: '100%', maxHeight: 205, objectFit: 'contain' },
-  noSlCrop: { padding: 20, fontSize: 12, color: '#64748B', textAlign: 'center' },
+  cropImg: { maxWidth: '100%', maxHeight: 225, objectFit: 'contain' },
   ocrBox: {
     padding: 10,
     borderRadius: 8,
@@ -501,9 +712,11 @@ const styles: Record<string, React.CSSProperties> = {
     display: 'flex',
     justifyContent: 'space-between',
     fontSize: 11,
+    fontWeight: 600,
     color: '#475569',
     marginBottom: 4,
   },
   ocrText: { fontSize: 13, fontWeight: 600, color: '#0F172A' },
+  ocrHintText: { fontSize: 12, color: '#475569' },
   reviewNote: { marginTop: 4, fontSize: 11, color: '#B45309' },
 };

@@ -10,7 +10,7 @@ import {
   ProjectNotFoundError,
 } from '../../services/gads/workspace.store.js';
 import { handleKnownWorkspaceError } from './errorMapper.js';
-import { SignOffSchema } from './schemas.js';
+import { SignOffSchema, VerifyTableRowSchema } from './schemas.js';
 
 export function createComparisonExportHandlers(store: GadWorkspaceStore) {
   return {
@@ -107,6 +107,52 @@ export function createComparisonExportHandlers(store: GadWorkspaceStore) {
           correlationId: req.correlationId,
           projectId: project.projectId,
           findingId: req.params.findingId,
+          decision: parsed.data.decision,
+          ms2Verdict: project.ms2Verdict,
+          durationMs: Date.now() - startedAt,
+        });
+
+        res.status(200).json({
+          success: true,
+          data: { project, results },
+        });
+      } catch (err) {
+        if (handleKnownWorkspaceError(err, req, res)) return;
+        next(err);
+      }
+    },
+
+    verifyTableRow: async (
+      req: Request,
+      res: Response,
+      next: NextFunction
+    ): Promise<void> => {
+      const startedAt = Date.now();
+      try {
+        const parsed = VerifyTableRowSchema.safeParse(req.body);
+        if (!parsed.success) {
+          const payload: ApiResponse = {
+            success: false,
+            error: {
+              code: 'INVALID_ROW_VERIFY_INPUT',
+              message: parsed.error.issues[0]?.message ?? 'Invalid table row verification payload.',
+            },
+          };
+          res.status(400).json(payload);
+          return;
+        }
+
+        const { project, results } = await store.verifyTableRow(
+          req.params.projectId,
+          req.params.rowId,
+          parsed.data
+        );
+
+        logger.info('Updated inline verification override for GAD elevator table row', {
+          event: 'gad.workspace.table_row_verified',
+          correlationId: req.correlationId,
+          projectId: project.projectId,
+          rowId: req.params.rowId,
           decision: parsed.data.decision,
           ms2Verdict: project.ms2Verdict,
           durationMs: Date.now() - startedAt,

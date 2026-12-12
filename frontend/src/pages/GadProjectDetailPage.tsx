@@ -2,7 +2,6 @@ import React, { useMemo } from 'react';
 import { AppHeader } from '../components/common/AppHeader.js';
 import { HighResProofViewerModal } from '../components/common/HighResProofViewerModal.js';
 import { GadExtractionSummaryPanel } from '../components/gads/GadExtractionSummaryPanel.js';
-import { GadRedlineGalleryPanel } from '../components/gads/GadRedlineGalleryPanel.js';
 import { GadMappingWorkbench } from '../components/gads/mapping/GadMappingWorkbench.js';
 import { GadMs2DashboardPanel } from '../components/gads/ms2/GadMs2DashboardPanel.js';
 import { CompiledPdfUploadBay } from '../components/gads/project/CompiledPdfUploadBay.js';
@@ -42,8 +41,6 @@ export const GadProjectDetailPage: React.FC<GadProjectDetailPageProps> = ({
     isSavingMapping,
     extraction,
     isExtractingSpecs,
-    redlines,
-    isHuntingRedlines,
     results,
     isComparing,
     isAnyActionRunning,
@@ -59,9 +56,9 @@ export const GadProjectDetailPage: React.FC<GadProjectDetailPageProps> = ({
     handleProposeMapping,
     handleSaveMapping,
     handleRunSpecExtraction,
-    handleRunRedlineHunt,
     handleRunComparison,
     handleSignOffFinding,
+    handleVerifyTableRow,
     handleToggleSkip,
     handleRotatePage,
   } = useGadProjectWorkspace(projectId);
@@ -150,7 +147,6 @@ export const GadProjectDetailPage: React.FC<GadProjectDetailPageProps> = ({
   const isDiscovered = Boolean(project.discoverySummary);
   const isMapped = Boolean(mapping?.locked);
   const isExtracted = Boolean(extraction);
-  const isRedlinesHunted = Boolean(redlines);
   const isCompared = Boolean(results);
 
   const previewTitle = previewModal
@@ -296,18 +292,7 @@ export const GadProjectDetailPage: React.FC<GadProjectDetailPageProps> = ({
             <GadExtractionSummaryPanel
               extraction={extraction}
               isExtracting={isExtractingSpecs}
-              hasRedlines={Boolean(redlines)}
               onReExtract={() => void handleRunSpecExtraction()}
-            />
-          )}
-
-          {redlines && (
-            <GadRedlineGalleryPanel
-              projectId={project.projectId}
-              cacheVersion={cacheVersion}
-              redlines={redlines}
-              isHunting={isHuntingRedlines}
-              onReHunt={() => void handleRunRedlineHunt()}
             />
           )}
 
@@ -320,6 +305,7 @@ export const GadProjectDetailPage: React.FC<GadProjectDetailPageProps> = ({
                 isRunningCompare={isComparing}
                 onReRunCompare={() => void handleRunComparison()}
                 onSignOff={handleSignOffFinding}
+                onVerifyTableRow={handleVerifyTableRow}
               />
             </div>
           )}
@@ -333,20 +319,17 @@ export const GadProjectDetailPage: React.FC<GadProjectDetailPageProps> = ({
             isDiscovered={isDiscovered}
             isMapped={isMapped}
             isExtracted={isExtracted}
-            isRedlinesHunted={isRedlinesHunted}
             isCompared={isCompared}
             isTriaging={isTriaging}
             isDiscovering={isDiscovering}
             isProposingMapping={isProposingMapping}
             isExtractingSpecs={isExtractingSpecs}
-            isHuntingRedlines={isHuntingRedlines}
             isComparing={isComparing}
             isBusy={isAnyActionRunning}
             onRunTriage={() => void handleRunTriage()}
             onRunDiscovery={() => void handleRunDiscovery()}
             onProposeMapping={() => void handleProposeMapping()}
             onRunSpecExtraction={() => void handleRunSpecExtraction()}
-            onRunRedlineHunt={() => void handleRunRedlineHunt()}
             onRunComparison={() => void handleRunComparison()}
           />
         </div>

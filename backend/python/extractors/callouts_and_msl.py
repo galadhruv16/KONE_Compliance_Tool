@@ -5,7 +5,13 @@ from typing import Any, Dict, List, Optional, Tuple
 import cv2
 import fitz  # PyMuPDF
 
-from extractors.tokens import SpatialToken, ocr_bgr_to_tokens, render_crop_bgr
+from extractors.tokens import (
+    SpatialToken,
+    ocr_bgr_dual_orientation,
+    ocr_bgr_to_tokens,
+    recrop_verify_token,
+    render_crop_bgr,
+)
 from pdf_utils import expand_lift_token_or_range
 
 
@@ -13,6 +19,8 @@ DIM_KEY_MAP = {
     "SH": "shaft_headroom_sh",
     "PH": "pit_depth_ph",
     "CH": "car_height_ch",
+    "E": "top_floor_datum_e",
+    "HT": "top_height_ht",
     "BB": "car_width_bb",
     "DD": "car_depth_dd",
     "WW": "shaft_width_ww",
@@ -22,9 +30,44 @@ DIM_KEY_MAP = {
     "HR": "door_raw_height_hr",
     "LR": "door_raw_width_lr",
     "DBG": "guide_rail_dbg",
-    "AH": "bedplate_support_ah",
-    "HE": "buffer_extension_he",
-    "FFL": "finished_floor_level_ffl",
+}
+
+DIM_COMPONENT_META: Dict[str, Tuple[str, str]] = {
+    "shaft_headroom_sh": ("Headroom Height (SH)", "Shaft Headroom"),
+    "pit_depth_ph": ("Pit Depth (PH)", "Shaft Pit"),
+    "car_height_ch": ("Car Clear Height (CH)", "Car Cabin"),
+    "top_floor_datum_e": ("Top Floor Datum (E)", "Shaft Structural Datum"),
+    "top_height_ht": ("Top Height (HT)", "Machine Room / Top Datum"),
+    "car_width_bb": ("Car Internal Width (BB)", "Car Cabin"),
+    "car_depth_dd": ("Car Internal Depth (DD)", "Car Cabin"),
+    "shaft_width_ww": ("Shaft Width (WW)", "Shaft Well"),
+    "shaft_depth_wd": ("Shaft Depth (WD)", "Shaft Well"),
+    "door_clear_width_ll": ("Clear Door Width (LL)", "Landing Door Clear"),
+    "door_clear_height_hh": ("Clear Door Height (HH)", "Landing Door Clear"),
+    "door_raw_width_lr": ("Structural Opening Width (LR)", "Landing Structural Opening"),
+    "door_raw_height_hr": ("Structural Opening Height (HR)", "Landing Structural Opening"),
+    "car_dbg": ("Car Guide Rail DBG", "Car Guide Rails"),
+    "cwt_dbg": ("CWT Guide Rail DBG", "Counterweight (CWT) Guide Rails"),
+    "guide_rail_dbg": ("Guide Rail DBG", "Guide Rails"),
+    "travel": ("Travel Height", "Shaft Travel"),
+}
+
+DIM_BOUNDS: Dict[str, Tuple[int, int]] = {
+    "PH": (1000, 9000),
+    "SH": (2500, 12000),
+    "CH": (2000, 4500),
+    "HH": (1900, 3500),
+    "HR": (2000, 4000),
+    "LL": (700, 3000),
+    "LR": (800, 3500),
+    "BB": (800, 4000),
+    "DD": (900, 4500),
+    "WW": (1200, 8000),
+    "WD": (1400, 6000),
+    "DBG": (400, 4500),
+    "E": (1500, 8000),
+    "HT": (2000, 8000),
+    "TRAVEL": (2000, 500000),
 }
 
 DESC_ITEM_MATCHERS: List[Tuple[str, str, str]] = [
@@ -62,17 +105,150 @@ def match_desc_item_row(text: str) -> Optional[Tuple[str, str]]:
     return None
 
 
+_DIM_CODE_ONLY_RE = re.compile(
+    r"^(SH|PH|CH|BB|B8|8B|DD|0D|D0|OD|WW|WD|LL|HH|HR|LR|DBG|D8G|HT|E)$", re.IGNORECASE
+)
+_DIM_NUM_ONLY_RE = re.compile(r"^(\d{3,6})$")
+_EXCLUDE_NON_DIM_TEXT_RE = re.compile(
+    r"\b(?:refuge\s*space|trap\s*door|water\s*depth|shaft\s*light|pit\s*light|well\s*light|m/?c\s*light|main\s*switch|safety\s*circuit|provision\s+by\s+customer|hole\s*provision)\b",
+    re.IGNORECASE,
+)
+
+
+def _augment_adjacent_dim_tokens(tokens: List[SpatialToken]) -> List[SpatialToken]:
+    """
+    1-to-1 tight pairing of split (number, code) tokens of the same orientation
+    without allowing distant unrelated numbers (like 1655 or 1000) to steal codes.
+    """
+    augmented = list(tokens)
+    num_toks = [t for t in tokens if _DIM_NUM_ONLY_RE.match(t.text.strip())]
+    code_toks = [t for t in tokens if _DIM_CODE_ONLY_RE.match(t.text.strip())]
+    if not num_toks or not code_toks:
+        return augmented
+
+    direct_re = re.compile(
+        r"\d{3,6}[\s,]*(?:SH|PH|CH|BB|DD|0D|D0|OD|WW|WD|LL|HH|HR|LR|DBG|D8G|HT|E)\b|"
+        r"\b(?:SH|PH|CH|BB|DD|0D|D0|OD|WW|WD|LL|HH|HR|LR|DBG|D8G|HT)\s+\d{3,6}\b",
+        re.IGNORECASE,
+    )
+    already_matched = [t for t in tokens if direct_re.search(t.text)]
+
+    used_nums = set()
+    for ct in code_toks:
+        if any(abs(ct.cx - am.cx) <= 0.008 and abs(ct.cy - am.cy) <= 0.008 for am in already_matched):
+            continue
+        is_ct_rot = ct.source == "RAPIDOCR_90"
+        best_idx: Optional[int] = None
+        best_d = 1.0
+        for idx, nt in enumerate(num_toks):
+            if idx in used_nums:
+                continue
+            if (nt.source == "RAPIDOCR_90") != is_ct_rot:
+                continue
+            horiz = (
+                abs(nt.cy - ct.cy) <= 0.006
+                and (-0.004 <= (ct.x0 - nt.x1) <= 0.015 or -0.004 <= (nt.x0 - ct.x1) <= 0.015)
+            )
+            vert = (
+                abs(nt.cx - ct.cx) <= 0.009
+                and (-0.004 <= (nt.y0 - ct.y1) <= 0.016 or -0.004 <= (ct.y0 - nt.y1) <= 0.016)
+            )
+            if horiz or vert:
+                d = math.hypot(nt.cx - ct.cx, nt.cy - ct.cy)
+                if d < best_d:
+                    best_d = d
+                    best_idx = idx
+        if best_idx is not None:
+            used_nums.add(best_idx)
+            nt = num_toks[best_idx]
+            merged_txt = f"{nt.text.strip()} {ct.text.strip()}"
+            augmented.append(
+                SpatialToken(
+                    min(nt.x0, ct.x0),
+                    min(nt.y0, ct.y0),
+                    max(nt.x1, ct.x1),
+                    max(nt.y1, ct.y1),
+                    merged_txt,
+                    nt.source,
+                )
+            )
+    return augmented
+
+
+def _disambiguate_dbg_callouts(
+    callouts: List[Dict[str, Any]],
+    tokens: List[SpatialToken],
+) -> None:
+    """
+    Split guide_rail_dbg callouts cleanly into Car Guide Rail DBG (car_dbg) vs
+    CWT Guide Rail DBG (cwt_dbg) so 1830 Car DBG and 1070 CWT DBG are never conflated.
+    """
+    bb_vals = [
+        float(c["numericValue"])
+        for c in callouts
+        if c["canonicalKey"] == "car_width_bb" and c["numericValue"] is not None
+    ]
+    max_bb = max(bb_vals) if bb_vals else None
+
+    cwt_pts = [
+        (t.cx, t.cy)
+        for t in tokens
+        if re.search(r"\b(?:cwt|counter\s*weight|counterweight)\b", t.text, re.IGNORECASE)
+    ]
+    car_pts = [
+        (t.cx, t.cy)
+        for t in tokens
+        if re.search(r"\bcar\b", t.text, re.IGNORECASE)
+    ]
+
+    dbg_items = [c for c in callouts if c["canonicalKey"] == "guide_rail_dbg" and c["numericValue"] is not None]
+    if not dbg_items:
+        return
+
+    distinct_vals = sorted({float(c["numericValue"]) for c in dbg_items}, reverse=True)
+    max_dbg = distinct_vals[0]
+
+    for c in dbg_items:
+        val = float(c["numericValue"])
+        rect = c.get("rectNorm") or [0.5, 0.5, 0.5, 0.5]
+        cx = (rect[0] + rect[2]) * 0.5
+        cy = (rect[1] + rect[3]) * 0.5
+        d_cwt = min((math.hypot(cx - px, cy - py) for px, py in cwt_pts), default=9.9)
+        d_car = min((math.hypot(cx - px, cy - py) for px, py in car_pts), default=9.9)
+
+        if len(distinct_vals) >= 2:
+            is_car = val >= max_dbg - 1e-6 and (max_bb is None or val >= max_bb * 0.90)
+            if d_cwt < 0.08 and d_cwt + 0.02 < d_car:
+                is_car = False
+        else:
+            if d_cwt < 0.08 and d_cwt + 0.02 < d_car:
+                is_car = False
+            elif max_bb is not None:
+                is_car = val >= max_bb * 0.92
+            else:
+                is_car = val >= 1350.0
+
+        canon = "car_dbg" if is_car else "cwt_dbg"
+        pname, comp = DIM_COMPONENT_META[canon]
+        c["canonicalKey"] = canon
+        c["parameterName"] = pname
+        c["component"] = comp
+
+
 def extract_dimension_and_hardware_callouts(
     tokens: List[SpatialToken],
     page_number: int,
     default_elevators: List[str],
     extraction_method: str,
+    sheet_category: str = "UNKNOWN",
 ) -> List[Dict[str, Any]]:
     callouts: List[Dict[str, Any]] = []
     seen = set()
 
+    work_tokens = _augment_adjacent_dim_tokens(tokens)
+
     lift_anchors: List[Tuple[float, float, List[str]]] = []
-    for tok in tokens:
+    for tok in work_tokens:
         lifts = expand_lift_token_or_range(tok.text)
         if lifts:
             lift_anchors.append((tok.cx, tok.cy, lifts))
@@ -91,19 +267,28 @@ def extract_dimension_and_hardware_callouts(
         return best_lifts if best_lifts else list(default_elevators)
 
     dim_pat = re.compile(
-        r"(?<![A-Za-z0-9.])(?:(\d{3,5})[\s,]*(SH|PH|CH|BB|DD|WW|WD|LL|HH|HR|LR|DBG|AH|HE)|(\d{2,5})\s*=\s*(SS|CH|BB|DD|WW|WD|LL|HH|HR|LR|SH|PH|HE|H)\b|(SH|PH|CH|BB|B8|8B|DD|WW|WD|LL|HH|HR|LR|DBG|AH|HE)\s*=\s*(\d{2,5}))\b",
+        r"(?<![A-Za-z0-9.])(?:"
+        r"(\d{3,6})[\s,]*(SH|PH|CH|BB|B8|8B|DD|0D|D0|OD|WW|WD|LL|HH|HR|LR|DBG|D8G)\b"
+        r"|(SH|PH|CH|BB|B8|8B|DD|0D|D0|OD|WW|WD|LL|HH|HR|LR|DBG|D8G|HT)\s+(\d{3,6})\b"
+        r"|(\d{4,5})\s+(E|HT)(?![A-Za-z0-9.\-])"
+        r"|(\d{2,5})\s*=\s*(SS|CH|BB|DD|0D|D0|OD|WW|WD|LL|HH|HR|LR|SH|PH|HT|E|H)\b"
+        r"|(SH|PH|CH|BB|B8|8B|DD|0D|D0|OD|WW|WD|LL|HH|HR|LR|DBG|D8G|HT|E)\s*=\s*(\d{2,5})\b"
+        r"|TRAVEL(?:\s+HEIGHT)?\s*[:=]?\s*(\d{4,6})\b"
+        r")",
         re.IGNORECASE,
     )
     hw_pat = re.compile(
-        r"\b(HR\d{2,3}[A-Z]?|KDS\d{2,3}|LCS\d*|LCI\d*|LOP\d*|FRD(?:\s+[A-Z0-9]+)?|FIREMAN|FALSE CEILING|HANDRAIL|WALL FINISH|DOOR FINISH)\b",
+        r"\b(HR\d{2,3}[A-Z]?|FALSE CEILING|HANDRAIL|WALL FINISH|DOOR FINISH)\b",
         re.IGNORECASE,
     )
 
-    for tok in tokens:
+    for tok in work_tokens:
         txt = tok.text
         if len(txt) > 140:
             continue
         if tok.cx >= 0.72 and tok.cy >= 0.72:
+            continue
+        if _EXCLUDE_NON_DIM_TEXT_RE.search(txt):
             continue
         scope = nearest_lifts(tok)
 
@@ -111,52 +296,65 @@ def extract_dimension_and_hardware_callouts(
             if m.group(1) and m.group(2):
                 num_str, code = m.group(1), m.group(2).upper()
             elif m.group(3) and m.group(4):
-                num_str, code = m.group(3), m.group(4).upper()
+                code, num_str = m.group(3).upper(), m.group(4)
+            elif m.group(5) and m.group(6):
+                num_str, code = m.group(5), m.group(6).upper()
+            elif m.group(7) and m.group(8):
+                num_str, code = m.group(7), m.group(8).upper()
+            elif m.group(9) and m.group(10):
+                code, num_str = m.group(9).upper(), m.group(10)
             else:
-                code, num_str = m.group(5).upper(), m.group(6)
+                code, num_str = "TRAVEL", m.group(11)
+
             if code in {"B8", "8B"}:
                 code = "BB"
+            elif code in {"0D", "D0", "OD"}:
+                code = "DD"
+            elif code == "D8G":
+                code = "DBG"
             if code == "H":
                 continue
-            canon = DIM_KEY_MAP.get(code)
+            if code in {"E", "HT"}:
+                if re.search(
+                    r"\b(?:EN\s*81|DATE|REV|SCALE)\b|T-\d{5,}|\d+[eE][+-]?\d+",
+                    txt,
+                    re.IGNORECASE,
+                ):
+                    continue
+
+            canon = "travel" if code == "TRAVEL" else DIM_KEY_MAP.get(code)
             if not canon:
                 continue
-            min_bounds = {
-                "CH": 1500,
-                "HH": 1500,
-                "HR": 1500,
-                "SH": 2000,
-                "PH": 400,
-                "BB": 500,
-                "DD": 500,
-                "WW": 500,
-                "WD": 500,
-                "LL": 500,
-                "LR": 500,
-                "DBG": 400,
-            }
-            if int(num_str) < min_bounds.get(code, 100):
+
+            lo, hi = DIM_BOUNDS.get(code, (100, 600000))
+            val_int = int(num_str)
+            if val_int < lo or val_int > hi:
                 continue
+
             key = (canon, num_str, tuple(scope))
             if key in seen:
                 continue
             seen.add(key)
+            pname, comp = DIM_COMPONENT_META.get(canon, (f"{code} Dimension", "General CAD"))
             callouts.append(
                 {
-                    "parameterName": f"{code} Dimension",
+                    "parameterName": pname,
                     "canonicalKey": canon,
+                    "component": comp,
                     "elevatorScope": scope,
-                    "rawValue": f"{num_str} {code}",
-                    "numericValue": float(num_str),
+                    "rawValue": f"{num_str} {code}" if code != "TRAVEL" else f"{num_str} mm",
+                    "numericValue": float(val_int),
                     "unit": "mm",
                     "sourcePage": page_number,
                     "sourceRegion": "DIMENSION_CALLOUT",
-                    "extractionMethod": extraction_method,
-                    "confidence": 0.94 if extraction_method != "RAPIDOCR_CROP" else 0.84,
+                    "extractionMethod": tok.source if tok.source in {"NATIVE_TEXT", "CAD_ANNOT_TEXT"} else extraction_method,
+                    "confidence": 0.94 if extraction_method != "RAPIDOCR_CROP" else 0.88,
+                    "rectNorm": [round(tok.x0, 4), round(tok.y0, 4), round(tok.x1, 4), round(tok.y1, 4)],
+                    "verificationStatus": "VERIFIED",
                 }
             )
 
-        if hw_pat.search(txt):
+        if sheet_category in ("UNKNOWN", "G_SHEET", "LANDING_DRAWING", "CAR_INTERIOR_DRAWING", "COP_DRAWING") and hw_pat.search(txt):
             clean_val = txt.strip()
             low_clean = clean_val.lower()
             if (
@@ -168,19 +366,19 @@ def extract_dimension_and_hardware_callouts(
             if key not in seen:
                 seen.add(key)
                 low = clean_val.lower()
-                c_key = "signalization_hardware"
                 if "handrail" in low or re.search(r"\bHR\d{2,3}[A-Z]?\b", clean_val):
-                    c_key = "handrail"
+                    c_key, comp = "handrail", "Car Handrail"
                 elif "ceiling" in low:
-                    c_key = "false_ceiling"
-                elif "fireman" in low or "frd" in low:
-                    c_key = "fireman_switch"
+                    c_key, comp = "false_ceiling", "Car Ceiling"
                 elif "finish" in low:
-                    c_key = "finish_spec"
+                    c_key, comp = "finish_spec", "Cabin / Door Finish"
+                else:
+                    continue
                 callouts.append(
                     {
                         "parameterName": "Hardware / Architectural Callout",
                         "canonicalKey": c_key,
+                        "component": comp,
                         "elevatorScope": scope,
                         "rawValue": clean_val,
                         "numericValue": None,
@@ -188,25 +386,221 @@ def extract_dimension_and_hardware_callouts(
                         "sourcePage": page_number,
                         "sourceRegion": "NOTE_BLOCK",
                         "extractionMethod": extraction_method,
-                        "confidence": 0.9 if extraction_method != "RAPIDOCR_CROP" else 0.8,
+                        "confidence": 0.9 if extraction_method != "RAPIDOCR_CROP" else 0.82,
+                        "rectNorm": [round(tok.x0, 4), round(tok.y0, 4), round(tok.x1, 4), round(tok.y1, 4)],
+                        "verificationStatus": "VERIFIED",
                     }
                 )
 
-    max_dbg_by_scope: Dict[Tuple[str, ...], float] = {}
-    for c in callouts:
-        if c["canonicalKey"] == "guide_rail_dbg" and c["numericValue"] is not None:
-            sc_key = tuple(c["elevatorScope"])
-            cur = max_dbg_by_scope.get(sc_key)
-            if cur is None or float(c["numericValue"]) > cur:
-                max_dbg_by_scope[sc_key] = float(c["numericValue"])
-    if max_dbg_by_scope:
-        callouts = [
-            c
+    _disambiguate_dbg_callouts(callouts, work_tokens)
+    return callouts
+
+
+def verify_and_recover_page_dimensions(
+    page: fitz.Page,
+    all_tokens: List[SpatialToken],
+    callouts: List[Dict[str, Any]],
+    page_number: int,
+    default_elevators: List[str],
+    rotation_deg: int,
+    skew_deg: float,
+    ocr_engine: Any,
+    extraction_method: str,
+    sheet_category: str = "UNKNOWN",
+) -> List[Dict[str, Any]]:
+    """
+    3-Pass Verification Loop for dimensions:
+    - Finds out-of-bounds suspect tokens (e.g. 455 PH, 242 HH, 26000 CH, 280 WD) or orphan codes (DD, LL)
+      missing from `callouts`, re-crops them at 4.5x DPI + CLAHE (0° & 90°), and recovers clean values.
+    - Runs relational engineering sanity checks (HR >= HH, LR >= LL, WW > BB, WD > DD) and flags
+      `NEEDS_VERIFICATION` if an anomaly cannot be resolved automatically.
+    """
+    suspect_pat = re.compile(
+        r"(\d{2,6})[\s,]*(SH|PH|CH|BB|DD|0D|D0|OD|WW|WD|LL|HH|HR|LR|DBG|D8G|HT)\b|"
+        r"\b(SH|PH|CH|BB|DD|0D|D0|OD|WW|WD|LL|HH|HR|LR|DBG|D8G|HT)[\s=]*(\d{2,6})\b",
+        re.IGNORECASE,
+    )
+    existing_keys = {c["canonicalKey"] for c in callouts}
+    suspect_boxes: List[Tuple[str, SpatialToken]] = []
+
+    for tok in all_tokens:
+        if tok.cx >= 0.72 and tok.cy >= 0.72:
+            continue
+        if _EXCLUDE_NON_DIM_TEXT_RE.search(tok.text):
+            continue
+        for m in suspect_pat.finditer(tok.text):
+            if m.group(1) and m.group(2):
+                num_s, code = m.group(1), m.group(2).upper()
+            else:
+                code, num_s = m.group(3).upper(), m.group(4)
+            if code == "D8G":
+                code = "DBG"
+            elif code in {"0D", "D0", "OD"}:
+                code = "DD"
+            canon_k = DIM_KEY_MAP.get(code)
+            if canon_k in existing_keys:
+                continue
+            lo, hi = DIM_BOUNDS.get(code, (100, 600000))
+            val = int(num_s)
+            if val < lo or val > hi:
+                suspect_boxes.append((code, tok))
+                break
+
+        txt_up = tok.text.strip().upper()
+        if "car_depth_dd" not in existing_keys and txt_up in {"DD", "0D", "D0", "OD"}:
+            suspect_boxes.append(("DD", tok))
+        if "car_width_bb" not in existing_keys and re.search(
+            r"\b([1-3]\d{3})\s*(?:88|B8|8B)\b", tok.text
+        ):
+            suspect_boxes.append(("BB", tok))
+        if "door_clear_width_ll" not in existing_keys:
+            if re.search(r"\b1\d{2}[^\w\s]?\s*L\b|\b\d{3,4}\s*[μu]\b", tok.text, re.IGNORECASE):
+                suspect_boxes.append(("LL", tok))
+
+    if "door_clear_width_ll" not in existing_keys:
+        lr_cands = [c for c in callouts if c["canonicalKey"] == "door_raw_width_lr" and c.get("rectNorm")]
+        for lr_c in lr_cands[:2]:
+            rx0, ry0, rx1, ry1 = lr_c["rectNorm"]
+            synth_tok = SpatialToken(
+                max(0.0, rx0 - 0.015),
+                max(0.0, ry0 - 0.028),
+                min(1.0, rx1 + 0.015),
+                ry1,
+                "LL",
+                "RAPIDOCR_CROP",
+            )
+            suspect_boxes.append(("LL", synth_tok))
+
+    recovered_tokens: List[SpatialToken] = []
+    if ocr_engine is not None:
+        seen_rects: List[Tuple[float, float]] = []
+        for _, stok in suspect_boxes:
+            if len(seen_rects) >= 8:
+                break
+            if any(abs(stok.cx - sx) <= 0.04 and abs(stok.cy - sy) <= 0.04 for sx, sy in seen_rects):
+                continue
+            seen_rects.append((stok.cx, stok.cy))
+            pad_box = (stok.x0, stok.y0, stok.x1, stok.y1)
+            rec_toks = recrop_verify_token(
+                page,
+                pad_box,
+                rotation_deg,
+                skew_deg,
+                ocr_engine,
+                try_vertical=True,
+                pad=0.035,
+            )
+            recovered_tokens.extend(rec_toks)
+
+    if recovered_tokens:
+        merged_toks = all_tokens + recovered_tokens
+        rec_callouts = extract_dimension_and_hardware_callouts(
+            merged_toks,
+            page_number,
+            default_elevators,
+            extraction_method,
+            sheet_category=sheet_category,
+        )
+        old_keys = {
+            (c["canonicalKey"], c["rawValue"], tuple(c["elevatorScope"])) for c in callouts
+        }
+        for rc in rec_callouts:
+            if rc["canonicalKey"] in existing_keys:
+                continue
+            rk = (rc["canonicalKey"], rc["rawValue"], tuple(rc["elevatorScope"]))
+            if rk not in old_keys:
+                rc["verificationNote"] = "Recovered via 4.5x CLAHE verification loop"
+                callouts.append(rc)
+                old_keys.add(rk)
+        existing_keys = {c["canonicalKey"] for c in callouts}
+
+    # Geometric car-plan stack recovery: if car_width_bb is still missing and "<num> 88"
+    # sits directly stacked with a guide-rail DBG callout at matching X-center, recover as BB.
+    if "car_width_bb" not in existing_keys:
+        dbg_rects = [
+            c["rectNorm"]
             for c in callouts
-            if c["canonicalKey"] != "guide_rail_dbg"
-            or c["numericValue"] is None
-            or float(c["numericValue"]) >= max_dbg_by_scope[tuple(c["elevatorScope"])] - 1e-6
+            if c.get("canonicalKey") in {"car_dbg", "cwt_dbg", "guide_rail_dbg"}
+            and c.get("rectNorm")
         ]
+        if dbg_rects:
+            all_scan_toks = all_tokens + recovered_tokens
+            lift_anchors_bb = [
+                (t.cx, t.cy, expand_lift_token_or_range(t.text))
+                for t in all_scan_toks
+                if expand_lift_token_or_range(t.text)
+            ]
+            for tok in all_scan_toks:
+                m88 = re.fullmatch(r"([1-3]\d{3})\s+88", tok.text.strip())
+                if not m88:
+                    continue
+                val_int = int(m88.group(1))
+                if val_int < 800 or val_int > 4000:
+                    continue
+                if any(
+                    abs(tok.cx - 0.5 * (dr[0] + dr[2])) <= 0.025
+                    and abs(tok.cy - 0.5 * (dr[1] + dr[3])) <= 0.045
+                    for dr in dbg_rects
+                ):
+                    best_d = 0.16
+                    bb_scope = list(default_elevators)
+                    for lx, ly, l_ids in lift_anchors_bb:
+                        d = math.hypot(tok.cx - lx, tok.cy - ly)
+                        if d < best_d:
+                            best_d = d
+                            bb_scope = l_ids
+                    pname, comp = DIM_COMPONENT_META["car_width_bb"]
+                    callouts.append(
+                        {
+                            "parameterName": pname,
+                            "canonicalKey": "car_width_bb",
+                            "component": comp,
+                            "elevatorScope": bb_scope,
+                            "rawValue": f"{val_int} BB",
+                            "numericValue": float(val_int),
+                            "unit": "mm",
+                            "sourcePage": page_number,
+                            "sourceRegion": "DIMENSION_CALLOUT",
+                            "extractionMethod": extraction_method,
+                            "confidence": 0.88,
+                            "rectNorm": [round(tok.x0, 4), round(tok.y0, 4), round(tok.x1, 4), round(tok.y1, 4)],
+                            "verificationStatus": "VERIFIED",
+                            "verificationNote": "Recovered BB from car-plan DBG stack",
+                        }
+                    )
+                    break
+
+    # Per-candidate relational sanity checks: drop invalid spurious outliers whenever a valid peer exists
+    def _prune_pair(smaller_key: str, larger_key: str, strict: bool, label_s: str, label_l: str) -> None:
+        smalls = [c for c in callouts if c["canonicalKey"] == smaller_key and c["numericValue"] is not None]
+        larges = [c for c in callouts if c["canonicalKey"] == larger_key and c["numericValue"] is not None]
+        if not smalls or not larges:
+            return
+        valid_pairs = [
+            (s, l)
+            for s in smalls
+            for l in larges
+            if (float(l["numericValue"]) > float(s["numericValue"]) if strict else float(l["numericValue"]) >= float(s["numericValue"]))
+        ]
+        if valid_pairs:
+            valid_small_ids = {id(s) for s, _ in valid_pairs}
+            valid_large_ids = {id(l) for _, l in valid_pairs}
+            callouts[:] = [
+                c
+                for c in callouts
+                if (c["canonicalKey"] != smaller_key or id(c) in valid_small_ids)
+                and (c["canonicalKey"] != larger_key or id(c) in valid_large_ids)
+            ]
+        else:
+            note = f"Relational check failed: {label_l} <= {label_s}"
+            for item in smalls + larges:
+                item["verificationStatus"] = "NEEDS_VERIFICATION"
+                item["verificationNote"] = note
+
+    _prune_pair("door_clear_height_hh", "door_raw_height_hr", False, "HH", "HR")
+    _prune_pair("door_clear_width_ll", "door_raw_width_lr", False, "LL", "LR")
+    _prune_pair("car_width_bb", "shaft_width_ww", True, "BB", "WW")
+    _prune_pair("car_depth_dd", "shaft_depth_wd", True, "DD", "WD")
 
     return callouts
 
@@ -259,7 +653,7 @@ def parse_description_of_items_table(
         return []
 
     item_rows: List[Tuple[str, str, SpatialToken]] = []
-    candidate_vals: List[SpatialToken] = []
+    unmatched_body: List[SpatialToken] = []
     note_lines: List[SpatialToken] = []
 
     for tok in body:
@@ -268,7 +662,40 @@ def parse_description_of_items_table(
             canon_key, disp = matched
             item_rows.append((canon_key, disp, tok))
         else:
-            candidate_vals.append(tok)
+            unmatched_body.append(tok)
+
+    dynamic_row_pat = re.compile(r"^\s*(\d{1,2}(?:[.,]\d{1,2})?)\s+([A-Za-z][A-Za-z0-9 /\-().]{2,48})\s*$")
+    known_x_anchor = (
+        sum(r[2].x0 for r in item_rows) / len(item_rows) if item_rows else anchor.x0
+    )
+    candidate_vals: List[SpatialToken] = []
+    for tok in unmatched_body:
+        t_clean = tok.text.strip()
+        m_dyn = dynamic_row_pat.match(t_clean)
+        x_aligned = (
+            abs(tok.x0 - known_x_anchor) <= 0.055
+            if item_rows
+            else tok.x0 <= anchor.x0 + 0.12
+        )
+        if (
+            m_dyn
+            and x_aligned
+            and not re.match(r"^(?:refer\s*to|only\s+for|note\b|comment\b)", t_clean, re.IGNORECASE)
+            and not re.match(r"^\d+\s*(?:mm|kg|m/s|m2|m²|kn|kw|hz)\b", t_clean, re.IGNORECASE)
+            and not re.match(
+                r"^\d{1,2}\s*(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\b",
+                t_clean,
+                re.IGNORECASE,
+            )
+        ):
+            num_part = m_dyn.group(1).replace(",", ".")
+            label_part = re.sub(r"\s+", " ", m_dyn.group(2)).strip()
+            num_slug = re.sub(r"[^0-9]+", "_", num_part).strip("_")
+            lbl_slug = re.sub(r"[^a-z0-9]+", "_", label_part.lower()).strip("_")[:36]
+            if num_slug and lbl_slug:
+                item_rows.append((f"item_{num_slug}_{lbl_slug}", f"{num_part} {label_part}", tok))
+                continue
+        candidate_vals.append(tok)
 
     if not item_rows:
         return []
@@ -291,9 +718,13 @@ def parse_description_of_items_table(
             fb_notes.append(tok)
             continue
         if tok.cx > left_label_x_anchor + 0.055 and tok.cy <= max_row_y + 0.015:
-            if len(tok.text.strip()) <= 2 or re.match(r"^\d+\s*(?:dut|oct|c)\s*\d+$", low_t):
-                continue
-            if re.match(r"^(?:nty|vhy|vky|rah[il]|ecof)", low_t):
+            if (
+                len(tok.text.strip()) <= 2
+                or re.match(
+                    r"^\d{1,2}\s*(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec|[/\-.])\s*\d{2,4}$",
+                    low_t,
+                )
+            ):
                 continue
             right_vals.append(tok)
 
@@ -599,3 +1030,158 @@ def extract_m_and_s_layout_features(
                 )
 
     return params, extra_tokens
+
+
+_B_TRAVEL_PATS = (
+    re.compile(r"\btravel\s*[:=]?\s*(\d{4,6})\s*(?:mm)?\b", re.IGNORECASE),
+    re.compile(r"\b(\d{4,6})\s*(?:mm\s*)?travel\b", re.IGNORECASE),
+)
+_B_SHAFT_HEIGHT_PATS = (
+    re.compile(r"\b(?:total\s+)?(?:shaft|well|hoistway)\s*height\s*[:=]?\s*(\d{4,6})\s*(?:mm)?\b", re.IGNORECASE),
+    re.compile(r"\b(\d{4,6})\s*(?:mm\s*)?(?:shaft|well|hoistway)\s*height\b", re.IGNORECASE),
+)
+_B_EQUIP_FAMILIES: List[Tuple[str, re.Pattern[str]]] = [
+    ("lcs", re.compile(r"\b(LCSS|LCS[0-9A-Z\-]*)\b", re.IGNORECASE)),
+    ("hli", re.compile(r"\b((?:HLI|HL-H|HU-H)[0-9A-Z\-]*)\b", re.IGNORECASE)),
+    ("lci", re.compile(r"\b(LCI[0-9A-Z\-]*)\b", re.IGNORECASE)),
+    ("lop", re.compile(r"\b(LOP[0-9A-Z\-]*)\b", re.IGNORECASE)),
+    ("frd", re.compile(r"\b(FRD(?:\s*AE)?|FIREMAN(?:'?S)?\s*(?:LIFT\s*)?SWITCH)\b", re.IGNORECASE)),
+    ("frm", re.compile(r"\b(FRM[0-9A-Z\-]*)\b", re.IGNORECASE)),
+    ("switch_button", re.compile(r"\b(KEY\s*SWITCH|PUSH\s*BUTTON|EMERGENCY\s*SWITCH|FIRE\s*SWITCH)\b", re.IGNORECASE)),
+]
+
+
+def extract_b_sheet_shaft_specs(
+    tokens: List[SpatialToken],
+    page_number: int,
+    default_elevators: List[str],
+    extraction_method: str,
+) -> List[Dict[str, Any]]:
+    """Extract Travel and Shaft Height callouts on LAYOUT_B_SHEET shaft views."""
+    results: List[Dict[str, Any]] = []
+    seen = set()
+    scope = list(default_elevators)
+
+    for tok in tokens:
+        if tok.cx >= 0.72 and tok.cy >= 0.78:
+            continue
+        txt = tok.text.strip()
+        if not txt or len(txt) > 120:
+            continue
+
+        for pat in _B_TRAVEL_PATS:
+            m = pat.search(txt)
+            if m:
+                val = int(m.group(1))
+                if val >= 2000 and ("b_sheet_travel", val) not in seen:
+                    seen.add(("b_sheet_travel", val))
+                    results.append(
+                        {
+                            "parameterName": "Shaft Travel (B-Sheet)",
+                            "canonicalKey": "b_sheet_travel",
+                            "elevatorScope": scope,
+                            "rawValue": f"{val} mm",
+                            "numericValue": float(val),
+                            "unit": "mm",
+                            "sourcePage": page_number,
+                            "sourceRegion": "DIMENSION_CALLOUT",
+                            "extractionMethod": extraction_method,
+                            "confidence": 0.92 if extraction_method != "RAPIDOCR_CROP" else 0.84,
+                        }
+                    )
+                break
+
+        for pat in _B_SHAFT_HEIGHT_PATS:
+            m = pat.search(txt)
+            if m:
+                val = int(m.group(1))
+                if val >= 3000 and ("b_sheet_shaft_height", val) not in seen:
+                    seen.add(("b_sheet_shaft_height", val))
+                    results.append(
+                        {
+                            "parameterName": "Shaft Height (B-Sheet)",
+                            "canonicalKey": "b_sheet_shaft_height",
+                            "elevatorScope": scope,
+                            "rawValue": f"{val} mm",
+                            "numericValue": float(val),
+                            "unit": "mm",
+                            "sourcePage": page_number,
+                            "sourceRegion": "DIMENSION_CALLOUT",
+                            "extractionMethod": extraction_method,
+                            "confidence": 0.92 if extraction_method != "RAPIDOCR_CROP" else 0.84,
+                        }
+                    )
+                break
+
+    return results
+
+
+def extract_b_sheet_equipment_counts(
+    tokens: List[SpatialToken],
+    page_number: int,
+    default_elevators: List[str],
+    extraction_method: str,
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """
+    Count landing equipment availability & device counts on LAYOUT_B_SHEET door/opening views
+    position-independently (LCS, HLI, LCI, LOP, FRD, FRM, switch/button) regardless of XY placement.
+    """
+    hits_by_family: Dict[str, List[Tuple[float, float, str]]] = {}
+
+    for tok in tokens:
+        if tok.cx >= 0.72 and tok.cy >= 0.78:
+            continue
+        txt = tok.text.strip()
+        if not txt or len(txt) > 48:
+            continue
+        if re.search(r"hole\s*provision|by\s*builder|by\s*others|legend|abbreviation|notes?\s*:", txt, re.IGNORECASE):
+            continue
+
+        matched_fire_family = False
+        for fam, pat in _B_EQUIP_FAMILIES:
+            if fam == "switch_button" and matched_fire_family:
+                continue
+            for m in pat.finditer(txt):
+                code = re.sub(r"\s+", " ", m.group(1).strip().upper())
+                if code == "LCSS":
+                    code = "LCS5"
+                if fam in {"frd", "frm"}:
+                    matched_fire_family = True
+                pts = hits_by_family.setdefault(fam, [])
+                if not any(abs(tok.cx - px) <= 0.015 and abs(tok.cy - py) <= 0.015 for px, py, _ in pts):
+                    pts.append((tok.cx, tok.cy, code))
+
+    spec_entries: List[Dict[str, Any]] = []
+    inventory: List[Dict[str, Any]] = []
+    scope = list(default_elevators)
+
+    for fam, pts in sorted(hits_by_family.items()):
+        count = len(pts)
+        if count <= 0:
+            continue
+        codes = sorted({c for _, _, c in pts})
+        spec_entries.append(
+            {
+                "parameterName": f"Landing Equipment Count ({fam.upper()})",
+                "canonicalKey": f"b_equip_count_{fam}",
+                "elevatorScope": scope,
+                "rawValue": f"{count} ({', '.join(codes)})",
+                "numericValue": float(count),
+                "unit": "pcs",
+                "sourcePage": page_number,
+                "sourceRegion": "NOTE_BLOCK",
+                "extractionMethod": extraction_method,
+                "confidence": 0.90 if extraction_method != "RAPIDOCR_CROP" else 0.84,
+            }
+        )
+        inventory.append(
+            {
+                "deviceFamily": fam.upper(),
+                "count": count,
+                "codes": codes,
+                "elevatorScope": scope,
+                "sourcePage": page_number,
+            }
+        )
+
+    return spec_entries, inventory

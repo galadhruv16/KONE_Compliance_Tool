@@ -11,6 +11,7 @@ import {
   GadProjectMapping,
   GadProjectRedlineData,
   GadProjectWorkspace,
+  GadRowVerifyDecision,
   GadSheetPairMapping,
 } from '../../types/gad.js';
 import { logger } from '../../logging/logger.js';
@@ -43,6 +44,7 @@ import {
   runRedlineHuntStage,
   runSpecExtractionStage,
   updateFindingSignOffStage,
+  verifyTableRowStage,
 } from './workspace/analysisStage.js';
 import { buildProjectSlug } from './workspace/summaries.js';
 import { deduplicateRedlineCandidates } from './workspace/redlineDedup.js';
@@ -351,6 +353,28 @@ export class GadWorkspaceStore {
         (id) => this.getProjectResults(id),
         projectId,
         findingId,
+        input
+      )
+    );
+  }
+
+  async verifyTableRow(
+    projectId: string,
+    rowId: string,
+    input: {
+      decision: GadRowVerifyDecision;
+      correctedSlValue?: string | null;
+      correctedApprovedValue?: string | null;
+      comment?: string;
+    }
+  ): Promise<{ project: GadProjectWorkspace; results: GadProjectComparisonResult }> {
+    return this.fsOps.withProjectLock(projectId, () =>
+      verifyTableRowStage(
+        this.fsOps,
+        (id) => this.getProject(id),
+        (id) => this.getProjectResults(id),
+        projectId,
+        rowId,
         input
       )
     );

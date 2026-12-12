@@ -9,6 +9,242 @@ import {
 import { classifySpecKeyMs2 } from './ms2Classifier.js';
 import { areSpecValuesEquivalent } from './specEquivalence.js';
 
+export const STRUCTURAL_DIM_KEYS = new Set<string>([
+  'shaft_headroom_sh',
+  'pit_depth_ph',
+  'car_height_ch',
+  'top_floor_datum_e',
+  'top_height_ht',
+  'door_clear_height_hh',
+  'door_raw_height_hr',
+  'shaft_width_ww',
+  'shaft_depth_wd',
+  'car_dbg',
+  'cwt_dbg',
+  'guide_rail_dbg',
+  'car_width_bb',
+  'car_depth_dd',
+  'door_clear_width_ll',
+  'door_raw_width_lr',
+  'travel',
+]);
+
+export const A_SHEET_FALLBACK_KEYS = new Set<string>([
+  'shaft_headroom_sh',
+  'pit_depth_ph',
+  'car_height_ch',
+  'door_clear_height_hh',
+]);
+
+export const B_SHEET_FALLBACK_KEYS = new Set<string>([
+  'door_clear_width_ll',
+  'door_clear_height_hh',
+  'door_raw_width_lr',
+  'door_raw_height_hr',
+  'travel',
+]);
+
+export function isOutOfScopeKey(key: string): boolean {
+  return (
+    key === 'signalization_hardware' ||
+    key.startsWith('b_equip_count_') ||
+    key.startsWith('en81_row_') ||
+    key.startsWith('reaction_mr_') ||
+    key.startsWith('reaction_pit_') ||
+    key.startsWith('guide_rail_fx_') ||
+    key.startsWith('guide_rail_fy_')
+  );
+}
+
+export function normalizeDimKey(key: string | null): string | null {
+  if (!key) return null;
+  if (key === 'travel_height' || key === 'b_sheet_travel') return 'travel';
+  return key;
+}
+
+const DIM_TO_GSHEET_ANCHOR: Record<string, string> = {
+  car_width_bb: 'car_internal_width',
+  car_depth_dd: 'car_internal_depth',
+  car_height_ch: 'car_internal_height',
+  door_clear_width_ll: 'door_width',
+  door_clear_height_hh: 'door_height',
+  travel: 'travel',
+};
+
+export function collectHierarchicalStructuralDimsForLift(
+  pages: GadPageExtractionResult[],
+  targetLift: string,
+  inheritedFromLift: string | null
+): Map<string, GadSpecParamEntry> {
+  const resolved = new Map<string, GadSpecParamEntry>();
+
+  // Gather G_SHEET anchors for tie-breaking when two candidates have identical support
+  const gSheetAnchors = new Map<string, number>();
+  for (const pg of pages) {
+    if (pg.sheetCategory !== 'G_SHEET') continue;
+    for (const s of pg.specParams) {
+      if (!s.canonicalKey || s.numericValue === null) continue;
+      const matchesLift =
+        s.elevatorScope.length === 0 ||
+        s.elevatorScope.includes(targetLift) ||
+        (inheritedFromLift ? s.elevatorScope.includes(inheritedFromLift) : false);
+      if (matchesLift) {
+        gSheetAnchors.set(s.canonicalKey, s.numericValue);
+      }
+    }
+  }
+
+  const collectTier = (
+    pageFilter: (pg: GadPageExtractionResult) => boolean,
+    allowedKeys: Set<string>
+  ) => {
+    const candidatesByKey = new Map<string, Array<{ item: GadSpecParamEntry; specificity: number }>>();
+
+    for (const pg of pages) {
+      if (!pageFilter(pg)) continue;
+      for (const item of [...pg.specParams, ...pg.dimensionCallouts]) {
+        const normKey = normalizeDimKey(item.canonicalKey);
+        if (!normKey || !allowedKeys.has(normKey)) continue;
+
+        let specificity = 0;
+        const scopeLen = item.elevatorScope.length;
+        if (item.elevatorScope.includes(targetLift)) {
+          specificity = scopeLen <= 2 ? 1000 - scopeLen : 800 - Math.min(scopeLen, 100);
+        } else if (inheritedFromLift && item.elevatorScope.includes(inheritedFromLift)) {
+          specificity = scopeLen <= 2 ? 950 - scopeLen : 750 - Math.min(scopeLen, 100);
+        } else if (scopeLen === 0) {
+          specificity = 100;
+        } else {
+          continue;
+        }
+
+        const list = candidatesByKey.get(normKey) ?? [];
+        list.push({ item, specificity });
+        candidatesByKey.set(normKey, list);
+      }
+    }
+
+    for (const [normKey, entries] of candidatesByKey.entries()) {
+      if (resolved.has(normKey) || entries.length === 0) continue;
+
+      const maxSpec = Math.max(...entries.map((e) => e.specificity));
+      const topSpecEntries = entries.filter((e) => e.specificity === maxSpec).map((e) => e.item);
+
+      // Group by numericValue (or normalized rawValue) for consensus voting
+      const groups = new Map<
+        string,
+        { rep: GadSpecParamEntry; count: number; verifiedCount: number; matchesG: boolean }
+      >();
+      const gAnchorKey = DIM_TO_GSHEET_ANCHOR[normKey];
+      const gAnchorVal = gAnchorKey ? gSheetAnchors.get(gAnchorKey) : undefined;
+
+      for (const item of topSpecEntries) {
+        const valKey =
+          item.numericValue !== null ? String(item.numericValue) : item.rawValue.trim().toUpperCase();
+        const isVerified = item.verificationStatus !== 'NEEDS_VERIFICATION';
+        const matchesG =
+          gAnchorVal !== undefined &&
+          item.numericValue !== null &&
+          Math.abs(item.numericValue - gAnchorVal) < 1e-6;
+        const prev = groups.get(valKey);
+        if (!prev) {
+          groups.set(valKey, {
+            rep: item,
+            count: 1,
+            verifiedCount: isVerified ? 1 : 0,
+            matchesG,
+          });
+        } else {
+          prev.count += 1;
+          if (isVerified) prev.verifiedCount += 1;
+          if (isVerified && prev.rep.verificationStatus === 'NEEDS_VERIFICATION') {
+            prev.rep = item;
+          } else if (item.confidence > prev.rep.confidence) {
+            prev.rep = item;
+          }
+        }
+      }
+
+      const bestGroup = Array.from(groups.values()).sort((a, b) => {
+        const aHasVer = a.verifiedCount > 0 ? 1 : 0;
+        const bHasVer = b.verifiedCount > 0 ? 1 : 0;
+        if (bHasVer !== aHasVer) return bHasVer - aHasVer;
+        if (b.matchesG !== a.matchesG) return b.matchesG ? 1 : -1;
+        if (b.count !== a.count) return b.count - a.count;
+        return b.rep.confidence - a.rep.confidence;
+      })[0];
+
+      if (bestGroup) {
+        resolved.set(
+          normKey,
+          bestGroup.rep.canonicalKey === normKey
+            ? bestGroup.rep
+            : { ...bestGroup.rep, canonicalKey: normKey }
+        );
+      }
+    }
+  };
+
+  // Priority 1: I_SHEET primary source of truth for all structural dims
+  collectTier((pg) => pg.sheetCategory === 'I_SHEET', STRUCTURAL_DIM_KEYS);
+  // Priority 2: A_SHEET fallback ONLY for SH, PH, CH, HH when omitted from I_SHEET
+  collectTier((pg) => pg.sheetCategory === 'LAYOUT_A_SHEET', A_SHEET_FALLBACK_KEYS);
+  // Priority 3: B_SHEET & Landing Drawing fallback for LL, HH, LR, HR, travel when omitted from I_SHEET
+  collectTier(
+    (pg) => pg.sheetCategory === 'LAYOUT_B_SHEET' || pg.sheetCategory === 'LANDING_DRAWING',
+    B_SHEET_FALLBACK_KEYS
+  );
+  // Priority 4: Other sheets (e.g. G_SHEET travel) ONLY when I/A/B did not supply the key
+  collectTier(
+    (pg) =>
+      pg.sheetCategory !== 'I_SHEET' &&
+      pg.sheetCategory !== 'LAYOUT_A_SHEET' &&
+      pg.sheetCategory !== 'LAYOUT_B_SHEET' &&
+      pg.sheetCategory !== 'LANDING_DRAWING',
+    STRUCTURAL_DIM_KEYS
+  );
+  // Priority 5: G_SHEET Technical Specification table fallback (BB/DD/CH/LL/HH/Travel)
+  const gSheetSpecByKey = new Map<string, { item: GadSpecParamEntry; specificity: number }>();
+  for (const pg of pages) {
+    if (pg.sheetCategory !== 'G_SHEET') continue;
+    for (const s of pg.specParams) {
+      if (!s.canonicalKey) continue;
+      const scopeLen = s.elevatorScope.length;
+      let specificity = 0;
+      if (s.elevatorScope.includes(targetLift)) {
+        specificity = scopeLen <= 2 ? 1000 - scopeLen : 800 - Math.min(scopeLen, 100);
+      } else if (inheritedFromLift && s.elevatorScope.includes(inheritedFromLift)) {
+        specificity = scopeLen <= 2 ? 950 - scopeLen : 750 - Math.min(scopeLen, 100);
+      } else if (scopeLen === 0) {
+        specificity = 100;
+      } else {
+        continue;
+      }
+      const prev = gSheetSpecByKey.get(s.canonicalKey);
+      if (!prev || specificity > prev.specificity) {
+        gSheetSpecByKey.set(s.canonicalKey, { item: s, specificity });
+      }
+    }
+  }
+  for (const [dimKey, gSpecKey] of Object.entries(DIM_TO_GSHEET_ANCHOR)) {
+    if (resolved.has(dimKey)) continue;
+    const gMatch = gSheetSpecByKey.get(gSpecKey);
+    if (gMatch) {
+      resolved.set(dimKey, {
+        ...gMatch.item,
+        canonicalKey: dimKey,
+      });
+    }
+  }
+
+  // Drop legacy unsplit guide_rail_dbg if split car_dbg / cwt_dbg are already resolved
+  if (resolved.has('car_dbg') || resolved.has('cwt_dbg')) {
+    resolved.delete('guide_rail_dbg');
+  }
+
+  return resolved;
+}
+
 export function collectSpecMapForLift(
   pages: GadPageExtractionResult[],
   targetLift: string,
@@ -20,6 +256,7 @@ export function collectSpecMapForLift(
     for (const pg of pages) {
       for (const item of [...pg.specParams, ...pg.dimensionCallouts]) {
         if (!item.canonicalKey || item.canonicalKey === 'equipment_number') continue;
+        if (isOutOfScopeKey(item.canonicalKey)) continue;
         if (!predicate(item.elevatorScope)) continue;
         map.set(item.canonicalKey, item);
       }
@@ -36,12 +273,7 @@ export function collectSpecMapForLift(
 }
 
 export function isRelocatableEntityKey(key: string): boolean {
-  return (
-    key.startsWith('en81_row_') ||
-    key.startsWith('reaction_mr_') ||
-    key.startsWith('reaction_pit_') ||
-    key.startsWith('guide_rail_')
-  );
+  return key === 'b_sheet_travel' || key === 'b_sheet_shaft_height';
 }
 
 export function buildLayer1SpecDiffs(params: {
@@ -128,16 +360,21 @@ export function buildLayer1SpecDiffs(params: {
 
       const slHasTable = Array.from(slSpecs.keys()).some((k) => k.startsWith('item_'));
       const appHasTable = Array.from(appSpecs.keys()).some((k) => k.startsWith('item_'));
+      const slHasBEquip = Array.from(slSpecs.keys()).some((k) => k.startsWith('b_equip_count_'));
+      const appHasBEquip = Array.from(appSpecs.keys()).some((k) => k.startsWith('b_equip_count_'));
       const hasItem4 = slSpecs.has('item_4_key_switch') || appSpecs.has('item_4_key_switch');
       const hasItem9 = slSpecs.has('item_9_handrail') || appSpecs.has('item_9_handrail');
 
       for (const [canonKey, slParam] of slSpecs.entries()) {
+        if (STRUCTURAL_DIM_KEYS.has(normalizeDimKey(canonKey) ?? '')) continue;
         if (hasItem4 && canonKey === 'fireman_switch') continue;
         if (hasItem9 && canonKey === 'handrail') continue;
 
         const appParam = appSpecs.get(canonKey);
         if (!appParam) {
-          if (slHasTable && appHasTable && canonKey.startsWith('item_')) {
+          const isRemovedTableItem = slHasTable && appHasTable && canonKey.startsWith('item_');
+          const isRemovedBEquip = slHasBEquip && appHasBEquip && canonKey.startsWith('b_equip_count_');
+          if (isRemovedTableItem || isRemovedBEquip) {
             const cls = classifySpecKeyMs2(canonKey);
             pushSpecBucket(`${pair.pairId}|removed|${canonKey}|${slParam.rawValue}`, {
               liftId,
@@ -185,13 +422,15 @@ export function buildLayer1SpecDiffs(params: {
       }
 
       for (const [canonKey, appParam] of appSpecs.entries()) {
+        if (STRUCTURAL_DIM_KEYS.has(normalizeDimKey(canonKey) ?? '')) continue;
         if (slSpecs.has(canonKey)) continue;
         const isAddedTableRow = slHasTable && appHasTable && canonKey.startsWith('item_');
         const isAddedNote = slHasTable && appHasTable && canonKey === 'customer_table_note';
+        const isAddedBEquip = slHasBEquip && appHasBEquip && canonKey.startsWith('b_equip_count_');
         const isAddedCopCutout =
           (slSpecs.has('cop_main_width_mm') || slSpecs.has('cop_ext_width_mm')) &&
           canonKey === 'cop_ext_display_width_mm';
-        if (!isAddedTableRow && !isAddedNote && !isAddedCopCutout) continue;
+        if (!isAddedTableRow && !isAddedNote && !isAddedBEquip && !isAddedCopCutout) continue;
 
         const cls = classifySpecKeyMs2(canonKey);
         pushSpecBucket(`${pair.pairId}|added|${canonKey}|${appParam.rawValue}`, {
@@ -219,6 +458,62 @@ export function buildLayer1SpecDiffs(params: {
   }
 
   if (pairedSheetPairs.length > 0) {
+    // Hierarchical I_SHEET -> A_SHEET/B_SHEET fallback resolution for all 14 structural dims
+    for (const liftId of hydratedElevators) {
+      const inheritedFrom = inheritanceMap.get(liftId) ?? null;
+      const slDims = collectHierarchicalStructuralDimsForLift(
+        extraction.slPages,
+        liftId,
+        inheritedFrom
+      );
+      const appDims = collectHierarchicalStructuralDimsForLift(
+        extraction.approvedPages,
+        liftId,
+        inheritedFrom
+      );
+
+      for (const [canonKey, slParam] of slDims.entries()) {
+        const appParam = appDims.get(canonKey);
+        if (!appParam) continue;
+        comparedPairEntityKeys.add(`${liftId}|${canonKey}`);
+
+        if (!areSpecValuesEquivalent(canonKey, slParam, appParam)) {
+          const slPg = slPagesByNo.get(slParam.sourcePage);
+          const appPg = appPagesByNo.get(appParam.sourcePage);
+          const dimSheetCode =
+            slPg?.sheetCode && appPg?.sheetCode && slPg.sheetCode !== appPg.sheetCode
+              ? `${slPg.sheetCode} ↔ ${appPg.sheetCode}`
+              : (appPg?.sheetCode ?? slPg?.sheetCode ?? null);
+          const hasUnverified =
+            slParam.verificationStatus === 'NEEDS_VERIFICATION' ||
+            appParam.verificationStatus === 'NEEDS_VERIFICATION';
+          const cls = hasUnverified
+            ? 'REQUIRES_ENGINEERING_REVIEW'
+            : classifySpecKeyMs2(canonKey);
+          const compTag = slParam.component ?? appParam.component ?? '';
+          pushSpecBucket(
+            `hier|${canonKey}|${slParam.sourcePage}|${appParam.sourcePage}|${slParam.rawValue}|${appParam.rawValue}`,
+            {
+              liftId,
+              inheritedFrom,
+              sheetCategory: slPg?.sheetCategory ?? appPg?.sheetCategory ?? 'I_SHEET',
+              sheetCode: dimSheetCode,
+              slPageNumber: slParam.sourcePage,
+              approvedPageNumber: appParam.sourcePage,
+              parameterKey: canonKey,
+              title: `${slParam.parameterName} Mismatch`,
+              slValue: slParam.rawValue,
+              approvedValue: appParam.rawValue,
+              classification: cls,
+              rationale: hasUnverified
+                ? `${slParam.parameterName}${compTag ? ` (${compTag})` : ''} flagged NEEDS_VERIFICATION ("${slParam.rawValue}" vs "${appParam.rawValue}"); inspect tight crop before confirming.`
+                : `${slParam.parameterName}${compTag ? ` (${compTag})` : ''} changed from "${slParam.rawValue}" (SL p${slParam.sourcePage}${slPg?.sheetCode ? ` ${slPg.sheetCode}` : ''}) to "${appParam.rawValue}" (Approved p${appParam.sourcePage}${appPg?.sheetCode ? ` ${appPg.sheetCode}` : ''}), impacting factory specification.`,
+            }
+          );
+        }
+      }
+    }
+
     for (const liftId of hydratedElevators) {
       const inheritedFrom = inheritanceMap.get(liftId) ?? null;
       const slAllSpecs = collectSpecMapForLift(extraction.slPages, liftId, inheritedFrom);

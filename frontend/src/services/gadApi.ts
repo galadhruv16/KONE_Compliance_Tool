@@ -9,6 +9,7 @@ import {
   GadProjectMapping,
   GadProjectRedlineData,
   GadProjectWorkspace,
+  GadRowVerifyDecision,
   GadSheetPairMapping,
 } from '../types/gad.js';
 import { API_BASE_URL, parseApiJson } from './apiClient.js';
@@ -234,6 +235,29 @@ export async function signOffGadFinding(
     `${API_BASE_URL}/gads/projects/${encodeURIComponent(projectId)}/findings/${encodeURIComponent(
       findingId
     )}/sign-off`,
+    {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(input),
+    }
+  );
+  return parseApiJson<{ project: GadProjectWorkspace; results: GadProjectComparisonResult }>(res);
+}
+
+export async function verifyGadTableRow(
+  projectId: string,
+  rowId: string,
+  input: {
+    decision: GadRowVerifyDecision;
+    correctedSlValue?: string | null;
+    correctedApprovedValue?: string | null;
+    comment?: string;
+  }
+): Promise<{ project: GadProjectWorkspace; results: GadProjectComparisonResult }> {
+  const res = await fetch(
+    `${API_BASE_URL}/gads/projects/${encodeURIComponent(projectId)}/table-rows/${encodeURIComponent(
+      rowId
+    )}/verify`,
     {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },

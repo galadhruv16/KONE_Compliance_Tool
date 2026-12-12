@@ -315,6 +315,8 @@ def build_msl(path, is_app):
     p3.insert_text((730, 180), "DESCRIPTION OF ITEMS", fontsize=9)
     p3.insert_text((730, 200), "4 Key switch", fontsize=8)
     p3.insert_text((840, 200), "ATS C;OCL AF;OCV AF;" if is_app else "ATS C;OCL AF;OCV AF;FRD AE;", fontsize=8)
+    p3.insert_text((730, 220), "10 Access Card Reader", fontsize=8)
+    p3.insert_text((840, 220), "HID RFID Reader" if is_app else "Not included", fontsize=8)
     doc.save(path)
     doc.close()
 
@@ -350,11 +352,13 @@ assert any(s["canonicalKey"] == "cop_wall_position" and "VIEW B" in s["rawValue"
 assert any(s["canonicalKey"] == "ceiling_trap_door" and s["rawValue"] == "Trap door" for s in app_p2["specParams"])
 assert any(s["canonicalKey"] == "cop_main_width_mm" and s["numericValue"] == 325 for s in ext["approvedPages"][2]["specParams"])
 assert any(s["canonicalKey"] == "cop_main_width_mm" and s["numericValue"] == 225 for s in ext["slPages"][2]["specParams"])
+assert any(s["canonicalKey"] == "item_10_access_card_reader" and "RFID" in s["rawValue"] for s in ext["approvedPages"][2]["specParams"]), ext["approvedPages"][2]["specParams"]
+assert any(s["canonicalKey"] == "item_10_access_card_reader" and "Not included" in s["rawValue"] for s in ext["slPages"][2]["specParams"]), ext["slPages"][2]["specParams"]
 `;
     await execFileAsync(pyExe, ['-c', pyScript, slPdfPath, appPdfPath]);
   });
 
-  it('extracts grouped G-sheet columns without neighbor bleed, EN81-20 clearances, relocated reaction loads, and split Floor NO charts', async () => {
+  it('extracts grouped G-sheet 15-field columns without neighbor bleed, omits EN81-20/reaction/car_mass rows, and extracts split Floor NO charts', async () => {
     const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'kone-f7-asym-'));
     tempRoots.push(tmpDir);
     const pdfPath = path.join(tmpDir, 'asymmetric_entities.pdf');
@@ -384,6 +388,19 @@ p1.insert_text((302, 82), "3288 kg", fontsize=8)
 p1.insert_text((55, 98), "No. of floors", fontsize=8)
 p1.insert_text((212, 98), "52", fontsize=8)
 p1.insert_text((302, 98), "53", fontsize=8)
+p1.insert_text((55, 114), "Car area", fontsize=8)
+p1.insert_text((212, 114), "3.42 m²", fontsize=8)
+p1.insert_text((302, 114), "3.56 m2", fontsize=8)
+p1.insert_text((55, 130), "Rated speed", fontsize=8)
+p1.insert_text((212, 130), "4.00 m/s", fontsize=8)
+p1.insert_text((302, 130), "4.00 m/s", fontsize=8)
+p1.insert_text((55, 146), "Main fuses", fontsize=8)
+p1.insert_text((212, 146), "63 A", fontsize=8)
+p1.insert_text((302, 146), "80 A", fontsize=8)
+p1.insert_text((55, 175), "MOTOR / TRACTION MACHINE", fontsize=8)
+p1.insert_text((55, 192), "Rated speed", fontsize=8)
+p1.insert_text((212, 192), "221.4 rpm", fontsize=8)
+p1.insert_text((302, 192), "204 rpm", fontsize=8)
 p1.insert_text((395, 48), "Important information for builders:", fontsize=8)
 p1.insert_text((1080, 815), "G-1", fontsize=8)
 p1.insert_text((950, 795), "T1-PE01~T1-PE06", fontsize=8)
@@ -469,18 +486,20 @@ ext = se.extract_project_specs({
     ],
     "approvedPages": [],
 })
-g_specs = [s for s in ext["slPages"][0]["specParams"] if s["canonicalKey"] == "car_mass_k_t"]
-col1 = [s for s in g_specs if s["numericValue"] == 3170]
-col2 = [s for s in g_specs if s["numericValue"] == 3288]
-assert len(col1) == 1 and col1[0]["elevatorScope"] == ["T1-PE01", "T1-PE02", "T1-PE05", "T1-PE06"], g_specs
-assert len(col2) == 1 and col2[0]["elevatorScope"] == ["T1-PE03", "T1-PE04"], g_specs
+g_all = ext["slPages"][0]["specParams"]
+assert not any(s["canonicalKey"] in {"car_mass_k_t", "main_fuses"} for s in g_all), g_all
+g_floors = [s for s in g_all if s["canonicalKey"] == "floors_stops"]
+col1 = [s for s in g_floors if s["numericValue"] == 52]
+col2 = [s for s in g_floors if s["numericValue"] == 53]
+assert len(col1) == 1 and col1[0]["elevatorScope"] == ["T1-PE01", "T1-PE02", "T1-PE05", "T1-PE06"], g_floors
+assert len(col2) == 1 and col2[0]["elevatorScope"] == ["T1-PE03", "T1-PE04"], g_floors
+g_areas = [s for s in g_all if s["canonicalKey"] == "car_area"]
+assert any(s["numericValue"] == 3.42 and s["unit"] in {"m²", "m2"} for s in g_areas), g_areas
+g_speeds = [s for s in g_all if s["canonicalKey"] == "rated_speed"]
+assert g_speeds and all(s.get("unit") != "rpm" and s["numericValue"] == 4.0 for s in g_speeds), g_speeds
 
-a_specs = {s["canonicalKey"]: s["numericValue"] for s in ext["slPages"][1]["specParams"]}
-assert a_specs.get("en81_row_1") == 2239 and a_specs.get("en81_row_8") == 1229, a_specs
-
-rx_specs = ext["slPages"][2]["specParams"]
-assert any(s["canonicalKey"] == "reaction_mr_rm5" and s["numericValue"] == 41 and s["elevatorScope"] == ["T1-PE01"] for s in rx_specs), rx_specs
-assert any(s["canonicalKey"] == "reaction_mr_rm5" and s["numericValue"] == 52 and s["elevatorScope"] == ["T1-PE03"] for s in rx_specs), rx_specs
+assert not any(str(s.get("canonicalKey", "")).startswith("en81_row_") for s in ext["slPages"][1]["specParams"]), ext["slPages"][1]["specParams"]
+assert not any(str(s.get("canonicalKey", "")).startswith(("reaction_", "guide_rail_f")) for s in ext["slPages"][2]["specParams"]), ext["slPages"][2]["specParams"]
 
 fc_list = ext["slPages"][3]["floorCharts"]
 assert len(fc_list) == 1 and fc_list[0]["totalRows"] == 2, fc_list
@@ -489,7 +508,7 @@ assert len(fc_list[0]["elevatorIds"]) == 6, fc_list
     await execFileAsync(pyExe, ['-c', pyScript, pdfPath]);
   });
 
-  it('repairs OCR angle digits, stacked reaction headers, Car vs CWT DBG, CH bounds, Floor Chart device codes, and 2-lift Similar-To primary direction', async () => {
+  it('repairs OCR angle digits, Car vs CWT DBG, CH bounds, Floor Chart device codes, and 2-lift Similar-To primary direction', async () => {
     const pyExe = path.resolve(process.cwd(), 'python/.venv/Scripts/python.exe');
     const pyScript = `
 import os, sys
@@ -505,39 +524,106 @@ assert len(rules) == 1 and rules[0]["primaryLiftId"] == "T1-PE03", rules
 val, unit = se.parse_numeric_and_unit("B0°")
 assert val == 80.0 and unit == "°", (val, unit)
 
-# 3. Stacked OCR reaction table ("Equiomenl Number", "In machine rpom", "71-PE03")
-rx_toks = [
-    se.SpatialToken(0.42, 0.74, 0.50, 0.75, "MAXIMUM REACTION LOADS", "RAPIDOCR_CROP"),
-    se.SpatialToken(0.41, 0.76, 0.45, 0.77, "Equiomenl Number", "RAPIDOCR_CROP"),
-    se.SpatialToken(0.46, 0.76, 0.51, 0.77, "T1-PE01,T1-PE02", "RAPIDOCR_CROP"),
-    se.SpatialToken(0.52, 0.76, 0.56, 0.77, "71-PE03,T1-PE04", "RAPIDOCR_CROP"),
-    se.SpatialToken(0.41, 0.77, 0.45, 0.78, "(In machine rpom)", "RAPIDOCR_CROP"),
-    se.SpatialToken(0.46, 0.77, 0.51, 0.78, "T1-PE05,T1-PE06", "RAPIDOCR_CROP"),
-    se.SpatialToken(0.41, 0.78, 0.44, 0.79, "Load", "RAPIDOCR_CROP"),
-    se.SpatialToken(0.48, 0.78, 0.49, 0.79, "kN", "RAPIDOCR_CROP"),
-    se.SpatialToken(0.53, 0.78, 0.54, 0.79, "kN", "RAPIDOCR_CROP"),
-    se.SpatialToken(0.41, 0.80, 0.43, 0.81, "RM5", "RAPIDOCR_CROP"),
-    se.SpatialToken(0.48, 0.80, 0.49, 0.81, "41.0", "RAPIDOCR_CROP"),
-    se.SpatialToken(0.53, 0.80, 0.54, 0.81, "43.0", "RAPIDOCR_CROP"),
-]
-rx_out = se.parse_reaction_loads_tables(rx_toks, 6, ["T1-PE01"], "RAPIDOCR_CROP")
-rm5_col1 = [s for s in rx_out if s["canonicalKey"] == "reaction_mr_rm5" and s["numericValue"] == 41.0]
-assert rm5_col1 and rm5_col1[0]["elevatorScope"] == ["T1-PE01", "T1-PE02", "T1-PE05", "T1-PE06"], rx_out
+# 3. Out-of-scope EN81-20 & reaction helpers removed from spec_extractor
+assert not hasattr(se, "parse_authority_clearance_table")
+assert not hasattr(se, "parse_reaction_loads_tables")
 
-# 4. Dimension callouts: reject "260 CH", prefer Car 1830 DBG (incl. comma OCR) over CWT 1070 DBG
+# 4. Dimension callouts: reject "260 CH", "455 PH", "242 HH", & "EN81-20", extract E/HT cleanly, and split Car 1830 DBG vs CWT 1070 DBG
 callouts = se.extract_dimension_and_hardware_callouts(
     [
         se.SpatialToken(0.2, 0.2, 0.25, 0.22, "260 CH", "RAPIDOCR_CROP"),
+        se.SpatialToken(0.2, 0.22, 0.25, 0.24, "455 PH", "RAPIDOCR_CROP"),
+        se.SpatialToken(0.2, 0.24, 0.25, 0.26, "242 HH", "RAPIDOCR_CROP"),
+        se.SpatialToken(0.2, 0.25, 0.25, 0.27, "EN81-20 2020 E", "RAPIDOCR_CROP"),
+        se.SpatialToken(0.2, 0.27, 0.25, 0.29, "4200 E", "RAPIDOCR_CROP"),
+        se.SpatialToken(0.2, 0.29, 0.25, 0.31, "HT=3950", "RAPIDOCR_CROP"),
         se.SpatialToken(0.2, 0.3, 0.25, 0.32, "1070 DBG", "RAPIDOCR_CROP"),
         se.SpatialToken(0.2, 0.4, 0.25, 0.42, "1830, DBG", "RAPIDOCR_CROP"),
+        se.SpatialToken(0.2, 0.43, 0.25, 0.45, "1700 BB", "RAPIDOCR_CROP"),
+        se.SpatialToken(0.2, 0.46, 0.25, 0.48, "LCS6 LOP provision by customer", "RAPIDOCR_CROP"),
     ],
     3,
     ["T1-PE01"],
     "RAPIDOCR_CROP",
+    sheet_category="I_SHEET",
 )
-assert not any(c["canonicalKey"] == "car_height_ch" for c in callouts), callouts
-dbg_vals = [c["numericValue"] for c in callouts if c["canonicalKey"] == "guide_rail_dbg"]
-assert dbg_vals == [1830.0], dbg_vals
+assert not any(c["canonicalKey"] in {"car_height_ch", "pit_depth_ph", "door_clear_height_hh", "signalization_hardware"} for c in callouts), callouts
+e_vals = [c["numericValue"] for c in callouts if c["canonicalKey"] == "top_floor_datum_e"]
+ht_vals = [c["numericValue"] for c in callouts if c["canonicalKey"] == "top_height_ht"]
+assert e_vals == [4200.0], callouts
+assert ht_vals == [3950.0], callouts
+car_dbg_vals = [c["numericValue"] for c in callouts if c["canonicalKey"] == "car_dbg"]
+cwt_dbg_vals = [c["numericValue"] for c in callouts if c["canonicalKey"] == "cwt_dbg"]
+assert car_dbg_vals == [1830.0] and cwt_dbg_vals == [1070.0], (car_dbg_vals, cwt_dbg_vals, callouts)
+
+# 4b2. Spurious 1655 near vertical 1800 DD / 2800 WD must not steal DD or WD
+adj_callouts = se.extract_dimension_and_hardware_callouts(
+    [
+        se.SpatialToken(0.560, 0.250, 0.570, 0.275, "1655", "RAPIDOCR_90"),
+        se.SpatialToken(0.573, 0.300, 0.583, 0.309, "DD", "RAPIDOCR_90"),
+        se.SpatialToken(0.573, 0.312, 0.583, 0.326, "1800", "RAPIDOCR_90"),
+        se.SpatialToken(0.292, 0.648, 0.300, 0.675, "2800 WD", "RAPIDOCR_90"),
+    ],
+    4,
+    ["T1-PE02"],
+    "RAPIDOCR_CROP",
+    sheet_category="I_SHEET",
+)
+dd_vals = [c["numericValue"] for c in adj_callouts if c["canonicalKey"] == "car_depth_dd"]
+wd_vals = [c["numericValue"] for c in adj_callouts if c["canonicalKey"] == "shaft_depth_wd"]
+assert dd_vals == [1800.0] and wd_vals == [2800.0], (dd_vals, wd_vals, adj_callouts)
+
+# 4a. Dual-orientation OCR recovers rotated 90-deg vertical dimensions ("4550 PH", "2480 HR", "2400 HH", "2600 CH", "2800 WD")
+import fitz
+rot_doc = fitz.open()
+rpg = rot_doc.new_page(width=1190, height=842)
+rpg.insert_text((100, 500), "4550 PH", fontsize=14, rotate=90)
+rpg.insert_text((150, 500), "2480 HR", fontsize=14, rotate=90)
+rpg.insert_text((200, 500), "2400 HH", fontsize=14, rotate=90)
+rpg.insert_text((250, 500), "2600 CH", fontsize=14, rotate=90)
+rpg.insert_text((300, 500), "2800 WD", fontsize=14, rotate=90)
+rpg.insert_text((450, 200), "SH 6775", fontsize=14, rotate=90)
+rpix = rpg.get_pixmap(matrix=fitz.Matrix(2.0, 2.0), alpha=False)
+rscan = fitz.open()
+rspg = rscan.new_page(width=1190, height=842)
+rspg.insert_image(rspg.rect, pixmap=rpix)
+rot_pdf_path = os.path.join(os.path.dirname(os.path.abspath("python")) if False else ".", "rot_dim_test.pdf")
+import tempfile
+with tempfile.TemporaryDirectory() as td:
+    rp = os.path.join(td, "rot_dims.pdf")
+    rscan.save(rp)
+    rscan.close()
+    rot_doc.close()
+    rext = se.extract_project_specs({
+        "slPdfPath": rp,
+        "approvedPdfPath": "",
+        "slPages": [{"pageNumber": 1, "sheetCategory": "I_SHEET", "sheetCode": "I-1", "rotationDeg": 0, "skewDeg": 0.0, "elevatorIds": ["T1-PE01"]}],
+        "approvedPages": [],
+    })
+    rdims = {d["canonicalKey"]: d["numericValue"] for d in rext["slPages"][0]["dimensionCallouts"]}
+    assert rdims.get("pit_depth_ph") == 4550.0, rdims
+    assert rdims.get("door_raw_height_hr") == 2480.0, rdims
+    assert rdims.get("door_clear_height_hh") == 2400.0, rdims
+    assert rdims.get("car_height_ch") == 2600.0, rdims
+    assert rdims.get("shaft_depth_wd") == 2800.0, rdims
+    assert rdims.get("shaft_headroom_sh") == 6775.0, rdims
+
+# 4b. B-Sheet Travel, Shaft Height, and position-independent landing equipment inventory
+b_toks = [
+    se.SpatialToken(0.18, 0.25, 0.30, 0.27, "TRAVEL: 50500 mm", "NATIVE_TEXT"),
+    se.SpatialToken(0.18, 0.30, 0.32, 0.32, "SHAFT HEIGHT 57800", "NATIVE_TEXT"),
+    se.SpatialToken(0.45, 0.22, 0.50, 0.24, "LCS5", "NATIVE_TEXT"),
+    se.SpatialToken(0.62, 0.42, 0.67, 0.44, "LCS5", "NATIVE_TEXT"),
+    se.SpatialToken(0.48, 0.55, 0.53, 0.57, "HLI-H", "NATIVE_TEXT"),
+    se.SpatialToken(0.55, 0.60, 0.60, 0.62, "FRD AE", "NATIVE_TEXT"),
+]
+b_shaft = se.extract_b_sheet_shaft_specs(b_toks, 8, ["T1-PE01"], "NATIVE_TEXT")
+assert any(s["canonicalKey"] == "b_sheet_travel" and s["numericValue"] == 50500.0 for s in b_shaft), b_shaft
+assert any(s["canonicalKey"] == "b_sheet_shaft_height" and s["numericValue"] == 57800.0 for s in b_shaft), b_shaft
+b_eq_params, b_eq_inv = se.extract_b_sheet_equipment_counts(b_toks, 8, ["T1-PE01"], "NATIVE_TEXT")
+eq_map = {s["canonicalKey"]: s["numericValue"] for s in b_eq_params}
+assert eq_map.get("b_equip_count_lcs") == 2.0 and eq_map.get("b_equip_count_hli") == 1.0 and eq_map.get("b_equip_count_frd") == 1.0, b_eq_params
+assert len(b_eq_inv) == 3, b_eq_inv
 
 # 5. Floor-chart fixture normalization ("HL-H", "LCSS", clipped "-7;9-51", "10152") + bottom Floor NO=1 recovery
 fc_toks = [
@@ -576,6 +662,138 @@ assert "LCS5" in stop1["landingDevices"] and "HLI-H" in stop1["landingDevices"],
 assert stopG["floorMark"] == "G" and stopG["floorDistanceMm"] == 4100, stopG
 `;
     await execFileAsync(pyExe, ['-c', pyScript]);
+  });
+
+  it('dynamically locates scanned Floor Charts placed anywhere on a page (bottom-right quadrant) without fixed crop locks', async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'kone-f7-dynfc-'));
+    tempRoots.push(tmpDir);
+    const scanPdfPath = path.join(tmpDir, 'bottom_right_fc_scan.pdf');
+    const pyExe = path.resolve(process.cwd(), 'python/.venv/Scripts/python.exe');
+    const pyScript = `
+import fitz, sys, os
+sys.path.insert(0, os.path.abspath("python"))
+import spec_extractor as se
+
+out_pdf = sys.argv[1]
+vec_doc = fitz.open()
+pg = vec_doc.new_page(width=1190, height=842)
+# Draw Floor Chart table in the bottom-right quadrant (y = 500..780, x = 680..1020)
+s = pg.new_shape()
+s.draw_rect(fitz.Rect(680, 500, 1020, 770))
+for y in (535, 575, 625, 675, 725):
+    s.draw_line(fitz.Point(680, y), fitz.Point(1020, y))
+for x in (735, 785, 845, 920):
+    s.draw_line(fitz.Point(x, 535), fitz.Point(x, 770))
+s.finish(color=(0, 0, 0), width=1.4)
+s.commit()
+
+pg.insert_text((695, 520), "T2-PE01", fontsize=9)
+pg.insert_text((688, 560), "Floor NO", fontsize=8)
+pg.insert_text((748, 560), "A", fontsize=8)
+pg.insert_text((795, 560), "Floor Mark", fontsize=8)
+pg.insert_text((855, 560), "Floor Distance", fontsize=8)
+
+for row_y, fno, sa, fm, fd in [
+    (605, "3", "X", "2", ""),
+    (655, "2", "X", "1", "3300"),
+    (705, "1", "M", "G", "4200"),
+]:
+    pg.insert_text((700, row_y), fno, fontsize=10)
+    pg.insert_text((750, row_y), sa, fontsize=10)
+    pg.insert_text((805, row_y), fm, fontsize=10)
+    if fd:
+        pg.insert_text((865, row_y), fd, fontsize=10)
+
+# Rasterize into a pure scanned image PDF (no native text tokens)
+pix = pg.get_pixmap(matrix=fitz.Matrix(2.0, 2.0), alpha=False)
+scan_doc = fitz.open()
+spg = scan_doc.new_page(width=1190, height=842)
+spg.insert_image(spg.rect, pixmap=pix)
+scan_doc.save(out_pdf)
+scan_doc.close()
+vec_doc.close()
+
+ext = se.extract_project_specs({
+    "slPdfPath": out_pdf,
+    "approvedPdfPath": "",
+    "slPages": [{
+        "pageNumber": 1,
+        "sheetCategory": "FLOOR_CHART",
+        "sheetCode": "B-9",
+        "rotationDeg": 0,
+        "skewDeg": 0.0,
+        "elevatorIds": ["T2-PE01"],
+    }],
+    "approvedPages": [],
+})
+fcs = ext["slPages"][0]["floorCharts"]
+assert len(fcs) == 1, ext["slPages"][0]
+assert fcs[0]["totalRows"] == 3, fcs[0]
+assert fcs[0]["stops"][1]["floorDistanceMm"] == 3300, fcs[0]["stops"]
+assert fcs[0]["stops"][2]["floorMark"] == "G" and fcs[0]["stops"][2]["floorDistanceMm"] == 4200, fcs[0]["stops"]
+`;
+    await execFileAsync(pyExe, ['-c', pyScript, scanPdfPath]);
+  });
+
+  it('recovers Trovel -> travel, 0D -> DD, and 1700 88 stacked under 1830 DBG as car_width_bb', async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'kone-f7-dd-travel-bb-'));
+    tempRoots.push(tmpDir);
+    const pdfPath = path.join(tmpDir, 'bb_dd_travel.pdf');
+
+    const pyExe = path.resolve(process.cwd(), 'python/.venv/Scripts/python.exe');
+    const pyScript = `
+import fitz, sys
+sys.path.insert(0, ${JSON.stringify(path.resolve(process.cwd(), 'python'))})
+from extractors.tokens import SpatialToken
+from extractors.spec_tables import parse_spec_table_from_tokens
+from extractors.callouts_and_msl import extract_dimension_and_hardware_callouts, verify_and_recover_page_dimensions
+
+doc = fitz.open()
+pg = doc.new_page(width=1190, height=842)
+pg.insert_text((222, 130), "1", fontsize=11)
+doc.save(sys.argv[1])
+
+class _StatefulOcrMock:
+    def __init__(self):
+        self.use_det = True
+    def __call__(self, img, **kwargs):
+        if "use_det" in kwargs:
+            self.use_det = kwargs["use_det"]
+        class _Res:
+            txts = ("1",)
+            scores = (0.98,)
+        return _Res()
+
+mock_ocr = _StatefulOcrMock()
+g_toks = [
+    SpatialToken(0.03, 0.06, 0.12, 0.08, "Equipment number", "RAPIDOCR_CROP"),
+    SpatialToken(0.16, 0.06, 0.22, 0.08, "T1-PE01", "RAPIDOCR_CROP"),
+    SpatialToken(0.28, 0.06, 0.34, 0.08, "T1-PE02", "RAPIDOCR_CROP"),
+    SpatialToken(0.03, 0.14, 0.10, 0.16, "Car entrances", "RAPIDOCR_CROP"),
+    SpatialToken(0.28, 0.14, 0.33, 0.16, "1", "RAPIDOCR_CROP"),
+    SpatialToken(0.03, 0.18, 0.09, 0.20, "Trovel", "RAPIDOCR_CROP"),
+    SpatialToken(0.16, 0.18, 0.22, 0.20, "160850 mm", "RAPIDOCR_CROP"),
+    SpatialToken(0.28, 0.18, 0.34, 0.20, "160850 mm", "RAPIDOCR_CROP"),
+]
+specs = parse_spec_table_from_tokens(g_toks, 1, ["T1-PE01", "T1-PE02"], "RAPIDOCR_CROP", cell_recrop_ctx=(pg, 0, 0.0, mock_ocr))
+assert mock_ocr.use_det is True, "use_det must be restored after cell_recrop_ctx recognition"
+assert any(s["canonicalKey"] == "travel" and s["numericValue"] == 160850 for s in specs), specs
+assert any(s["canonicalKey"] == "car_entrances" and s["elevatorScope"] == ["T1-PE01"] and s["numericValue"] == 1 for s in specs), specs
+
+dim_toks = [
+    SpatialToken(0.60, 0.078, 0.625, 0.090, "1830 DBG", "RAPIDOCR_CROP"),
+    SpatialToken(0.60, 0.094, 0.625, 0.106, "1700 88", "RAPIDOCR_CROP"),
+    SpatialToken(0.574, 0.300, 0.582, 0.308, "0D", "RAPIDOCR_90"),
+    SpatialToken(0.574, 0.312, 0.582, 0.326, "1800", "RAPIDOCR_90"),
+]
+cands = extract_dimension_and_hardware_callouts(dim_toks, 3, ["T1-PE03"], "RAPIDOCR_CROP", "I_SHEET")
+verified = verify_and_recover_page_dimensions(pg, dim_toks, cands, 3, ["T1-PE03"], 0, 0.0, None, "RAPIDOCR_CROP", "I_SHEET")
+keys = {c["canonicalKey"]: c["rawValue"] for c in verified}
+assert keys.get("car_depth_dd") == "1800 DD", verified
+assert keys.get("car_width_bb") == "1700 BB", verified
+doc.close()
+`;
+    await execFileAsync(pyExe, ['-c', pyScript, pdfPath]);
   });
 });
 

@@ -10,6 +10,15 @@ import {
   classifyMarkupTextMs2,
   CROSS_SHEET_POINTER_REGEX,
 } from './ms2Classifier.js';
+import { rectIoU } from '../workspace/redlineDedup.js';
+
+function computeLocationLabel(rectNorm: [number, number, number, number]): string {
+  const cx = (rectNorm[0] + rectNorm[2]) * 0.5;
+  const cy = (rectNorm[1] + rectNorm[3]) * 0.5;
+  const v = cy < 0.34 ? 'Upper' : cy > 0.66 ? 'Lower' : 'Middle';
+  const h = cx < 0.34 ? 'Left' : cx > 0.66 ? 'Right' : 'Center';
+  return `${v}-${h}`;
+}
 
 export function buildLayer3MarkupAndCoverageDiffs(params: {
   mapping: GadProjectMapping;
@@ -120,9 +129,27 @@ export function buildLayer3MarkupAndCoverageDiffs(params: {
     }
   }
 
+  const huntedDigitalByPage = new Map<number, Array<{ rect: [number, number, number, number]; content: string }>>();
+  for (const cand of redlines?.candidates ?? []) {
+    if (cand.detectorKind === 'DIGITAL_ANNOTATION' || cand.detectorKind === 'ADOBE_DIGITAL_MARKUP') {
+      const list = huntedDigitalByPage.get(cand.approvedPageNumber) ?? [];
+      list.push({ rect: cand.approvedRectNorm, content: cand.ocrText.trim().toLowerCase() });
+      huntedDigitalByPage.set(cand.approvedPageNumber, list);
+    }
+  }
+
   for (const appPage of extraction.approvedPages) {
     const pageLifts = appPageElevators.get(appPage.pageNumber);
+    const huntedOnPage = huntedDigitalByPage.get(appPage.pageNumber) ?? [];
     for (const annot of appPage.digitalAnnotations) {
+      const normContent = annot.content.trim().toLowerCase();
+      const alreadyHunted = huntedOnPage.some(
+        (h) =>
+          rectIoU(h.rect, annot.rectNorm) >= 0.25 ||
+          (normContent.length > 0 && h.content === normContent)
+      );
+      if (alreadyHunted) continue;
+
       const combinedCtx = `${annot.content} ${annot.nearestCadContext.join(' ')}`;
       const cls = classifyMarkupTextMs2(combinedCtx);
       findings.push({
@@ -146,6 +173,7 @@ export function buildLayer3MarkupAndCoverageDiffs(params: {
               : 'Digital annotation requires engineer review to confirm MS2 release impact.',
         slCropFilename: null,
         approvedCropFilename: null,
+        locationLabel: computeLocationLabel(annot.rectNorm),
         similarToExpanded: false,
         signOff: null,
       });
@@ -160,6 +188,11 @@ export function buildLayer3MarkupAndCoverageDiffs(params: {
         cls = classifyMarkupTextMs2(combinedText);
       }
 
+      const isDigital =
+        cand.detectorKind === 'DIGITAL_ANNOTATION' || cand.detectorKind === 'ADOBE_DIGITAL_MARKUP';
+      const isBlackHw =
+        cand.detectorKind === 'BLACK_HANDWRITING' || cand.detectorKind === 'BLACK_CROSSOUT_DIFF';
+
       findings.push({
         findingId: cand.findingId,
         layer: 'MARKUP_OR_COVERAGE',
@@ -169,19 +202,24 @@ export function buildLayer3MarkupAndCoverageDiffs(params: {
         sheetCode: cand.sheetCode,
         slPageNumber: cand.slPageNumber,
         approvedPageNumber: cand.approvedPageNumber,
-        parameterKey:
-          cand.detectorKind === 'BLACK_CROSSOUT_DIFF' ? 'scanned_crossout' : 'scanned_redline_ink',
-        title:
-          cand.detectorKind === 'BLACK_CROSSOUT_DIFF'
-            ? `Black Cross-Out / Structural Addition (Approved p${cand.approvedPageNumber})`
-            : `${cand.inkColor ?? 'Ink'} Scanned Markup (Approved p${cand.approvedPageNumber})`,
+        parameterKey: isDigital
+          ? 'adobe_digital_annotation'
+          : isBlackHw
+            ? 'scanned_black_handwriting'
+            : 'scanned_redline_ink',
+        title: isDigital
+          ? `Digital Annotation Markup (Approved p${cand.approvedPageNumber})`
+          : isBlackHw
+            ? `Black-Ink Handwritten Comment / Cross-Out (Approved p${cand.approvedPageNumber})`
+            : `${cand.inkColor ?? 'Ink'} Handwritten Markup (Approved p${cand.approvedPageNumber})`,
         slValue: cand.nearestCadContext.join(' | ') || null,
-        approvedValue: cand.ocrText || '(Unreadable handwritten ink)',
+        approvedValue: cand.ocrText || '(Visual comment preview — inspect crop)',
         rationale:
           cand.reviewReason ||
-          'Scanned markup captured from Customer-Approved sheet; inspect crop pair to confirm MS2 impact.',
+          'Comment/annotation captured from Customer-Approved sheet; inspect visual crop to confirm MS2 impact.',
         slCropFilename: cand.slCropFilename,
         approvedCropFilename: cand.approvedCropFilename,
+        locationLabel: cand.locationLabel ?? computeLocationLabel(cand.approvedRectNorm),
         similarToExpanded: false,
         signOff: null,
       });

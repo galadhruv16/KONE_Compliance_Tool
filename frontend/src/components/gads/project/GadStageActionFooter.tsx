@@ -15,20 +15,17 @@ interface GadStageActionFooterProps {
   isDiscovered: boolean;
   isMapped: boolean;
   isExtracted: boolean;
-  isRedlinesHunted: boolean;
   isCompared: boolean;
   isTriaging: boolean;
   isDiscovering: boolean;
   isProposingMapping: boolean;
   isExtractingSpecs: boolean;
-  isHuntingRedlines: boolean;
   isComparing: boolean;
   isBusy: boolean;
   onRunTriage: () => void;
   onRunDiscovery: () => void;
   onProposeMapping: () => void;
   onRunSpecExtraction: () => void;
-  onRunRedlineHunt: () => void;
   onRunComparison: () => void;
 }
 
@@ -41,20 +38,17 @@ export const GadStageActionFooter: React.FC<GadStageActionFooterProps> = ({
   isDiscovered,
   isMapped,
   isExtracted,
-  isRedlinesHunted,
   isCompared,
   isTriaging,
   isDiscovering,
   isProposingMapping,
   isExtractingSpecs,
-  isHuntingRedlines,
   isComparing,
   isBusy,
   onRunTriage,
   onRunDiscovery,
   onProposeMapping,
   onRunSpecExtraction,
-  onRunRedlineHunt,
   onRunComparison,
 }) => (
   <div style={styles.bottomBar}>
@@ -67,13 +61,6 @@ export const GadStageActionFooter: React.FC<GadStageActionFooterProps> = ({
           {results?.findingCounts.requiresReview ?? 0} Review Required,{' '}
           {results?.findingCounts.localConstructionOnly ?? 0} Local Only)
         </span>
-      ) : isRedlinesHunted ? (
-        <span style={styles.statusReadyText}>
-          <span style={styles.dotGreen} />
-          Redlines Hunted ({project.redlineSummary?.totalCandidates ?? 0} crops,{' '}
-          {project.redlineSummary?.noiseFilteredCount ?? 0} stamps/grid masked) — Ready for MS2 Gate
-          &amp; Fleet Diff
-        </span>
       ) : isExtracted ? (
         <span style={styles.statusReadyText}>
           <span style={styles.dotGreen} />
@@ -81,7 +68,7 @@ export const GadStageActionFooter: React.FC<GadStageActionFooterProps> = ({
           {project.extractionSummary?.dimensionCalloutCount ?? 0} dimensions,{' '}
           {project.extractionSummary?.floorChartCount ?? 0} floor charts,{' '}
           {project.extractionSummary?.digitalAnnotationCount ?? 0} digital markups) — Ready for
-          scanned redline hunt
+          elevator-wise comparison &amp; MS2 gate
         </span>
       ) : isMapped ? (
         <span style={styles.statusReadyText}>
@@ -205,22 +192,6 @@ export const GadStageActionFooter: React.FC<GadStageActionFooterProps> = ({
       >
         {isExtractingSpecs ? 'Extracting Specs & Floor Charts...' : 'Extract Specs & Floor Charts →'}
       </button>
-    ) : !isRedlinesHunted ? (
-      <button
-        type="button"
-        disabled={isBusy}
-        onClick={onRunRedlineHunt}
-        style={{
-          ...styles.nextStageBtn,
-          backgroundColor: '#0055D4',
-          color: '#FFFFFF',
-          cursor: isHuntingRedlines ? 'wait' : 'pointer',
-        }}
-      >
-        {isHuntingRedlines
-          ? 'Hunting Ink & Cross-Out Markups...'
-          : 'Hunt Scanned Redlines & Cross-Outs →'}
-      </button>
     ) : !isCompared ? (
       <button
         type="button"
@@ -233,7 +204,7 @@ export const GadStageActionFooter: React.FC<GadStageActionFooterProps> = ({
           cursor: isComparing ? 'wait' : 'pointer',
         }}
       >
-        {isComparing ? 'Evaluating Fleet Diff & MS2 Gate...' : 'Run Fleet Diff & MS2 Gate →'}
+        {isComparing ? 'Running Verification & MS2 Comparison...' : 'Run Verification & MS2 Comparison →'}
       </button>
     ) : (
       <button

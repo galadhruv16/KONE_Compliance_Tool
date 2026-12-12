@@ -8,26 +8,27 @@ if SCRIPT_DIR not in sys.path:
 
 from redline.alignment import (  # noqa: E402, F401
     _app_crop_clean_bin,
-    evaluate_aligned_residual,
     find_aligned_sl_box,
     prepare_sl_match_surfaces,
     save_padded_crop_pair,
 )
 from redline.detectors import (  # noqa: E402, F401
     _filter_cc_boxes,
-    align_sl_to_approved_gray,
     build_noise_mask_and_log,
-    detect_black_crossout_diffs,
+    detect_black_handwriting_regions,
     detect_color_ink_regions,
+    detect_digital_annotations,
+    is_circular_seal_crop,
     merge_nearby_boxes,
     render_upright_bgr,
 )
 from redline.filters import (  # noqa: E402, F401
-    STAMP_OR_GRID_KEYWORDS,
-    extract_sl_page_word_set,
+    GENERIC_APPROVAL_ZONE_KEYWORDS,
+    compute_location_label,
     has_diagonal_crossout_strokes,
+    has_engineering_safety_cue,
     is_approval_stamp_text,
-    is_shifted_cad_noise,
+    is_formal_title_block_zone,
     isolate_color_ink_for_ocr,
     run_ocr_on_crop,
 )

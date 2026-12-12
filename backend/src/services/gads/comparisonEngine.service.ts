@@ -7,6 +7,7 @@ import {
   GadProjectMapping,
   GadProjectRedlineData,
 } from '../../types/gad.js';
+import { buildElevatorComparisonTables } from './comparison/elevatorTableBuilder.js';
 import {
   buildFloorDiffForLift,
   selectFloorChartForLift,
@@ -99,13 +100,47 @@ export function runDeterministicComparison(input: {
     inheritanceMap,
   });
 
+  const elevatorTables = buildElevatorComparisonTables({
+    mapping,
+    extraction,
+    hydratedElevators,
+    inheritanceMap,
+    specDiffFindings,
+  });
+
+  const gTravelByLift = new Map<string, { sl: number | null; app: number | null }>();
+  for (const tbl of elevatorTables) {
+    const travelRow = tbl.rows.find(
+      (r) => r.section === 'G_SHEET_CORE' && r.parameterKey === 'travel'
+    );
+    const parseMm = (raw: string | null): number | null => {
+      if (!raw) return null;
+      const m = raw.match(/(\d+(?:\.\d+)?)\s*(mm|m)?/i);
+      if (!m) return null;
+      const n = Number.parseFloat(m[1]);
+      if (!Number.isFinite(n)) return null;
+      if (m[2]?.toLowerCase() === 'm') return Math.round(n * 1000);
+      if (!m[2] && n > 0 && n < 1000) return Math.round(n * 1000);
+      return Math.round(n);
+    };
+    gTravelByLift.set(tbl.elevatorId, {
+      sl: parseMm(travelRow?.slValue ?? null),
+      app: parseMm(travelRow?.approvedValue ?? null),
+    });
+  }
+
   for (const liftId of hydratedElevators) {
     const inheritedFrom = inheritanceMap.get(liftId) ?? null;
     const slChart = selectFloorChartForLift(extraction.slPages, liftId, inheritedFrom);
     const appChart = selectFloorChartForLift(extraction.approvedPages, liftId, inheritedFrom);
     const fcDiff = buildFloorDiffForLift(liftId, slChart, appChart);
     if (fcDiff.matrix.totalStopsSl > 0 || fcDiff.matrix.totalStopsApproved > 0) {
-      floorDiffMatrices.push(fcDiff.matrix);
+      const gTrav = gTravelByLift.get(liftId);
+      floorDiffMatrices.push({
+        ...fcDiff.matrix,
+        gSheetTravelMmSl: gTrav?.sl ?? null,
+        gSheetTravelMmApproved: gTrav?.app ?? null,
+      });
     }
     findings.push(...fcDiff.findings);
   }
@@ -135,5 +170,6 @@ export function runDeterministicComparison(input: {
     similarToExpansions,
     findings,
     floorDiffMatrices,
+    elevatorTables,
   };
 }

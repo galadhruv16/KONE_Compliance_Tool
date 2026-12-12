@@ -91,3 +91,14 @@ export const SignOffSchema = z.object({
   ]),
   comment: z.string().max(600).optional().default(''),
 });
+
+export const VerifyTableRowSchema = z.object({
+  decision: z.enum([
+    'CONFIRMED_MATCH_OCR_CORRECTED',
+    'CONFIRMED_SL_IMPACT',
+    'CONFIRMED_LOCAL_ONLY',
+  ]),
+  correctedSlValue: z.string().trim().max(200).nullable().optional(),
+  correctedApprovedValue: z.string().trim().max(200).nullable().optional(),
+  comment: z.string().max(600).optional().default(''),
+});

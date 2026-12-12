@@ -8,7 +8,6 @@ import type {
 export interface GadExtractionSummaryPanelProps {
   extraction: GadProjectExtractionData;
   isExtracting: boolean;
-  hasRedlines?: boolean;
   onReExtract: () => void;
 }
 
@@ -18,7 +17,6 @@ type SideFilter = 'ALL' | 'SL' | 'APPROVED';
 export const GadExtractionSummaryPanel: React.FC<GadExtractionSummaryPanelProps> = ({
   extraction,
   isExtracting,
-  hasRedlines = false,
   onReExtract,
 }) => {
   const [activeTab, setActiveTab] = useState<ExtractionTab>('SPECS');
@@ -328,9 +326,8 @@ export const GadExtractionSummaryPanel: React.FC<GadExtractionSummaryPanelProps>
         <div style={styles.chartsList}>
           {flatAnnotations.length === 0 ? (
             <div style={styles.emptyNotice}>
-              {hasRedlines
-                ? 'No embedded Adobe digital annotations (FreeText, Ink, Highlight, StrikeOut) found on mapped pages. See the Scanned Redline Hunt results below.'
-                : 'No embedded Adobe digital annotations (FreeText, Ink, Highlight, StrikeOut) found on mapped pages. Click Hunt Scanned Redlines below to detect hand-drawn markups.'}
+              No embedded Adobe digital annotations (FreeText, Ink, Highlight, StrikeOut) found on
+              mapped pages.
             </div>
           ) : (
             flatAnnotations.map(({ sideLabel, sheetCode, annot }) => (

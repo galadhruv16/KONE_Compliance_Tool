@@ -5,7 +5,11 @@ const WORKFLOW_STEPS = [
   { id: 1, title: '1. Upload Compiled PDFs', desc: 'Supply-Line VariPDM + Customer-Approved' },
   { id: 2, title: '2. Clean & Skip Admin Pages', desc: 'Fix scan rotation, separate SDS/emails' },
   { id: 3, title: '3. Discover & Map Elevators', desc: 'Sheet types, lifts & Similar To rules' },
-  { id: 4, title: '4. Red-Pen Checklist & MS2', desc: 'Inspect crops and MS2 impacts' },
+  {
+    id: 4,
+    title: '4. Dimension Table & MS2',
+    desc: 'Elevator-wise verification, floor charts & MS2 verdict',
+  },
 ];
 
 interface GadWorkflowStepperProps {

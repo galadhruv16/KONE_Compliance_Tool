@@ -776,7 +776,7 @@ describe('GAD-F9 Fleet Normalization, 3-Layer Diff & MS2 Gate Engine', () => {
     }
   });
 
-  it('compares relocated EN81-20 & reaction load tables cross-sheet while keeping M/S/L isolated and surfacing unmatched Approved Hook sheets', () => {
+  it('omits out-of-scope EN81-20 & reaction load rows while keeping M/S/L isolated and surfacing unmatched Approved Hook sheets', () => {
     const slDisc: GadPageDiscovery[] = [
       makeDiscoveryPage(1, 'G_SHEET', { sheetCode: 'G-1', elevatorIds: ['T1-PE01'] }),
       makeDiscoveryPage(11, 'LAYOUT_A_SHEET', { sheetCode: 'A-1', elevatorIds: ['T1-PE01'] }),
@@ -871,12 +871,12 @@ describe('GAD-F9 Fleet Normalization, 3-Layer Diff & MS2 Gate Engine', () => {
           extractionMethod: 'NATIVE_TEXT',
           specParams: [
             {
-              parameterName: 'Car mass (K)+Car sling mass (T)',
-              canonicalKey: 'car_mass_k_t',
+              parameterName: 'No. of floors',
+              canonicalKey: 'floors_stops',
               elevatorScope: ['T1-PE01'],
-              rawValue: '3170 kg',
-              numericValue: 3170,
-              unit: 'kg',
+              rawValue: '52',
+              numericValue: 52,
+              unit: null,
               sourcePage: 1,
               sourceRegion: 'SPEC_TABLE',
               extractionMethod: 'NATIVE_TEXT',
@@ -973,12 +973,12 @@ describe('GAD-F9 Fleet Normalization, 3-Layer Diff & MS2 Gate Engine', () => {
           extractionMethod: 'RAPIDOCR_CROP',
           specParams: [
             {
-              parameterName: 'Car mass (K)+Car sling mass (T)',
-              canonicalKey: 'car_mass_k_t',
+              parameterName: 'No. of floors',
+              canonicalKey: 'floors_stops',
               elevatorScope: ['T1-PE01'],
-              rawValue: '3288 kg',
-              numericValue: 3288,
-              unit: 'kg',
+              rawValue: '53',
+              numericValue: 53,
+              unit: null,
               sourcePage: 1,
               sourceRegion: 'SPEC_TABLE',
               extractionMethod: 'RAPIDOCR_CROP',
@@ -1129,23 +1129,19 @@ describe('GAD-F9 Fleet Normalization, 3-Layer Diff & MS2 Gate Engine', () => {
       approvedDiscovery: appDisc,
     });
 
-    const carMassDiff = res.findings.find((f) => f.parameterKey === 'car_mass_k_t');
-    assert.ok(carMassDiff);
-    assert.strictEqual(carMassDiff.classification, 'SUPPLY_LINE_IMPACT');
+    const floorsDiff = res.findings.find((f) => f.parameterKey === 'floors_stops');
+    assert.ok(floorsDiff);
+    assert.strictEqual(floorsDiff.classification, 'SUPPLY_LINE_IMPACT');
 
-    // Cross-sheet relocated entities matched even when A-1 was unpaired and RM5 moved B-1 -> I-5
-    const en81Diff = res.findings.find((f) => f.parameterKey === 'en81_row_8');
-    assert.ok(en81Diff);
-    assert.strictEqual(en81Diff.classification, 'SUPPLY_LINE_IMPACT');
-    assert.strictEqual(en81Diff.slPageNumber, 11);
-    assert.strictEqual(en81Diff.approvedPageNumber, 8);
-
-    const rm5Diff = res.findings.find((f) => f.parameterKey === 'reaction_mr_rm5');
-    assert.ok(rm5Diff);
-    assert.strictEqual(rm5Diff.classification, 'REQUIRES_ENGINEERING_REVIEW');
-    assert.strictEqual(rm5Diff.slPageNumber, 17);
-    assert.strictEqual(rm5Diff.approvedPageNumber, 6);
-    assert.strictEqual(rm5Diff.sheetCode, 'B-1 ↔ I-5');
+    // Out-of-scope EN81-20 & reaction load tables MUST NOT emit findings (DEC-014)
+    assert.strictEqual(
+      res.findings.some((f) => f.parameterKey.startsWith('en81_row_')),
+      false
+    );
+    assert.strictEqual(
+      res.findings.some((f) => f.parameterKey.startsWith('reaction_mr_')),
+      false
+    );
 
     // M/S/L handrail remains strictly pair-scoped (must NOT compare M-1 against S-1)
     assert.strictEqual(
@@ -1413,20 +1409,704 @@ describe('GAD-F9 Fleet Normalization, 3-Layer Diff & MS2 Gate Engine', () => {
     assert.strictEqual(
       res.floorDiffMatrices[0].diffCount,
       1,
-      'Only the missing G stop should differ; Side C N vs null, Marks 1/2, shared readable FRD, and unreadable HLI-H (null sideA on Approved) must align cleanly'
+      'Only the missing G stop should differ; Side C N vs null, Marks 1/2, and Floor Chart landingDevices differences must be ignored'
     );
 
-    // Conversely, if a device binding is genuinely removed from Approved fixtureBindings while
-    // present on SL stops, it MUST still flag SUPPLY_LINE_IMPACT.
+    // Changing landingDevices inside Floor Charts must NOT trigger Floor Chart diffs (B_SHEET owns equipment counts)
     extraction.approvedPages[1].floorCharts[0].stops[0].landingDevices = ['LCS5'];
-    const resRemoved = runDeterministicComparison({
+    const resDeviceOnly = runDeterministicComparison({
       mapping,
       extraction,
       redlines,
       slDiscovery: slDisc,
       approvedDiscovery: appDisc,
     });
-    assert.strictEqual(resRemoved.floorDiffMatrices[0].diffCount, 2);
+    assert.strictEqual(resDeviceOnly.floorDiffMatrices[0].diffCount, 1);
+  });
+
+  it('prioritizes I_SHEET dimensions over A_SHEET/B_SHEET fallbacks, separates Car vs CWT DBG, and omits B_SHEET LCS/LOP/HLI equipment blocks', () => {
+    const slDisc: GadPageDiscovery[] = [
+      makeDiscoveryPage(1, 'I_SHEET', { sheetCode: 'I-1', elevatorIds: ['T1-PE01'] }),
+      makeDiscoveryPage(2, 'LAYOUT_A_SHEET', { sheetCode: 'A-1', elevatorIds: ['T1-PE01'] }),
+      makeDiscoveryPage(3, 'LAYOUT_B_SHEET', { sheetCode: 'B-7', elevatorIds: ['T1-PE01'] }),
+    ];
+    const appDisc = slDisc;
+
+    const mapping: GadProjectMapping = {
+      version: 1,
+      locked: true,
+      generatedAt: new Date().toISOString(),
+      lockedAt: new Date().toISOString(),
+      elevators: [
+        {
+          elevatorId: 'T1-PE01',
+          inSl: true,
+          inApproved: true,
+          status: 'MATCHED',
+          similarToElevatorId: null,
+          notes: '',
+        },
+      ],
+      sheetPairs: [
+        {
+          pairId: 'pair-i1',
+          pairKind: 'EXACT_MATCH',
+          sheetCategory: 'I_SHEET',
+          label: 'I-1',
+          slPageNumbers: [1],
+          approvedPageNumbers: [1],
+          coveredElevators: ['T1-PE01'],
+          resolutionStatus: 'CONFIRMED',
+          notes: '',
+        },
+        {
+          pairId: 'pair-a1',
+          pairKind: 'EXACT_MATCH',
+          sheetCategory: 'LAYOUT_A_SHEET',
+          label: 'A-1',
+          slPageNumbers: [2],
+          approvedPageNumbers: [2],
+          coveredElevators: ['T1-PE01'],
+          resolutionStatus: 'CONFIRMED',
+          notes: '',
+        },
+        {
+          pairId: 'pair-b7',
+          pairKind: 'EXACT_MATCH',
+          sheetCategory: 'LAYOUT_B_SHEET',
+          label: 'B-7',
+          slPageNumbers: [3],
+          approvedPageNumbers: [3],
+          coveredElevators: ['T1-PE01'],
+          resolutionStatus: 'CONFIRMED',
+          notes: '',
+        },
+      ],
+    };
+
+    const mkParam = (
+      canonicalKey: string,
+      parameterName: string,
+      rawValue: string,
+      numericValue: number,
+      unit: string,
+      sourcePage: number
+    ) => ({
+      parameterName,
+      canonicalKey,
+      elevatorScope: ['T1-PE01'],
+      rawValue,
+      numericValue,
+      unit,
+      sourcePage,
+      sourceRegion: 'DIMENSION_CALLOUT' as const,
+      extractionMethod: 'NATIVE_TEXT' as const,
+      confidence: 0.94,
+    });
+
+    const extraction: GadProjectExtractionData = {
+      version: 1,
+      mappingVersion: 1,
+      extractedAt: new Date().toISOString(),
+      slPages: [
+        {
+          slot: 'slPdf',
+          pageNumber: 1,
+          sheetCategory: 'I_SHEET',
+          sheetCode: 'I-1',
+          extractionMethod: 'NATIVE_TEXT',
+          specParams: [],
+          // I_SHEET has SH=5100 (must override A_SHEET SH=9999) and omits PH (falls back to A_SHEET PH=1900)
+          dimensionCallouts: [
+            mkParam('shaft_headroom_sh', 'SH Dimension', '5100 SH', 5100, 'mm', 1),
+            mkParam('door_raw_width_lr', 'LR Dimension', '1300 LR', 1300, 'mm', 1),
+            mkParam('car_dbg', 'Car Guide Rail DBG', '1830 DBG', 1830, 'mm', 1),
+            mkParam('cwt_dbg', 'CWT Guide Rail DBG', '1070 DBG', 1070, 'mm', 1),
+            mkParam('shaft_width_ww', 'Shaft Width (WW)', '4450 WW', 4450, 'mm', 1),
+            // Broad 6-lift overview outlier on same tier MUST NOT override 1-lift 4450 WW
+            {
+              ...mkParam('shaft_width_ww', 'Shaft Width (WW)', '2900 WW', 2900, 'mm', 1),
+              elevatorScope: ['T1-PE01', 'T1-PE02', 'T1-PE03', 'T1-PE04', 'T1-PE05', 'T1-PE06'],
+            },
+          ],
+          floorCharts: [],
+          digitalAnnotations: [],
+          warnings: [],
+        },
+        {
+          slot: 'slPdf',
+          pageNumber: 2,
+          sheetCategory: 'LAYOUT_A_SHEET',
+          sheetCode: 'A-1',
+          extractionMethod: 'NATIVE_TEXT',
+          specParams: [],
+          dimensionCallouts: [
+            mkParam('shaft_headroom_sh', 'SH Dimension', '9999 SH', 9999, 'mm', 2),
+            mkParam('pit_depth_ph', 'PH Dimension', '1900 PH', 1900, 'mm', 2),
+          ],
+          floorCharts: [],
+          digitalAnnotations: [],
+          warnings: [],
+        },
+        {
+          slot: 'slPdf',
+          pageNumber: 3,
+          sheetCategory: 'LAYOUT_B_SHEET',
+          sheetCode: 'B-7',
+          extractionMethod: 'NATIVE_TEXT',
+          specParams: [
+            mkParam('b_sheet_travel', 'Shaft Travel (B-Sheet)', '50500 mm', 50500, 'mm', 3),
+            mkParam('b_equip_count_lcs', 'Landing Equipment Count (LCS)', '2 (LCS5)', 2, 'pcs', 3),
+            mkParam('b_equip_count_frd', 'Landing Equipment Count (FRD)', '1 (FRD AE)', 1, 'pcs', 3),
+          ],
+          // B_SHEET LR=1400 must be ignored when I_SHEET already has LR=1300
+          dimensionCallouts: [mkParam('door_raw_width_lr', 'LR Dimension', '1400 LR', 1400, 'mm', 3)],
+          floorCharts: [],
+          digitalAnnotations: [],
+          warnings: [],
+        },
+      ],
+      approvedPages: [
+        {
+          slot: 'approvedPdf',
+          pageNumber: 1,
+          sheetCategory: 'I_SHEET',
+          sheetCode: 'I-1',
+          extractionMethod: 'RAPIDOCR_CROP',
+          specParams: [],
+          dimensionCallouts: [
+            mkParam('shaft_headroom_sh', 'SH Dimension', '5100 SH', 5100, 'mm', 1),
+            mkParam('door_raw_width_lr', 'LR Dimension', '1300 LR', 1300, 'mm', 1),
+            mkParam('car_dbg', 'Car Guide Rail DBG', '1830 DBG', 1830, 'mm', 1),
+            mkParam('cwt_dbg', 'CWT Guide Rail DBG', '1070 DBG', 1070, 'mm', 1),
+            mkParam('shaft_width_ww', 'Shaft Width (WW)', '4450 WW', 4450, 'mm', 1),
+            // Broad 6-lift overview outlier on same tier MUST NOT override 1-lift 4450 WW
+            {
+              ...mkParam('shaft_width_ww', 'Shaft Width (WW)', '2900 WW', 2900, 'mm', 1),
+              elevatorScope: ['T1-PE01', 'T1-PE02', 'T1-PE03', 'T1-PE04', 'T1-PE05', 'T1-PE06'],
+            },
+          ],
+          floorCharts: [],
+          digitalAnnotations: [],
+          warnings: [],
+        },
+        {
+          slot: 'approvedPdf',
+          pageNumber: 2,
+          sheetCategory: 'LAYOUT_A_SHEET',
+          sheetCode: 'A-1',
+          extractionMethod: 'RAPIDOCR_CROP',
+          specParams: [],
+          // A_SHEET SH differs (5400 vs 9999) -> MUST be ignored because I_SHEET SH=5100 matched;
+          // A_SHEET PH differs (1900 -> 2100) -> MUST trigger fallback diff!
+          dimensionCallouts: [
+            mkParam('shaft_headroom_sh', 'SH Dimension', '5400 SH', 5400, 'mm', 2),
+            mkParam('pit_depth_ph', 'PH Dimension', '2100 PH', 2100, 'mm', 2),
+          ],
+          floorCharts: [],
+          digitalAnnotations: [],
+          warnings: [],
+        },
+        {
+          slot: 'approvedPdf',
+          pageNumber: 3,
+          sheetCategory: 'LAYOUT_B_SHEET',
+          sheetCode: 'B-7',
+          extractionMethod: 'RAPIDOCR_CROP',
+          specParams: [
+            mkParam('b_sheet_travel', 'Shaft Travel (B-Sheet)', '50500 mm', 50500, 'mm', 3),
+            // LCS count=2 matches (position-independent) -> NO finding; FRD count=2 != 1 -> SUPPLY_LINE_IMPACT
+            mkParam('b_equip_count_lcs', 'Landing Equipment Count (LCS)', '2 (LCS5)', 2, 'pcs', 3),
+            mkParam('b_equip_count_frd', 'Landing Equipment Count (FRD)', '2 (FRD AE)', 2, 'pcs', 3),
+          ],
+          dimensionCallouts: [mkParam('door_raw_width_lr', 'LR Dimension', '1350 LR', 1350, 'mm', 3)],
+          floorCharts: [],
+          digitalAnnotations: [],
+          warnings: [],
+        },
+      ],
+      summary: {
+        extractedAt: new Date().toISOString(),
+        mappingVersion: 1,
+        slPagesExtracted: 3,
+        approvedPagesExtracted: 3,
+        specParamCount: 6,
+        dimensionCalloutCount: 9,
+        floorChartCount: 0,
+        digitalAnnotationCount: 0,
+      },
+    };
+
+    const res = runDeterministicComparison({
+      mapping,
+      extraction,
+      redlines: null,
+      slDiscovery: slDisc,
+      approvedDiscovery: appDisc,
+    });
+
+    const keys = res.findings.map((f) => f.parameterKey).sort();
+    assert.deepStrictEqual(keys, ['pit_depth_ph']);
+    assert.strictEqual(
+      res.findings.every((f) => f.classification === 'SUPPLY_LINE_IMPACT'),
+      true
+    );
+  });
+
+  it('prefers Similar-To 1-lift primary dimensions over 6-lift overview sheets and builds elevatorTables with Verify/Match statuses', () => {
+    const slDisc: GadPageDiscovery[] = [
+      makeDiscoveryPage(1, 'G_SHEET', { sheetCode: 'G-1', elevatorIds: ['T1-PE01', 'T1-PE02'] }),
+      makeDiscoveryPage(2, 'I_SHEET', { sheetCode: 'I-1', elevatorIds: ['T1-PE01', 'T1-PE02'] }),
+    ];
+    const appDisc: GadPageDiscovery[] = [
+      makeDiscoveryPage(1, 'G_SHEET', { sheetCode: 'G-1', elevatorIds: ['T1-PE01', 'T1-PE02'] }),
+      makeDiscoveryPage(2, 'I_SHEET', { sheetCode: 'I-1', elevatorIds: ['T1-PE01'] }),
+      makeDiscoveryPage(5, 'I_SHEET', {
+        sheetCode: 'I-4',
+        elevatorIds: ['T1-PE01', 'T1-PE02', 'T1-PE03', 'T1-PE04', 'T1-PE05', 'T1-PE06'],
+      }),
+    ];
+
+    const mapping: GadProjectMapping = {
+      version: 1,
+      locked: true,
+      generatedAt: new Date().toISOString(),
+      lockedAt: new Date().toISOString(),
+      elevators: [
+        {
+          elevatorId: 'T1-PE01',
+          inSl: true,
+          inApproved: true,
+          status: 'MATCHED',
+          similarToElevatorId: null,
+          notes: '',
+        },
+        {
+          elevatorId: 'T1-PE02',
+          inSl: true,
+          inApproved: true,
+          status: 'MATCHED',
+          similarToElevatorId: 'T1-PE01',
+          notes: 'SIMILAR TO T1-PE01',
+        },
+      ],
+      sheetPairs: [
+        {
+          pairId: 'pair-g1',
+          pairKind: 'EXACT_MATCH',
+          sheetCategory: 'G_SHEET',
+          label: 'G-1',
+          slPageNumbers: [1],
+          approvedPageNumbers: [1],
+          coveredElevators: ['T1-PE01', 'T1-PE02'],
+          resolutionStatus: 'CONFIRMED',
+          notes: '',
+        },
+        {
+          pairId: 'pair-i1',
+          pairKind: 'SIMILAR_TO_LINK',
+          sheetCategory: 'I_SHEET',
+          label: 'I-1',
+          slPageNumbers: [2],
+          approvedPageNumbers: [2, 5],
+          coveredElevators: ['T1-PE01', 'T1-PE02'],
+          resolutionStatus: 'CONFIRMED',
+          notes: '',
+        },
+      ],
+    };
+
+    const mk = (
+      canonicalKey: string,
+      parameterName: string,
+      rawValue: string,
+      numericValue: number,
+      elevatorScope: string[],
+      sourcePage: number,
+      extra: Partial<GadProjectExtractionData['slPages'][0]['dimensionCallouts'][0]> = {}
+    ) => ({
+      parameterName,
+      canonicalKey,
+      elevatorScope,
+      rawValue,
+      numericValue,
+      unit: 'mm',
+      sourcePage,
+      sourceRegion: 'DIMENSION_CALLOUT' as const,
+      extractionMethod: 'RAPIDOCR_CROP' as const,
+      confidence: 0.94,
+      ...extra,
+    });
+
+    const extraction: GadProjectExtractionData = {
+      version: 1,
+      mappingVersion: 1,
+      extractedAt: new Date().toISOString(),
+      slPages: [
+        {
+          slot: 'slPdf',
+          pageNumber: 1,
+          sheetCategory: 'G_SHEET',
+          sheetCode: 'G-1',
+          extractionMethod: 'NATIVE_TEXT',
+          specParams: [
+            {
+              ...mk('rated_load', 'Rated Load', '1600 kg', 1600, ['T1-PE01'], 1),
+              unit: 'kg',
+              sourceRegion: 'SPEC_TABLE',
+            },
+            {
+              ...mk('rated_load', 'Rated Load', '1600 kg', 1600, ['T1-PE02'], 1),
+              unit: 'kg',
+              sourceRegion: 'SPEC_TABLE',
+            },
+          ],
+          dimensionCallouts: [],
+          floorCharts: [],
+          digitalAnnotations: [],
+          warnings: [],
+        },
+        {
+          slot: 'slPdf',
+          pageNumber: 2,
+          sheetCategory: 'I_SHEET',
+          sheetCode: 'I-1',
+          extractionMethod: 'NATIVE_TEXT',
+          specParams: [],
+          dimensionCallouts: [
+            mk('shaft_width_ww', 'Shaft Width (WW)', '2300 WW', 2300, ['T1-PE01', 'T1-PE02'], 2),
+            mk('car_dbg', 'Car Guide Rail DBG', '1830 DBG', 1830, ['T1-PE01', 'T1-PE02'], 2, {
+              component: 'Car Guide Rail',
+            }),
+            mk('cwt_dbg', 'CWT Guide Rail DBG', '1070 DBG', 1070, ['T1-PE01', 'T1-PE02'], 2, {
+              component: 'CWT Guide Rail',
+            }),
+            mk('pit_depth_ph', 'Pit Depth (PH)', '4550 PH', 4550, ['T1-PE01', 'T1-PE02'], 2),
+          ],
+          floorCharts: [],
+          digitalAnnotations: [],
+          warnings: [],
+        },
+      ],
+      approvedPages: [
+        {
+          slot: 'approvedPdf',
+          pageNumber: 1,
+          sheetCategory: 'G_SHEET',
+          sheetCode: 'G-1',
+          extractionMethod: 'RAPIDOCR_CROP',
+          specParams: [
+            {
+              ...mk('rated_load', 'Rated Load', '1600 kg', 1600, ['T1-PE01'], 1),
+              unit: 'kg',
+              sourceRegion: 'SPEC_TABLE',
+            },
+            {
+              ...mk('rated_load', 'Rated Load', '1600 kg', 1600, ['T1-PE02'], 1),
+              unit: 'kg',
+              sourceRegion: 'SPEC_TABLE',
+            },
+          ],
+          dimensionCallouts: [],
+          floorCharts: [],
+          digitalAnnotations: [],
+          warnings: [],
+        },
+        {
+          slot: 'approvedPdf',
+          pageNumber: 2,
+          sheetCategory: 'I_SHEET',
+          sheetCode: 'I-1',
+          extractionMethod: 'RAPIDOCR_CROP',
+          specParams: [],
+          dimensionCallouts: [
+            mk('shaft_width_ww', 'Shaft Width (WW)', '2300 WW', 2300, ['T1-PE01'], 2),
+            mk('car_dbg', 'Car Guide Rail DBG', '1830 DBG', 1830, ['T1-PE01'], 2, {
+              component: 'Car Guide Rail',
+            }),
+            mk('cwt_dbg', 'CWT Guide Rail DBG', '1070 DBG', 1070, ['T1-PE01'], 2, {
+              component: 'CWT Guide Rail',
+            }),
+            mk('pit_depth_ph', 'Pit Depth (PH)', '455 PH', 455, ['T1-PE01'], 2, {
+              verificationStatus: 'NEEDS_VERIFICATION',
+              verificationNote: 'Below PH lower bound 1000mm',
+            }),
+          ],
+          floorCharts: [],
+          digitalAnnotations: [],
+          warnings: [],
+        },
+        {
+          slot: 'approvedPdf',
+          pageNumber: 5,
+          sheetCategory: 'I_SHEET',
+          sheetCode: 'I-4',
+          extractionMethod: 'RAPIDOCR_CROP',
+          specParams: [],
+          dimensionCallouts: [
+            // 6-lift bank sheet has a different shaft width (4450 WW); T1-PE02 must inherit T1-PE01's 1-lift 2300 WW!
+            mk(
+              'shaft_width_ww',
+              'Shaft Width (WW)',
+              '4450 WW',
+              4450,
+              ['T1-PE01', 'T1-PE02', 'T1-PE03', 'T1-PE04', 'T1-PE05', 'T1-PE06'],
+              5
+            ),
+          ],
+          floorCharts: [],
+          digitalAnnotations: [],
+          warnings: [],
+        },
+      ],
+      summary: {
+        extractedAt: new Date().toISOString(),
+        mappingVersion: 1,
+        slPagesExtracted: 2,
+        approvedPagesExtracted: 3,
+        specParamCount: 4,
+        dimensionCalloutCount: 9,
+        floorChartCount: 0,
+        digitalAnnotationCount: 0,
+      },
+    };
+
+    const res = runDeterministicComparison({
+      mapping,
+      extraction,
+      redlines: null,
+      slDiscovery: slDisc,
+      approvedDiscovery: appDisc,
+    });
+
+    assert.strictEqual(
+      res.findings.some((f) => f.parameterKey === 'shaft_width_ww'),
+      false,
+      'T1-PE02 must inherit T1-PE01 1-lift 2300 WW over 6-lift overview 4450 WW'
+    );
+    assert.ok(res.elevatorTables && res.elevatorTables.length === 2);
+    const pe02 = res.elevatorTables.find((t) => t.elevatorId === 'T1-PE02');
+    assert.ok(pe02);
+    assert.strictEqual(pe02.inheritedFrom, 'T1-PE01');
+    const wwRow = pe02.rows.find((r) => r.parameterKey === 'shaft_width_ww');
+    assert.ok(wwRow);
+    assert.strictEqual(wwRow.status, 'MATCH');
+    assert.strictEqual(wwRow.approvedValue, '2300 WW');
+    const carDbgRow = pe02.rows.find((r) => r.parameterKey === 'car_dbg');
+    assert.strictEqual(carDbgRow?.component, 'Car Guide Rail');
+    assert.strictEqual(carDbgRow?.status, 'MATCH');
+    const phRow = pe02.rows.find((r) => r.parameterKey === 'pit_depth_ph');
+    assert.strictEqual(phRow?.status, 'VERIFY');
+  });
+
+  it('resolves door_clear_width_ll from B/L landing sheets and falls back to G_SHEET for structural DD/BB/Travel when missing from I/A/B', () => {
+    const slDisc: GadPageDiscovery[] = [
+      makeDiscoveryPage(1, 'G_SHEET', { sheetCode: 'G-1', elevatorIds: ['T1-PE01'] }),
+      makeDiscoveryPage(2, 'I_SHEET', { sheetCode: 'I-1', elevatorIds: ['T1-PE01'] }),
+      makeDiscoveryPage(3, 'LAYOUT_B_SHEET', { sheetCode: 'B-1', elevatorIds: ['T1-PE01'] }),
+    ];
+    const appDisc: GadPageDiscovery[] = [
+      makeDiscoveryPage(1, 'G_SHEET', { sheetCode: 'G-1', elevatorIds: ['T1-PE01'] }),
+      makeDiscoveryPage(2, 'I_SHEET', { sheetCode: 'I-1', elevatorIds: ['T1-PE01'] }),
+      makeDiscoveryPage(3, 'LANDING_DRAWING', { sheetCode: 'B-1', elevatorIds: ['T1-PE01'] }),
+    ];
+
+    const mapping: GadProjectMapping = {
+      version: 1,
+      locked: true,
+      generatedAt: new Date().toISOString(),
+      lockedAt: new Date().toISOString(),
+      elevators: [
+        {
+          elevatorId: 'T1-PE01',
+          inSl: true,
+          inApproved: true,
+          status: 'MATCHED',
+          similarToElevatorId: null,
+          notes: '',
+        },
+      ],
+      sheetPairs: [
+        {
+          pairId: 'pair-g1',
+          pairKind: 'EXACT_MATCH',
+          sheetCategory: 'G_SHEET',
+          label: 'G-1',
+          slPageNumbers: [1],
+          approvedPageNumbers: [1],
+          coveredElevators: ['T1-PE01'],
+          resolutionStatus: 'CONFIRMED',
+          notes: '',
+        },
+        {
+          pairId: 'pair-i1',
+          pairKind: 'EXACT_MATCH',
+          sheetCategory: 'I_SHEET',
+          label: 'I-1',
+          slPageNumbers: [2],
+          approvedPageNumbers: [2],
+          coveredElevators: ['T1-PE01'],
+          resolutionStatus: 'CONFIRMED',
+          notes: '',
+        },
+        {
+          pairId: 'pair-b1',
+          pairKind: 'EXACT_MATCH',
+          sheetCategory: 'LAYOUT_B_SHEET',
+          label: 'B-1',
+          slPageNumbers: [3],
+          approvedPageNumbers: [3],
+          coveredElevators: ['T1-PE01'],
+          resolutionStatus: 'CONFIRMED',
+          notes: '',
+        },
+      ],
+    };
+
+    const mk = (
+      canonicalKey: string,
+      parameterName: string,
+      rawValue: string,
+      numericValue: number,
+      sourcePage: number,
+      region: 'SPEC_TABLE' | 'DIMENSION_CALLOUT' = 'DIMENSION_CALLOUT'
+    ) => ({
+      parameterName,
+      canonicalKey,
+      elevatorScope: ['T1-PE01'],
+      rawValue,
+      numericValue,
+      unit: 'mm',
+      sourcePage,
+      sourceRegion: region,
+      extractionMethod: 'RAPIDOCR_CROP' as const,
+      confidence: 0.92,
+    });
+
+    const extraction: GadProjectExtractionData = {
+      version: 1,
+      mappingVersion: 1,
+      extractedAt: new Date().toISOString(),
+      slPages: [
+        {
+          slot: 'slPdf',
+          pageNumber: 1,
+          sheetCategory: 'G_SHEET',
+          sheetCode: 'G-1',
+          extractionMethod: 'RAPIDOCR_CROP',
+          specParams: [
+            mk('car_internal_depth', 'Car internal depth', '1800 mm', 1800, 1, 'SPEC_TABLE'),
+            mk('travel', 'Travel', '160850 mm', 160850, 1, 'SPEC_TABLE'),
+          ],
+          dimensionCallouts: [],
+          floorCharts: [],
+          digitalAnnotations: [],
+          warnings: [],
+        },
+        {
+          slot: 'slPdf',
+          pageNumber: 2,
+          sheetCategory: 'I_SHEET',
+          sheetCode: 'I-1',
+          extractionMethod: 'RAPIDOCR_CROP',
+          specParams: [],
+          dimensionCallouts: [mk('car_depth_dd', 'Car Internal Depth (DD)', '1800 DD', 1800, 2)],
+          floorCharts: [],
+          digitalAnnotations: [],
+          warnings: [],
+        },
+        {
+          slot: 'slPdf',
+          pageNumber: 3,
+          sheetCategory: 'LAYOUT_B_SHEET',
+          sheetCode: 'B-1',
+          extractionMethod: 'RAPIDOCR_CROP',
+          specParams: [],
+          dimensionCallouts: [mk('door_clear_width_ll', 'Clear Door Width (LL)', '1000 LL', 1000, 3)],
+          floorCharts: [],
+          digitalAnnotations: [],
+          warnings: [],
+        },
+      ],
+      approvedPages: [
+        {
+          slot: 'approvedPdf',
+          pageNumber: 1,
+          sheetCategory: 'G_SHEET',
+          sheetCode: 'G-1',
+          extractionMethod: 'RAPIDOCR_CROP',
+          specParams: [
+            mk('car_internal_depth', 'Car internal depth', '1800 mm', 1800, 1, 'SPEC_TABLE'),
+            mk('travel', 'Travel', '160850 mm', 160850, 1, 'SPEC_TABLE'),
+          ],
+          dimensionCallouts: [],
+          floorCharts: [],
+          digitalAnnotations: [],
+          warnings: [],
+        },
+        {
+          slot: 'approvedPdf',
+          pageNumber: 2,
+          sheetCategory: 'I_SHEET',
+          sheetCode: 'I-1',
+          extractionMethod: 'RAPIDOCR_CROP',
+          specParams: [],
+          // Approved I-1 omitted DD -> must fall back to G-1 car_internal_depth (1800 mm)
+          dimensionCallouts: [],
+          floorCharts: [],
+          digitalAnnotations: [],
+          warnings: [],
+        },
+        {
+          slot: 'approvedPdf',
+          pageNumber: 3,
+          sheetCategory: 'LANDING_DRAWING',
+          sheetCode: 'B-1',
+          extractionMethod: 'RAPIDOCR_CROP',
+          specParams: [],
+          dimensionCallouts: [mk('door_clear_width_ll', 'Clear Door Width (LL)', '1000 LL', 1000, 3)],
+          floorCharts: [],
+          digitalAnnotations: [],
+          warnings: [],
+        },
+      ],
+      summary: {
+        extractedAt: new Date().toISOString(),
+        mappingVersion: 1,
+        slPagesExtracted: 3,
+        approvedPagesExtracted: 3,
+        specParamCount: 4,
+        dimensionCalloutCount: 3,
+        floorChartCount: 0,
+        digitalAnnotationCount: 0,
+      },
+    };
+
+    const res = runDeterministicComparison({
+      mapping,
+      extraction,
+      redlines: null,
+      slDiscovery: slDisc,
+      approvedDiscovery: appDisc,
+    });
+
+    assert.strictEqual(res.findings.length, 0);
+    const tbl = res.elevatorTables?.[0];
+    assert.ok(tbl);
+    const ddRow = tbl.rows.find(
+      (r) => r.section === 'STRUCTURAL_DIM' && r.parameterKey === 'car_depth_dd'
+    );
+    const llRow = tbl.rows.find(
+      (r) => r.section === 'STRUCTURAL_DIM' && r.parameterKey === 'door_clear_width_ll'
+    );
+    const travelRow = tbl.rows.find(
+      (r) => r.section === 'STRUCTURAL_DIM' && r.parameterKey === 'travel'
+    );
+    assert.strictEqual(ddRow?.status, 'MATCH');
+    assert.strictEqual(ddRow?.approvedSheetCode, 'G-1');
+    assert.strictEqual(ddRow?.approvedValue, '1800 mm');
+    assert.strictEqual(llRow?.status, 'MATCH');
+    assert.strictEqual(travelRow?.status, 'MATCH');
   });
 });
 

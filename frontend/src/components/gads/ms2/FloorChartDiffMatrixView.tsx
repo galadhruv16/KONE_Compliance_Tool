@@ -49,17 +49,28 @@ export const FloorChartDiffMatrixView: React.FC<FloorChartDiffMatrixViewProps> =
             {activeMatrix.totalStopsSl} (p.{activeMatrix.slSourcePage ?? '—'}) vs Approved Stops:{' '}
             {activeMatrix.totalStopsApproved} (p.{activeMatrix.approvedSourcePage ?? '—'}) • Diff
             Rows: <strong>{activeMatrix.diffCount}</strong>
+            {(activeMatrix.travelSumMmSl != null || activeMatrix.travelSumMmApproved != null) && (
+              <span style={{ marginLeft: '10px', color: '#1E40AF', fontWeight: 600 }}>
+                • Travel Sum: SL {activeMatrix.travelSumMmSl ?? '—'} mm vs Approved{' '}
+                {activeMatrix.travelSumMmApproved ?? '—'} mm
+                {(activeMatrix.gSheetTravelMmSl != null ||
+                  activeMatrix.gSheetTravelMmApproved != null) && (
+                  <span style={{ marginLeft: '6px', color: '#475569', fontWeight: 500 }}>
+                    (G-Sheet Travel: {activeMatrix.gSheetTravelMmApproved ?? activeMatrix.gSheetTravelMmSl} mm)
+                  </span>
+                )}
+              </span>
+            )}
           </div>
           <div style={styles.tableScroll}>
             <table style={styles.matrixTable}>
               <thead>
                 <tr>
                   <th style={styles.th}>Floor #</th>
-                  <th style={styles.th}>Mark (SL / App)</th>
-                  <th style={styles.th}>Side A (SL / App)</th>
-                  <th style={styles.th}>Side C (SL / App)</th>
-                  <th style={styles.th}>Floor-to-Floor mm</th>
-                  <th style={styles.th}>Devices (SL / App)</th>
+                  <th style={styles.th}>Floor Mark (SL / App)</th>
+                  <th style={styles.th}>Opening Side A (SL / App)</th>
+                  <th style={styles.th}>Opening Side C (SL / App)</th>
+                  <th style={styles.th}>Interfloor Height mm (SL / App)</th>
                   <th style={styles.th}>Diff Status</th>
                 </tr>
               </thead>
@@ -81,10 +92,6 @@ export const FloorChartDiffMatrixView: React.FC<FloorChartDiffMatrixViewProps> =
                     </td>
                     <td style={styles.td}>
                       {row.distanceMmSl ?? '—'} / {row.distanceMmApproved ?? '—'}
-                    </td>
-                    <td style={styles.td}>
-                      {(row.devicesSl ?? []).join(', ') || '—'} /{' '}
-                      {(row.devicesApproved ?? []).join(', ') || '—'}
                     </td>
                     <td style={styles.td}>
                       {row.hasDifference ? (

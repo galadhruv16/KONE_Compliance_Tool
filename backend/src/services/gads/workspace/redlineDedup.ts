@@ -52,6 +52,9 @@ export function deduplicateRedlineCandidates(
       existing.ocrText = cand.ocrText;
       existing.ocrConfidence = Math.max(existing.ocrConfidence, cand.ocrConfidence);
     }
+    if (!existing.locationLabel && cand.locationLabel) {
+      existing.locationLabel = cand.locationLabel;
+    }
   }
   return deduped;
 }

@@ -296,6 +296,14 @@ export interface GadDigitalAnnotationRecord {
   nearestCadContext: string[];
 }
 
+export interface GadLandingEquipmentCount {
+  deviceFamily: string;
+  count: number;
+  codes: string[];
+  elevatorScope: string[];
+  sourcePage: number;
+}
+
 export interface GadPageExtractionResult {
   slot: GadPdfSlot;
   pageNumber: number;
@@ -306,6 +314,7 @@ export interface GadPageExtractionResult {
   dimensionCallouts: GadSpecParamEntry[];
   floorCharts: GadFloorChartSchedule[];
   digitalAnnotations: GadDigitalAnnotationRecord[];
+  landingEquipmentInventory?: GadLandingEquipmentCount[];
   warnings: string[];
 }
 
@@ -330,11 +339,23 @@ export interface GadProjectExtractionData {
 }
 
 export type GadRedlineDetectorKind =
+  | 'DIGITAL_ANNOTATION'
   | 'COLOR_INK_HSV'
+  | 'BLACK_HANDWRITING'
   | 'BLACK_CROSSOUT_DIFF'
   | 'ADOBE_DIGITAL_MARKUP';
 
 export type GadVisionReaderMode = 'OFFLINE_OCR' | 'POC_VISION_API';
+
+export type GadRedlineInkColor =
+  | 'RED'
+  | 'BLUE'
+  | 'GREEN'
+  | 'PURPLE'
+  | 'MAGENTA'
+  | 'HIGHLIGHTER'
+  | 'BLACK_INK'
+  | 'DIGITAL';
 
 export interface GadRedlineFindingCandidate {
   findingId: string;
@@ -345,7 +366,8 @@ export interface GadRedlineFindingCandidate {
   sheetCode: string | null;
   elevatorIds: string[];
   detectorKind: GadRedlineDetectorKind;
-  inkColor: 'RED' | 'BLUE' | 'MAGENTA' | 'HIGHLIGHTER' | 'BLACK_INK' | 'DIGITAL' | null;
+  inkColor: GadRedlineInkColor | null;
+  locationLabel?: string;
   approvedRectNorm: [number, number, number, number];
   slRectNorm: [number, number, number, number] | null;
   approvedCropFilename: string;
@@ -363,6 +385,10 @@ export interface GadRedlineNoiseFilteredItem {
   category: 'GRID_BUBBLE' | 'APPROVAL_STAMP' | 'BORDER_FRAME' | 'SHIFTED_CAD_BLOCK';
   label: string;
   rectNorm: [number, number, number, number];
+  locationLabel?: string;
+  inkColor?: GadRedlineInkColor | null;
+  cropFilename?: string | null;
+  reason?: string;
 }
 
 export interface GadRedlineSummary {
@@ -372,6 +398,9 @@ export interface GadRedlineSummary {
   totalCandidates: number;
   colorInkCount: number;
   crossOutDiffCount: number;
+  digitalAnnotationCount?: number;
+  blackHandwritingCount?: number;
+  ignoredStampCount?: number;
   noiseFilteredCount: number;
   requiresReviewCount: number;
 }
@@ -419,6 +448,7 @@ export interface GadComparisonFinding {
   rationale: string;
   slCropFilename: string | null;
   approvedCropFilename: string | null;
+  locationLabel?: string | null;
   similarToExpanded: boolean;
   signOff: GadEngineerSignOff | null;
 }
@@ -446,8 +476,64 @@ export interface GadElevatorFloorDiffMatrix {
   approvedSourcePage: number | null;
   totalStopsSl: number;
   totalStopsApproved: number;
+  travelSumMmSl?: number | null;
+  travelSumMmApproved?: number | null;
+  gSheetTravelMmSl?: number | null;
+  gSheetTravelMmApproved?: number | null;
   diffCount: number;
   rows: GadFloorDiffCell[];
+}
+
+export type GadTableRowSection = 'G_SHEET_CORE' | 'STRUCTURAL_DIM' | 'MSL_ITEMS';
+
+export type GadTableRowStatus = 'MATCH' | 'MISMATCH' | 'VERIFY' | 'MISSING';
+
+export type GadRowVerifyDecision =
+  | 'CONFIRMED_MATCH_OCR_CORRECTED'
+  | 'CONFIRMED_SL_IMPACT'
+  | 'CONFIRMED_LOCAL_ONLY';
+
+export interface GadRowVerificationOverride {
+  decision: GadRowVerifyDecision;
+  correctedSlValue: string | null;
+  correctedApprovedValue: string | null;
+  comment: string;
+  verifiedAt: string;
+}
+
+export interface GadElevatorComparisonRow {
+  rowId: string;
+  elevatorId: string;
+  section: GadTableRowSection;
+  parameterKey: string;
+  parameterLabel: string;
+  component: string;
+  slSheetCode: string | null;
+  slPageNumber: number | null;
+  approvedSheetCode: string | null;
+  approvedPageNumber: number | null;
+  slValue: string | null;
+  approvedValue: string | null;
+  status: GadTableRowStatus;
+  initialStatus: GadTableRowStatus;
+  verificationNote: string | null;
+  slRectNorm?: [number, number, number, number] | null;
+  approvedRectNorm?: [number, number, number, number] | null;
+  linkedFindingId: string | null;
+  override: GadRowVerificationOverride | null;
+}
+
+export interface GadElevatorComparisonTable {
+  elevatorId: string;
+  inheritedFrom: string | null;
+  counts: {
+    total: number;
+    match: number;
+    mismatch: number;
+    verify: number;
+    missing: number;
+  };
+  rows: GadElevatorComparisonRow[];
 }
 
 export interface GadProjectComparisonResult {
@@ -465,6 +551,7 @@ export interface GadProjectComparisonResult {
   }>;
   findings: GadComparisonFinding[];
   floorDiffMatrices: GadElevatorFloorDiffMatrix[];
+  elevatorTables?: GadElevatorComparisonTable[];
 }
 
 export interface CreateGadProjectPayload {

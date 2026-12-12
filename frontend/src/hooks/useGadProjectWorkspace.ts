@@ -11,6 +11,7 @@ import {
   GadProjectMapping,
   GadProjectRedlineData,
   GadProjectWorkspace,
+  GadRowVerifyDecision,
   GadSheetPairMapping,
   getGadMapping,
   getGadProject,
@@ -25,6 +26,7 @@ import {
   signOffGadFinding,
   updateGadPageTriageOverride,
   uploadGadProjectFiles,
+  verifyGadTableRow,
 } from '../services/gadApi.js';
 
 export interface PreviewModalState {
@@ -336,6 +338,32 @@ export function useGadProjectWorkspace(projectId: string) {
     }
   };
 
+  const handleVerifyTableRow = async (
+    rowId: string,
+    input: {
+      decision: GadRowVerifyDecision;
+      correctedSlValue?: string | null;
+      correctedApprovedValue?: string | null;
+      comment?: string;
+    }
+  ) => {
+    const targetId = projectId;
+    setActionError(null);
+    try {
+      const res = await verifyGadTableRow(targetId, rowId, input);
+      if (!isCurrent(targetId)) return;
+      setProject(res.project);
+      setResults(res.results);
+    } catch (err) {
+      if (isCurrent(targetId)) {
+        setActionError(
+          err instanceof Error ? err.message : 'Failed to save inline table row verification.'
+        );
+      }
+      throw err;
+    }
+  };
+
   const handleToggleSkip = async (slot: GadPdfSlot, pageNumber: number, skip: boolean) => {
     if (isAnyActionRunning) return;
     const targetId = projectId;
@@ -427,6 +455,7 @@ export function useGadProjectWorkspace(projectId: string) {
     handleRunRedlineHunt,
     handleRunComparison,
     handleSignOffFinding,
+    handleVerifyTableRow,
     handleToggleSkip,
     handleRotatePage,
   };

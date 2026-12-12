@@ -13,6 +13,7 @@ export type GadExtractionMethod =
 export interface GadSpecParamEntry {
   parameterName: string;
   canonicalKey: string | null;
+  component?: string;
   elevatorScope: string[];
   rawValue: string;
   numericValue: number | null;
@@ -21,6 +22,9 @@ export interface GadSpecParamEntry {
   sourceRegion: 'SPEC_TABLE' | 'DIMENSION_CALLOUT' | 'NOTE_BLOCK' | 'ANNOTATION';
   extractionMethod: GadExtractionMethod;
   confidence: number;
+  rectNorm?: [number, number, number, number];
+  verificationStatus?: 'VERIFIED' | 'NEEDS_VERIFICATION';
+  verificationNote?: string;
 }
 
 export interface GadFloorStopRow {
@@ -31,6 +35,7 @@ export interface GadFloorStopRow {
   floorDistanceMm: number | null;
   cumulativeLevelMm: number | null;
   landingDevices: string[];
+  distanceVerification?: 'VERIFIED' | 'NEEDS_VERIFICATION';
 }
 
 export interface GadFloorChartSchedule {
@@ -38,6 +43,7 @@ export interface GadFloorChartSchedule {
   elevatorIds: string[];
   sourcePage: number;
   totalRows: number;
+  travelSumMm?: number;
   signalizationSeries: string | null;
   fixtureBindings: Array<{
     deviceCode: string;
@@ -62,6 +68,14 @@ export interface GadDigitalAnnotationRecord {
   nearestCadContext: string[];
 }
 
+export interface GadLandingEquipmentCount {
+  deviceFamily: string;
+  count: number;
+  codes: string[];
+  elevatorScope: string[];
+  sourcePage: number;
+}
+
 export interface GadPageExtractionResult {
   slot: GadPdfSlot;
   pageNumber: number;
@@ -72,6 +86,7 @@ export interface GadPageExtractionResult {
   dimensionCallouts: GadSpecParamEntry[];
   floorCharts: GadFloorChartSchedule[];
   digitalAnnotations: GadDigitalAnnotationRecord[];
+  landingEquipmentInventory?: GadLandingEquipmentCount[];
   warnings: string[];
 }
 

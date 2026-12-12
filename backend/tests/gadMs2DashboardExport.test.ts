@@ -146,6 +146,7 @@ function makeSampleResults(): GadProjectComparisonResult {
         rationale: 'Unresolved red-pen cloud detected on approved sheet.',
         slCropFilename: null,
         approvedCropFilename: null,
+        locationLabel: 'Upper-Right',
         similarToExpanded: false,
         signOff: null,
       },
@@ -218,6 +219,7 @@ describe('GAD-F10 MS2 Dashboard Sign-Off & Checklist Export', () => {
 
     const csv = buildGadChecklistCsv(workspace, results);
     assert.ok(csv.includes('F-SL-001'));
+    assert.ok(csv.includes('Upper-Right'));
     assert.ok(csv.includes('CONFIRMED_LOCAL_ONLY'));
     assert.ok(csv.includes('Verified local builder work only'));
     assert.ok(csv.includes('SIMILAR_TO_EXPANSION'));
@@ -331,5 +333,200 @@ describe('GAD-F10 MS2 Dashboard Sign-Off & Checklist Export', () => {
     );
     assert.equal(badFormat.status, 400);
     assert.equal(badFormat.body.error.code, 'INVALID_EXPORT_FORMAT');
+  });
+
+  it('verifies inline table rows with OCR correction, splits multi-lift findings, and exports 5-sheet XLSX with Elevator Dimension Matrix', async () => {
+    const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'kone-gad-row-verify-'));
+    tempDirs.push(tempRoot);
+
+    const store = new GadWorkspaceStore(tempRoot);
+    const project = await store.createProject({
+      projectName: 'T3-Row-Verify-Export-Test',
+      towerOrScope: 'Tower 3',
+      referenceNo: 'REF-T3-002',
+    });
+
+    const projectDir = path.join(tempRoot, project.projectId);
+    const seededWorkspace = makeSampleWorkspace(project.projectId);
+    const resultsWithTables: GadProjectComparisonResult = {
+      ...makeSampleResults(),
+      findings: [
+        {
+          findingId: 'F-CAR-DBG',
+          layer: 'SPEC_DIMENSION_DIFF',
+          classification: 'SUPPLY_LINE_IMPACT',
+          elevatorIds: ['L1', 'L2'],
+          sheetCategory: 'I_SHEET',
+          sheetCode: 'I-1',
+          slPageNumber: 2,
+          approvedPageNumber: 1,
+          parameterKey: 'car_dbg',
+          title: 'Car Guide Rail DBG Mismatch',
+          slValue: '1830 DBG',
+          approvedValue: '183 DBG',
+          rationale: 'OCR truncated trailing zero',
+          slCropFilename: null,
+          approvedCropFilename: null,
+          similarToExpanded: true,
+          signOff: null,
+        },
+      ],
+      ms2Verdict: 'BLOCKED',
+      findingCounts: { supplyLineImpact: 1, localConstructionOnly: 0, requiresReview: 0 },
+      elevatorTables: [
+        {
+          elevatorId: 'L1',
+          inheritedFrom: null,
+          counts: { total: 2, match: 0, mismatch: 1, verify: 1, missing: 0 },
+          rows: [
+            {
+              rowId: 'row--L1--STRUCTURAL_DIM--car_dbg',
+              elevatorId: 'L1',
+              section: 'STRUCTURAL_DIM',
+              parameterKey: 'car_dbg',
+              parameterLabel: 'Car Guide Rail DBG',
+              component: 'Car Guide Rail',
+              slSheetCode: 'I-1',
+              slPageNumber: 2,
+              approvedSheetCode: 'I-1',
+              approvedPageNumber: 1,
+              slValue: '1830 DBG',
+              approvedValue: '183 DBG',
+              status: 'MISMATCH',
+              initialStatus: 'MISMATCH',
+              verificationNote: null,
+              linkedFindingId: 'F-CAR-DBG',
+              override: null,
+            },
+            {
+              rowId: 'row--L1--STRUCTURAL_DIM--pit_depth_ph',
+              elevatorId: 'L1',
+              section: 'STRUCTURAL_DIM',
+              parameterKey: 'pit_depth_ph',
+              parameterLabel: 'Pit Depth (PH)',
+              component: 'Shaft',
+              slSheetCode: 'I-1',
+              slPageNumber: 2,
+              approvedSheetCode: 'I-1',
+              approvedPageNumber: 1,
+              slValue: '4550 PH',
+              approvedValue: '455 PH',
+              status: 'VERIFY',
+              initialStatus: 'VERIFY',
+              verificationNote: 'Out of engineering bounds',
+              linkedFindingId: null,
+              override: null,
+            },
+          ],
+        },
+        {
+          elevatorId: 'L2',
+          inheritedFrom: 'L1',
+          counts: { total: 1, match: 0, mismatch: 1, verify: 0, missing: 0 },
+          rows: [
+            {
+              rowId: 'row--L2--STRUCTURAL_DIM--car_dbg',
+              elevatorId: 'L2',
+              section: 'STRUCTURAL_DIM',
+              parameterKey: 'car_dbg',
+              parameterLabel: 'Car Guide Rail DBG',
+              component: 'Car Guide Rail',
+              slSheetCode: 'I-1',
+              slPageNumber: 2,
+              approvedSheetCode: 'I-1',
+              approvedPageNumber: 1,
+              slValue: '1830 DBG',
+              approvedValue: '183 DBG',
+              status: 'MISMATCH',
+              initialStatus: 'MISMATCH',
+              verificationNote: null,
+              linkedFindingId: 'F-CAR-DBG',
+              override: null,
+            },
+          ],
+        },
+      ],
+    };
+
+    await fs.writeFile(
+      path.join(projectDir, 'workspace.json'),
+      JSON.stringify(seededWorkspace, null, 2),
+      'utf8'
+    );
+    await fs.writeFile(
+      path.join(projectDir, 'results.json'),
+      JSON.stringify(resultsWithTables, null, 2),
+      'utf8'
+    );
+
+    const app = createApp({ gadWorkspaceStore: store });
+
+    // Invalid payload -> 400
+    const badRes = await request(app)
+      .patch(`/api/v1/gads/projects/${project.projectId}/table-rows/row--L2--STRUCTURAL_DIM--car_dbg/verify`)
+      .send({ decision: 'BOGUS' });
+    assert.equal(badRes.status, 400);
+    assert.equal(badRes.body.error.code, 'INVALID_ROW_VERIFY_INPUT');
+
+    // Missing row -> 404
+    const missingRes = await request(app)
+      .patch(`/api/v1/gads/projects/${project.projectId}/table-rows/row--NOPE/verify`)
+      .send({ decision: 'CONFIRMED_LOCAL_ONLY' });
+    assert.equal(missingRes.status, 404);
+    assert.equal(missingRes.body.error.code, 'TABLE_ROW_NOT_FOUND');
+
+    // Verify L2 car_dbg with OCR correction -> splits F-CAR-DBG (L1 remains BLOCKED)
+    const verifyL2Res = await request(app)
+      .patch(`/api/v1/gads/projects/${project.projectId}/table-rows/row--L2--STRUCTURAL_DIM--car_dbg/verify`)
+      .send({
+        decision: 'CONFIRMED_MATCH_OCR_CORRECTED',
+        correctedApprovedValue: '1830 DBG',
+        comment: 'Confirmed 1830 mm on hi-res crop',
+      });
+    assert.equal(verifyL2Res.status, 200);
+    const l2Table = verifyL2Res.body.data.results.elevatorTables.find(
+      (t: { elevatorId: string }) => t.elevatorId === 'L2'
+    );
+    assert.equal(l2Table.rows[0].status, 'MATCH');
+    assert.equal(l2Table.rows[0].approvedValue, '1830 DBG');
+    assert.equal(verifyL2Res.body.data.results.ms2Verdict, 'BLOCKED');
+
+    // Confirm SL impact on L1 pit_depth_ph (unlinked VERIFY -> creates blocking finding)
+    const verifyL1PhRes = await request(app)
+      .patch(`/api/v1/gads/projects/${project.projectId}/table-rows/row--L1--STRUCTURAL_DIM--pit_depth_ph/verify`)
+      .send({
+        decision: 'CONFIRMED_SL_IMPACT',
+        correctedApprovedValue: '4200 PH',
+        comment: 'Pit shortened on Approved sheet',
+      });
+    assert.equal(verifyL1PhRes.status, 200);
+    const l1Table = verifyL1PhRes.body.data.results.elevatorTables.find(
+      (t: { elevatorId: string }) => t.elevatorId === 'L1'
+    );
+    assert.equal(l1Table.rows[1].status, 'MISMATCH');
+    assert.equal(l1Table.rows[1].approvedValue, '4200 PH');
+    assert.equal(verifyL1PhRes.body.data.results.findingCounts.supplyLineImpact, 2);
+
+    // 5-sheet XLSX + CSV export
+    const xlsxRes = await request(app)
+      .get(`/api/v1/gads/projects/${project.projectId}/export?format=xlsx`)
+      .buffer(true)
+      .parse((res, cb) => {
+        const chunks: Buffer[] = [];
+        res.on('data', (chunk: Buffer) => chunks.push(chunk));
+        res.on('end', () => cb(null, Buffer.concat(chunks)));
+      });
+    assert.equal(xlsxRes.status, 200);
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.load(xlsxRes.body as unknown as Parameters<typeof wb.xlsx.load>[0]);
+    assert.equal(wb.worksheets.length, 5);
+    assert.equal(wb.worksheets[1].name, 'Elevator Dimension Matrix');
+
+    const csvRes = await request(app).get(
+      `/api/v1/gads/projects/${project.projectId}/export?format=csv`
+    );
+    assert.equal(csvRes.status, 200);
+    assert.ok(csvRes.text.includes('CONFIRMED_MATCH_OCR_CORRECTED'));
+    assert.ok(csvRes.text.includes('1830 DBG'));
   });
 });

@@ -8,27 +8,32 @@ if SCRIPT_DIR not in sys.path:
 
 from extractors.callouts_and_msl import (  # noqa: E402, F401
     DESC_ITEM_MATCHERS,
+    DIM_BOUNDS,
+    DIM_COMPONENT_META,
     DIM_KEY_MAP,
+    extract_b_sheet_equipment_counts,
+    extract_b_sheet_shaft_specs,
     extract_dimension_and_hardware_callouts,
     extract_m_and_s_layout_features,
     match_desc_item_row,
     parse_description_of_items_table,
+    verify_and_recover_page_dimensions,
 )
 from extractors.floor_chart import (  # noqa: E402, F401
     _find_floor_no_headers,
+    detect_table_grid_boxes,
     expand_floor_range_tokens,
+    locate_floor_chart_strip_boxes,
     parse_single_floor_chart_strip,
+    verify_floor_chart_outliers,
 )
 from extractors.pipeline import (  # noqa: E402, F401
     extract_page_structured,
     extract_project_specs,
 )
 from extractors.spec_tables import (  # noqa: E402, F401
-    REACTION_ROW_RULES,
     SPEC_ROW_RULES,
     match_spec_canonical_key,
-    parse_authority_clearance_table,
-    parse_reaction_loads_tables,
     parse_spec_table_from_tokens,
 )
 from extractors.tokens import (  # noqa: E402, F401
@@ -37,8 +42,10 @@ from extractors.tokens import (  # noqa: E402, F401
     cluster_1d_centers,
     collect_native_and_annot_tokens,
     is_boilerplate_token,
+    ocr_bgr_dual_orientation,
     ocr_bgr_to_tokens,
     parse_numeric_and_unit,
+    recrop_verify_token,
     render_crop_bgr,
     transform_norm_point,
     transform_norm_rect,

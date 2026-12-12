@@ -1,9 +1,11 @@
+import math
 from typing import Any, Dict, List, Optional, Tuple
 
 import cv2
 import fitz  # PyMuPDF
 import numpy as np
 
+from extractors.tokens import REV_MARKUP_SUBTYPES, transform_norm_rect
 from pdf_utils import render_page_bgr
 
 
@@ -23,7 +25,7 @@ def build_noise_mask_and_log(
     img_bgr: np.ndarray, page_number: int
 ) -> Tuple[np.ndarray, List[Dict[str, Any]]]:
     """
-    Build a uint8 mask (255 = static border / grid bubble / stamp noise to ignore, 0 = drawable area).
+    Build a uint8 mask (255 = static border / grid bubble noise to ignore, 0 = drawable area).
     """
     h, w = img_bgr.shape[:2]
     mask = np.zeros((h, w), dtype=np.uint8)
@@ -144,19 +146,93 @@ def _filter_cc_boxes(
     return [tuple(row) for row in comp[mask][:, cols].tolist()]  # type: ignore[misc]
 
 
+def detect_digital_annotations(
+    app_page: fitz.Page,
+    rotation_deg: int,
+    img_w: int,
+    img_h: int,
+) -> List[Dict[str, Any]]:
+    """
+    Extract native PDF annotations (FreeText, Text, Ink, Popup, Line, Highlight, StrikeOut, etc.)
+    directly on an Approved PDF page while ignoring Links, Widgets, and AutoCAD SHX Square text boxes.
+    """
+    pw = max(float(app_page.rect.width), 1.0)
+    ph = max(float(app_page.rect.height), 1.0)
+    annots = list(app_page.annots() or [])
+    if not annots:
+        return []
+
+    square_shx_or_cad = [
+        a
+        for a in annots
+        if a.type
+        and a.type[1] == "Square"
+        and (
+            "SHX" in str(a.info.get("subject") or "").upper()
+            or "SHX" in str(a.info.get("title") or "").upper()
+            or not str(a.info.get("title") or "").strip()
+        )
+    ]
+    bulk_cad_square_mode = len(square_shx_or_cad) >= 30
+
+    results: List[Dict[str, Any]] = []
+    for annot in annots:
+        subtype = str(annot.type[1]) if annot.type else "Unknown"
+        if subtype in {"Link", "Widget"}:
+            continue
+        subj = str(annot.info.get("subject") or "").strip()
+        title = str(annot.info.get("title") or "").strip()
+        content = str(annot.info.get("content") or "").strip()
+
+        is_shx = "SHX" in subj.upper() or "SHX" in title.upper()
+        is_bulk_cad_square = (
+            bulk_cad_square_mode and subtype == "Square" and not subj and (is_shx or not title)
+        )
+        if is_shx or is_bulk_cad_square:
+            continue
+
+        if subtype not in REV_MARKUP_SUBTYPES and subtype != "Square":
+            continue
+        if not content and subtype not in {"Ink", "Highlight", "StrikeOut", "Underline", "Square", "Circle", "Line"}:
+            continue
+
+        nx0, ny0, nx1, ny1 = transform_norm_rect(annot.rect, pw, ph, rotation_deg)
+        x0 = max(0, int(round(nx0 * img_w)))
+        y0 = max(0, int(round(ny0 * img_h)))
+        x1 = min(img_w, max(x0 + 24, int(round(nx1 * img_w))))
+        y1 = min(img_h, max(y0 + 24, int(round(ny1 * img_h))))
+
+        results.append(
+            {
+                "box": (x0, y0, x1, y1, "DIGITAL"),
+                "subtype": subtype,
+                "author": title or None,
+                "subject": subj or None,
+                "content": content or f"[{subtype} digital markup]",
+            }
+        )
+
+    return results
+
+
 def detect_color_ink_regions(
     img_bgr: np.ndarray, noise_mask: np.ndarray
 ) -> List[Tuple[int, int, int, int, str]]:
+    """
+    Detect colored-ink markups (RED, BLUE, GREEN, PURPLE/violet, HIGHLIGHTER) inside drawable canvas.
+    Circular seals are returned here so the pipeline can classify them into filteredNoise with crops preserved.
+    """
     hsv = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2HSV)
     h_ch, s_ch, v_ch = hsv[:, :, 0], hsv[:, :, 1], hsv[:, :, 2]
     active = noise_mask == 0
 
     red_mask = active & (((h_ch <= 11) | (h_ch >= 165)) & (s_ch >= 58) & (v_ch >= 45))
-    magenta_mask = active & ((h_ch >= 140) & (h_ch < 165) & (s_ch >= 105) & (v_ch >= 55))
-    blue_mask = active & ((h_ch >= 90) & (h_ch <= 135) & (s_ch >= 52) & (v_ch >= 40))
-    hl_mask = active & ((h_ch >= 18) & (h_ch <= 85) & (s_ch >= 68) & (v_ch >= 100))
+    hl_mask = active & ((h_ch >= 14) & (h_ch <= 34) & (s_ch >= 65) & (v_ch >= 110))
+    green_mask = active & ((h_ch >= 35) & (h_ch <= 85) & (s_ch >= 55) & (v_ch >= 40))
+    blue_mask = active & ((h_ch >= 90) & (h_ch <= 128) & (s_ch >= 52) & (v_ch >= 40))
+    purple_mask = active & ((h_ch >= 129) & (h_ch < 165) & (s_ch >= 55) & (v_ch >= 40))
 
-    combined = (red_mask | magenta_mask | blue_mask | hl_mask).astype(np.uint8) * 255
+    combined = (red_mask | hl_mask | green_mask | blue_mask | purple_mask).astype(np.uint8) * 255
     if int(np.count_nonzero(combined)) < 60:
         return []
 
@@ -168,206 +244,176 @@ def detect_color_ink_regions(
     for x, y, bw, bh in _filter_cc_boxes(stats, min_area=160, min_w=10, min_h=10):
         x1, y1 = x + bw, y + bh
         r_cnt = int(np.count_nonzero(red_mask[y:y1, x:x1]))
-        b_cnt = int(np.count_nonzero(blue_mask[y:y1, x:x1]))
-        m_cnt = int(np.count_nonzero(magenta_mask[y:y1, x:x1]))
         hl_cnt = int(np.count_nonzero(hl_mask[y:y1, x:x1]))
-        ink_total = r_cnt + b_cnt + m_cnt + hl_cnt
+        g_cnt = int(np.count_nonzero(green_mask[y:y1, x:x1]))
+        b_cnt = int(np.count_nonzero(blue_mask[y:y1, x:x1]))
+        p_cnt = int(np.count_nonzero(purple_mask[y:y1, x:x1]))
+        ink_total = r_cnt + hl_cnt + g_cnt + b_cnt + p_cnt
         if ink_total < 45:
             continue
 
         dominant = max(
-            [("RED", r_cnt), ("BLUE", b_cnt), ("MAGENTA", m_cnt), ("HIGHLIGHTER", hl_cnt)],
+            [
+                ("RED", r_cnt),
+                ("BLUE", b_cnt),
+                ("GREEN", g_cnt),
+                ("PURPLE", p_cnt),
+                ("HIGHLIGHTER", hl_cnt),
+            ],
             key=lambda kv: kv[1],
         )[0]
-        if dominant == "BLUE" and bw >= 70 and bh >= 70 and 0.72 <= (bw / float(max(bh, 1))) <= 1.38:
-            blue_crop = (blue_mask[y:y1, x:x1].astype(np.uint8)) * 255
-            seal_circles = cv2.HoughCircles(
-                cv2.GaussianBlur(blue_crop, (5, 5), 1.0),
-                cv2.HOUGH_GRADIENT,
-                dp=1.2,
-                minDist=max(30, min(bw, bh) // 2),
-                param1=80,
-                param2=24,
-                minRadius=max(24, min(bw, bh) // 5),
-                maxRadius=max(30, min(bw, bh) // 2 + 10),
-            )
-            if seal_circles is not None:
-                continue
         raw_boxes.append((int(x), int(y), int(x1), int(y1), dominant))
 
     return merge_nearby_boxes(raw_boxes, pad_px=28)
 
 
-def align_sl_to_approved_gray(app_gray: np.ndarray, sl_gray: np.ndarray) -> np.ndarray:
-    """
-    Attempt bounded global affine ECC alignment (~1-3% scan scale/shift) from SL onto
-    Approved grayscale. Skips ECC on blank or low-correlation sheets and rejects
-    implausible warps that would corrupt downstream tile diffing.
-    """
-    h, w = app_gray.shape[:2]
-    ds = 0.25
-    app_ds = cv2.resize(app_gray, (0, 0), fx=ds, fy=ds, interpolation=cv2.INTER_AREA)
-    sl_ds = cv2.resize(sl_gray, (0, 0), fx=ds, fy=ds, interpolation=cv2.INTER_AREA)
+def is_circular_seal_crop(img_bgr: np.ndarray, box: Tuple[int, int, int, int]) -> bool:
+    """Return True if the tight bounding box contains a circular rubber approval seal."""
+    x0, y0, x1, y1 = box
+    bw, bh = x1 - x0, y1 - y0
+    if bw < 64 or bh < 64:
+        return False
+    aspect = bw / float(max(bh, 1))
+    if not (0.68 <= aspect <= 1.45):
+        return False
 
-    if min(app_ds.shape) < 32 or float(np.std(app_ds)) < 3.0 or float(np.std(sl_ds)) < 3.0:
-        return sl_gray
+    patch = img_bgr[y0:y1, x0:x1]
+    hsv = cv2.cvtColor(patch, cv2.COLOR_BGR2HSV)
+    color_mask = ((hsv[:, :, 1] >= 48) & (hsv[:, :, 2] >= 35)).astype(np.uint8) * 255
+    if int(np.count_nonzero(color_mask)) >= 80:
+        src = cv2.GaussianBlur(color_mask, (5, 5), 1.0)
+    else:
+        gray = cv2.cvtColor(patch, cv2.COLOR_BGR2GRAY)
+        src = cv2.GaussianBlur(255 - gray, (5, 5), 1.0)
 
-    app_blur = 255.0 - cv2.GaussianBlur(app_ds, (11, 11), 0).astype(np.float32)
-    sl_blur = 255.0 - cv2.GaussianBlur(sl_ds, (11, 11), 0).astype(np.float32)
-    app_zm = app_blur - float(app_blur.mean())
-    sl_zm = sl_blur - float(sl_blur.mean())
-    denom = float(np.sqrt(np.sum(app_zm * app_zm) * np.sum(sl_zm * sl_zm)))
-    if denom <= 1e-6 or float(np.sum(app_zm * sl_zm) / denom) < 0.18:
-        return sl_gray
-
-    try:
-        warp_mat = np.eye(2, 3, dtype=np.float32)
-        criteria = (cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, 25, 5e-4)
-        cc, warp_mat = cv2.findTransformECC(
-            app_ds, sl_ds, warp_mat, cv2.MOTION_AFFINE, criteria
-        )
-    except Exception:
-        return sl_gray
-
-    if cc < 0.30 or not bool(np.isfinite(warp_mat).all()):
-        return sl_gray
-
-    sx = float(np.hypot(warp_mat[0, 0], warp_mat[1, 0]))
-    sy = float(np.hypot(warp_mat[0, 1], warp_mat[1, 1]))
-    if not (0.90 <= sx <= 1.10 and 0.90 <= sy <= 1.10):
-        return sl_gray
-    if abs(float(warp_mat[0, 1])) > 0.12 or abs(float(warp_mat[1, 0])) > 0.12:
-        return sl_gray
-    if (
-        abs(float(warp_mat[0, 2])) > app_ds.shape[1] * 0.15
-        or abs(float(warp_mat[1, 2])) > app_ds.shape[0] * 0.15
-    ):
-        return sl_gray
-
-    warp_full = warp_mat.copy()
-    warp_full[0, 2] /= ds
-    warp_full[1, 2] /= ds
-    return cv2.warpAffine(
-        sl_gray,
-        warp_full,
-        (w, h),
-        flags=cv2.INTER_LINEAR + cv2.WARP_INVERSE_MAP,
-        borderValue=255,
+    circles = cv2.HoughCircles(
+        src,
+        cv2.HOUGH_GRADIENT,
+        dp=1.2,
+        minDist=max(30, min(bw, bh) // 2),
+        param1=80,
+        param2=24,
+        minRadius=max(22, min(bw, bh) // 5),
+        maxRadius=max(30, min(bw, bh) // 2 + 10),
     )
+    return circles is not None
 
 
-def detect_black_crossout_diffs(
+def detect_black_handwriting_regions(
     app_bgr: np.ndarray,
-    sl_bgr: np.ndarray,
     noise_mask: np.ndarray,
     existing_boxes: List[Tuple[int, int, int, int, str]],
 ) -> List[Tuple[int, int, int, int, str]]:
     """
-    Region-anchored local translation alignment diff (4x3 grid tiles with +/-28px shift tolerance)
-    to catch black-ink handwriting or scratched-out cross-out edits even when view positions shift.
+    Coordinate-free, SL-independent detector for black-ink handwritten comments and hand-drawn
+    cross-outs using stroke morphology, thickness, height variance, and diagonal cross-stroke checks.
+    Rejects straight H/V CAD linework, thin architectural hatching, and uniform printed CAD text.
     """
     h, w = app_bgr.shape[:2]
-    sl_resized = cv2.resize(sl_bgr, (w, h), interpolation=cv2.INTER_AREA)
-
-    app_gray = cv2.cvtColor(app_bgr, cv2.COLOR_BGR2GRAY)
-    sl_gray = cv2.cvtColor(sl_resized, cv2.COLOR_BGR2GRAY)
-    sl_gray = align_sl_to_approved_gray(app_gray, sl_gray)
-
+    gray = cv2.cvtColor(app_bgr, cv2.COLOR_BGR2GRAY)
     app_bin = cv2.adaptiveThreshold(
-        app_gray, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY_INV, 25, 14
+        gray, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY_INV, 25, 16
     )
-    sl_bin = cv2.adaptiveThreshold(
-        sl_gray, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY_INV, 25, 14
-    )
+
+    hsv = cv2.cvtColor(app_bgr, cv2.COLOR_BGR2HSV)
+    color_ink = ((hsv[:, :, 1] >= 48) & (hsv[:, :, 2] >= 35)).astype(np.uint8) * 255
+    color_ink = cv2.dilate(color_ink, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5)), iterations=1)
+
     app_bin[noise_mask > 0] = 0
+    app_bin[color_ink > 0] = 0
+    for ex0, ey0, ex1, ey1, _ in existing_boxes:
+        app_bin[max(0, ey0 - 8) : min(h, ey1 + 8), max(0, ex0 - 8) : min(w, ex1 + 8)] = 0
 
-    diff_accum = np.zeros((h, w), dtype=np.uint8)
-    grid_rows, grid_cols = 3, 4
-    margin = 28
+    h_lines = cv2.morphologyEx(app_bin, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (27, 1)))
+    v_lines = cv2.morphologyEx(app_bin, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (1, 27)))
+    hv_mask = cv2.dilate(cv2.bitwise_or(h_lines, v_lines), cv2.getStructuringElement(cv2.MORPH_RECT, (3, 3)))
+    rem = cv2.bitwise_and(app_bin, cv2.bitwise_not(hv_mask))
+    rem = cv2.morphologyEx(rem, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (2, 2)))
 
-    for r in range(grid_rows):
-        for c in range(grid_cols):
-            y0 = int(r * h / grid_rows)
-            y1 = int((r + 1) * h / grid_rows)
-            x0 = int(c * w / grid_cols)
-            x1 = int((c + 1) * w / grid_cols)
-
-            app_tile = app_bin[y0:y1, x0:x1]
-            if int(np.count_nonzero(app_tile)) < 120:
-                continue
-
-            sy0 = max(0, y0 - margin)
-            sy1 = min(h, y1 + margin)
-            sx0 = max(0, x0 - margin)
-            sx1 = min(w, x1 + margin)
-            sl_search = sl_bin[sy0:sy1, sx0:sx1]
-
-            if (
-                sl_search.shape[0] > app_tile.shape[0]
-                and sl_search.shape[1] > app_tile.shape[1]
-            ):
-                res = cv2.matchTemplate(sl_search, app_tile, cv2.TM_CCOEFF_NORMED)
-                _, max_val, _, max_loc = cv2.minMaxLoc(res)
-                if max_val >= 0.18:
-                    aligned_sl = sl_search[
-                        max_loc[1] : max_loc[1] + app_tile.shape[0],
-                        max_loc[0] : max_loc[0] + app_tile.shape[1],
-                    ]
-                else:
-                    aligned_sl = sl_bin[y0:y1, x0:x1]
-            else:
-                aligned_sl = sl_bin[y0:y1, x0:x1]
-
-            sl_dilated = cv2.dilate(
-                aligned_sl, cv2.getStructuringElement(cv2.MORPH_RECT, (17, 17)), iterations=1
-            )
-            novel = cv2.bitwise_and(app_tile, cv2.bitwise_not(sl_dilated))
-            h_lines = cv2.morphologyEx(
-                novel, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (35, 1))
-            )
-            v_lines = cv2.morphologyEx(
-                novel, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (1, 35))
-            )
-            novel = cv2.bitwise_and(novel, cv2.bitwise_not(cv2.bitwise_or(h_lines, v_lines)))
-            novel = cv2.morphologyEx(
-                novel,
-                cv2.MORPH_OPEN,
-                cv2.getStructuringElement(cv2.MORPH_RECT, (2, 2)),
-            )
-            diff_accum[y0:y1, x0:x1] = novel
-
-    if int(np.count_nonzero(diff_accum)) < 180:
+    if int(np.count_nonzero(rem)) < 140:
         return []
 
-    grouped = cv2.dilate(
-        diff_accum, cv2.getStructuringElement(cv2.MORPH_RECT, (15, 11)), iterations=2
-    )
+    grouped = cv2.dilate(rem, cv2.getStructuringElement(cv2.MORPH_RECT, (15, 11)), iterations=1)
     _, _, stats, _ = cv2.connectedComponentsWithStats(grouped)
 
     candidates: List[Tuple[int, int, int, int, str]] = []
     for x, y, bw, bh in _filter_cc_boxes(
         stats,
-        min_area=750,
-        min_w=22,
-        min_h=14,
+        min_area=320,
+        min_w=24,
+        min_h=16,
         max_w=w * 0.35,
-        max_h=h * 0.35,
+        max_h=h * 0.30,
     ):
         x1, y1 = x + bw, y + bh
-        novel_px = int(np.count_nonzero(diff_accum[y:y1, x:x1]))
-        if novel_px < 220:
+        sub = rem[y:y1, x:x1]
+        fg_cnt = int(np.count_nonzero(sub))
+        if fg_cnt < 140:
+            continue
+        density = fg_cnt / float(max(bw * bh, 1))
+        if not (0.03 <= density <= 0.65):
             continue
 
-        overlaps_existing = False
-        for ex0, ey0, ex1, ey1, _ in existing_boxes:
-            ix0, iy0 = max(x, ex0), max(y, ey0)
-            ix1, iy1 = min(x1, ex1), min(y1, ey1)
-            if ix1 > ix0 and iy1 > iy0:
-                inter = (ix1 - ix0) * (iy1 - iy0)
-                if inter / float(max(bw * bh, 1)) > 0.35:
-                    overlaps_existing = True
+        dist = cv2.distanceTransform((sub > 0).astype(np.uint8), cv2.DIST_L2, 3)
+        fg_dists = dist[sub > 0]
+        mean_radius = float(np.mean(fg_dists))
+        p75_radius = float(np.percentile(fg_dists, 75))
+
+        # Check diagonal cross-out / X-mark strokes
+        min_len = max(24, int(min(bw, bh) * 0.24))
+        lines = cv2.HoughLinesP(
+            sub, 1, np.pi / 180.0, threshold=24, minLineLength=min_len, maxLineGap=6
+        )
+        diag_angles: List[float] = []
+        max_diag_len = 0.0
+        if lines is not None:
+            for seg in lines[:, 0]:
+                lx1, ly1, lx2, ly2 = int(seg[0]), int(seg[1]), int(seg[2]), int(seg[3])
+                deg = math.degrees(math.atan2(ly2 - ly1, lx2 - lx1))
+                abs_deg = abs(deg)
+                if (18.0 <= abs_deg <= 72.0) or (108.0 <= abs_deg <= 162.0):
+                    diag_angles.append(deg)
+                    seg_len = math.hypot(lx2 - lx1, ly2 - ly1)
+                    if seg_len > max_diag_len:
+                        max_diag_len = seg_len
+
+        has_x_cross = False
+        if len(diag_angles) >= 2:
+            for i in range(len(diag_angles)):
+                for j in range(i + 1, len(diag_angles)):
+                    diff_ang = abs(diag_angles[i] - diag_angles[j])
+                    if 25.0 <= diff_ang <= 155.0:
+                        has_x_cross = True
+                        break
+                if has_x_cross:
                     break
-        if not overlaps_existing:
+
+        is_bold_crossout = has_x_cross or (
+            len(diag_angles) in {1, 2, 3}
+            and max_diag_len >= max(34.0, min(bw, bh) * 0.30)
+            and mean_radius >= 1.40
+        )
+
+        # Measure component height variance & organic stroke irregularity vs uniform printed CAD text
+        _, _, sub_stats, _ = cv2.connectedComponentsWithStats((sub > 0).astype(np.uint8))
+        heights = [
+            int(sub_stats[idx, cv2.CC_STAT_HEIGHT])
+            for idx in range(1, sub_stats.shape[0])
+            if int(sub_stats[idx, cv2.CC_STAT_AREA]) >= 12
+        ]
+        cv_h = 0.0
+        if len(heights) >= 2:
+            mean_h = float(np.mean(heights))
+            if mean_h > 0:
+                cv_h = float(np.std(heights)) / mean_h
+
+        is_thick_handwriting = (
+            mean_radius >= 1.45
+            and p75_radius >= 1.85
+            and (cv_h >= 0.20 or (len(heights) >= 3 and bw >= 38))
+        )
+
+        if is_bold_crossout or is_thick_handwriting:
             candidates.append((int(x), int(y), int(x1), int(y1), "BLACK_INK"))
 
     return merge_nearby_boxes(candidates, pad_px=22)

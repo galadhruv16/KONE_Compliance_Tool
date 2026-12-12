@@ -68,6 +68,7 @@ export function buildGadChecklistCsv(
       'Sheet Code',
       'SL Page',
       'Approved Page',
+      'Location',
       'Title',
       'SL Value',
       'Approved Value',
@@ -91,6 +92,7 @@ export function buildGadChecklistCsv(
         f.sheetCode ?? f.sheetCategory,
         f.slPageNumber ?? '',
         f.approvedPageNumber ?? '',
+        f.locationLabel ?? '',
         f.title,
         f.slValue ?? '',
         f.approvedValue ?? '',
@@ -130,6 +132,54 @@ export function buildGadChecklistCsv(
     );
   }
 
+  if (results.elevatorTables && results.elevatorTables.length > 0) {
+    lines.push('');
+    lines.push(
+      [
+        'Elevator',
+        'Section',
+        'Parameter',
+        'Component',
+        'SL Sheet',
+        'SL Page',
+        'SL Value',
+        'Approved Sheet',
+        'Approved Page',
+        'Approved Value',
+        'Status',
+        'Verification Note',
+        'Engineer Decision',
+        'Engineer Note',
+      ]
+        .map(csvEscape)
+        .join(',')
+    );
+    for (const tbl of results.elevatorTables) {
+      for (const r of tbl.rows) {
+        lines.push(
+          [
+            r.elevatorId,
+            r.section,
+            r.parameterLabel,
+            r.component,
+            r.slSheetCode ?? '',
+            r.slPageNumber ?? '',
+            r.slValue ?? '',
+            r.approvedSheetCode ?? '',
+            r.approvedPageNumber ?? '',
+            r.approvedValue ?? '',
+            r.status,
+            r.verificationNote ?? '',
+            r.override?.decision ?? '',
+            r.override?.comment ?? '',
+          ]
+            .map(csvEscape)
+            .join(',')
+        );
+      }
+    }
+  }
+
   return lines.join('\r\n');
 }
 
@@ -161,7 +211,63 @@ export async function buildGadChecklistWorkbookBuffer(
   ]);
   summarySheet.getRow(1).font = { bold: true };
 
-  // Sheet 2: Red-Pen Findings
+  // Sheet 2 (when elevatorTables present): Elevator Dimension Matrix
+  if (results.elevatorTables && results.elevatorTables.length > 0) {
+    const matrixSheet = wb.addWorksheet('Elevator Dimension Matrix');
+    matrixSheet.columns = [
+      { header: 'Elevator', key: 'elevator', width: 14 },
+      { header: 'Section', key: 'section', width: 18 },
+      { header: 'Parameter', key: 'parameter', width: 28 },
+      { header: 'Component', key: 'component', width: 18 },
+      { header: 'SL Sheet', key: 'slSheet', width: 14 },
+      { header: 'SL Page', key: 'slPage', width: 10 },
+      { header: 'SL Value', key: 'slValue', width: 22 },
+      { header: 'Approved Sheet', key: 'appSheet', width: 16 },
+      { header: 'Approved Page', key: 'appPage', width: 14 },
+      { header: 'Approved Value', key: 'appValue', width: 22 },
+      { header: 'Status', key: 'status', width: 14 },
+      { header: 'Verification Note', key: 'verNote', width: 32 },
+      { header: 'Engineer Decision', key: 'decision', width: 28 },
+      { header: 'Engineer Note', key: 'comment', width: 32 },
+    ];
+    matrixSheet.getRow(1).font = { bold: true };
+
+    for (const tbl of results.elevatorTables) {
+      for (const r of tbl.rows) {
+        const added = matrixSheet.addRow({
+          elevator: r.elevatorId,
+          section: r.section,
+          parameter: r.parameterLabel,
+          component: r.component,
+          slSheet: r.slSheetCode ?? '',
+          slPage: r.slPageNumber ?? '',
+          slValue: r.slValue ?? '',
+          appSheet: r.approvedSheetCode ?? '',
+          appPage: r.approvedPageNumber ?? '',
+          appValue: r.approvedValue ?? '',
+          status: r.status,
+          verNote: r.verificationNote ?? '',
+          decision: r.override?.decision ?? '',
+          comment: r.override?.comment ?? '',
+        });
+        const fillHex =
+          r.status === 'MATCH'
+            ? 'FFD1FAE5'
+            : r.status === 'MISMATCH'
+              ? 'FFFEE2E2'
+              : r.status === 'VERIFY'
+                ? 'FFFEF3C7'
+                : 'FFF1F5F9';
+        added.getCell('status').fill = {
+          type: 'pattern',
+          pattern: 'solid',
+          fgColor: { argb: fillHex },
+        };
+      }
+    }
+  }
+
+  // Sheet 2/3: Mismatches & Review Queue (Findings)
   const findingsSheet = wb.addWorksheet('Red-Pen Findings');
   findingsSheet.columns = [
     { header: 'Finding ID', key: 'findingId', width: 16 },
@@ -174,6 +280,7 @@ export async function buildGadChecklistWorkbookBuffer(
     { header: 'Sheet', key: 'sheet', width: 14 },
     { header: 'SL Page', key: 'slPage', width: 10 },
     { header: 'Approved Page', key: 'appPage', width: 14 },
+    { header: 'Location', key: 'location', width: 18 },
     { header: 'Title', key: 'title', width: 34 },
     { header: 'SL Value', key: 'slVal', width: 26 },
     { header: 'Approved Value', key: 'appVal', width: 28 },
@@ -194,6 +301,7 @@ export async function buildGadChecklistWorkbookBuffer(
       sheet: f.sheetCode ?? f.sheetCategory,
       slPage: f.slPageNumber ?? '',
       appPage: f.approvedPageNumber ?? '',
+      location: f.locationLabel ?? '',
       title: f.title,
       slVal: f.slValue ?? '',
       appVal: f.approvedValue ?? '',
@@ -245,6 +353,25 @@ export async function buildGadChecklistWorkbookBuffer(
         devApp: r.devicesApproved.join(', '),
         hasDiff: r.hasDifference ? 'YES' : 'NO',
         reasons: r.diffReasons.join('; '),
+      });
+    }
+    if (m.travelSumMmSl != null || m.travelSumMmApproved != null) {
+      fcSheet.addRow({
+        lift: m.elevatorId,
+        floorNo: 'SUM',
+        markSl: 'Travel Sum',
+        markApp: m.gSheetTravelMmApproved != null ? `G-Sheet: ${m.gSheetTravelMmApproved}mm` : '',
+        sideSl: '',
+        sideApp: '',
+        distSl: m.travelSumMmSl ?? '',
+        distApp: m.travelSumMmApproved ?? '',
+        devSl: '',
+        devApp: '',
+        hasDiff:
+          m.travelSumMmSl != null && m.travelSumMmApproved != null && m.travelSumMmSl !== m.travelSumMmApproved
+            ? 'YES'
+            : 'NO',
+        reasons: 'Floor-to-floor distance travel sum (mm)',
       });
     }
   }

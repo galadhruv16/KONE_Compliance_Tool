@@ -27,6 +27,22 @@ export function selectFloorChartForLift(
   return genericChart ?? null;
 }
 
+function computeTravelSumMm(chart: GadFloorChartSchedule | null): number | null {
+  if (!chart) return null;
+  if (typeof chart.travelSumMm === 'number' && Number.isFinite(chart.travelSumMm) && chart.travelSumMm > 0) {
+    return chart.travelSumMm;
+  }
+  let sum = 0;
+  let hasDist = false;
+  for (const s of chart.stops) {
+    if (typeof s.floorDistanceMm === 'number' && Number.isFinite(s.floorDistanceMm) && s.floorDistanceMm > 0) {
+      sum += s.floorDistanceMm;
+      hasDist = true;
+    }
+  }
+  return hasDist ? sum : null;
+}
+
 export function buildFloorDiffForLift(
   elevatorId: string,
   slChart: GadFloorChartSchedule | null,
@@ -43,6 +59,8 @@ export function buildFloorDiffForLift(
         approvedSourcePage: null,
         totalStopsSl: 0,
         totalStopsApproved: 0,
+        travelSumMmSl: null,
+        travelSumMmApproved: null,
         diffCount: 0,
         rows: [],
       },
@@ -138,25 +156,6 @@ export function buildFloorDiffForLift(
   let diffCount = 0;
   const seenFindingIds = new Set<string>();
 
-  const collectBindingMeta = (chart: GadFloorChartSchedule | null | undefined) => {
-    const map = new Map<string, boolean>();
-    for (const fb of chart?.fixtureBindings ?? []) {
-      const code = fb.deviceCode.trim().toUpperCase();
-      if (!code) continue;
-      const hasRange = Boolean((fb.sideA && fb.sideA.trim()) || (fb.sideC && fb.sideC.trim()));
-      map.set(code, Boolean(map.get(code)) || hasRange);
-    }
-    return map;
-  };
-  const slBindingMeta = collectBindingMeta(slChart);
-  const appBindingMeta = collectBindingMeta(appChart);
-  const unreadableDeviceCodes = new Set<string>();
-  for (const [code, slHasRange] of slBindingMeta.entries()) {
-    if (appBindingMeta.has(code) && slHasRange !== appBindingMeta.get(code)) {
-      unreadableDeviceCodes.add(code);
-    }
-  }
-
   for (let idx = 0; idx < stopEntries.length; idx += 1) {
     const [fno, pair] = stopEntries[idx];
     const s = pair.sl;
@@ -169,7 +168,7 @@ export function buildFloorDiffForLift(
       rowClass = 'SUPPLY_LINE_IMPACT';
     } else {
       if (s.floorDistanceMm !== null && a.floorDistanceMm !== null && s.floorDistanceMm !== a.floorDistanceMm) {
-        reasons.push(`Slab distance ${s.floorDistanceMm} mm → ${a.floorDistanceMm} mm`);
+        reasons.push(`Interfloor height ${s.floorDistanceMm} mm → ${a.floorDistanceMm} mm`);
         rowClass = 'SUPPLY_LINE_IMPACT';
       }
       if (normSide(s.serviceSideA) !== normSide(a.serviceSideA)) {
@@ -178,18 +177,6 @@ export function buildFloorDiffForLift(
       }
       if (normSide(s.serviceSideC) !== normSide(a.serviceSideC)) {
         reasons.push(`Side C ${s.serviceSideC ?? '—'} → ${a.serviceSideC ?? '—'}`);
-        rowClass = 'SUPPLY_LINE_IMPACT';
-      }
-      const sDevs = [...s.landingDevices]
-        .filter((d) => !unreadableDeviceCodes.has(d.trim().toUpperCase()))
-        .sort()
-        .join(',');
-      const aDevs = [...a.landingDevices]
-        .filter((d) => !unreadableDeviceCodes.has(d.trim().toUpperCase()))
-        .sort()
-        .join(',');
-      if (sDevs !== aDevs) {
-        reasons.push(`Landing devices [${sDevs || 'none'}] → [${aDevs || 'none'}]`);
         rowClass = 'SUPPLY_LINE_IMPACT';
       }
       if (normalizeText(s.floorMark) !== normalizeText(a.floorMark)) {
@@ -255,6 +242,8 @@ export function buildFloorDiffForLift(
       approvedSourcePage: appChart?.sourcePage ?? null,
       totalStopsSl: slStops.length,
       totalStopsApproved: appStops.length,
+      travelSumMmSl: computeTravelSumMm(slChart),
+      travelSumMmApproved: computeTravelSumMm(appChart),
       diffCount,
       rows,
     },

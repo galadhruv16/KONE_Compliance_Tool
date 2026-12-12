@@ -7,8 +7,10 @@ import type {
   GadMs2Classification,
   GadProjectComparisonResult,
   GadProjectWorkspace,
+  GadRowVerifyDecision,
 } from '../../../types/gad.js';
 import { HighResProofViewerModal } from '../../common/HighResProofViewerModal.js';
+import { ElevatorComparisonTableView } from './ElevatorComparisonTableView.js';
 import { FloorChartDiffMatrixView } from './FloorChartDiffMatrixView.js';
 import { gadMs2DashboardStyles as styles } from './GadMs2Dashboard.styles.js';
 import { Ms2FindingCard, ProofViewerRequest } from './Ms2FindingCard.js';
@@ -25,11 +27,22 @@ export interface GadMs2DashboardPanelProps {
     decision: GadEngineerSignOff['decision'],
     comment: string
   ) => Promise<void>;
+  onVerifyTableRow: (
+    rowId: string,
+    input: {
+      decision: GadRowVerifyDecision;
+      correctedSlValue?: string | null;
+      correctedApprovedValue?: string | null;
+      comment?: string;
+    }
+  ) => Promise<void>;
 }
 
 function effectiveClassOf(f: GadComparisonFinding): GadMs2Classification {
   return f.signOff?.effectiveClassification ?? f.classification;
 }
+
+type DashboardTab = 'table' | 'matrix' | 'annotations' | 'coverage' | 'findings';
 
 export const GadMs2DashboardPanel: React.FC<GadMs2DashboardPanelProps> = ({
   project,
@@ -38,8 +51,14 @@ export const GadMs2DashboardPanel: React.FC<GadMs2DashboardPanelProps> = ({
   isRunningCompare,
   onReRunCompare,
   onSignOff,
+  onVerifyTableRow,
 }) => {
-  const [activeTab, setActiveTab] = useState<'findings' | 'matrix'>('findings');
+  const elevatorTables = results.elevatorTables ?? [];
+  const hasElevatorTables = elevatorTables.length > 0;
+
+  const [activeTab, setActiveTab] = useState<DashboardTab>(
+    hasElevatorTables ? 'table' : 'findings'
+  );
   const [classFilter, setClassFilter] = useState<'ALL' | GadMs2Classification>('ALL');
   const [layerFilter, setLayerFilter] = useState<'ALL' | GadFindingLayer>('ALL');
   const [elevatorFilter, setElevatorFilter] = useState<string>('ALL');
@@ -68,12 +87,33 @@ export const GadMs2DashboardPanel: React.FC<GadMs2DashboardPanelProps> = ({
     setSelectedMatrixElevator(results.floorDiffMatrices[0]?.elevatorId ?? '');
   }, [project.projectId, results.version, results.floorDiffMatrices]);
 
+  useEffect(() => {
+    setActiveTab((prev) => {
+      if (hasElevatorTables && prev === 'findings') return 'table';
+      if (!hasElevatorTables && prev !== 'findings' && prev !== 'matrix') return 'findings';
+      return prev;
+    });
+  }, [project.projectId, hasElevatorTables]);
+
   const skippedAdminCount = useMemo(() => {
     const slSkipped = project.files.slPdf?.triage?.filter((t) => t.effectiveSkipped).length ?? 0;
     const appSkipped =
       project.files.approvedPdf?.triage?.filter((t) => t.effectiveSkipped).length ?? 0;
     return slSkipped + appSkipped;
   }, [project.files]);
+
+  const nativeAnnotationFindings = useMemo(
+    () => results.findings.filter((f) => f.parameterKey === 'adobe_digital_annotation'),
+    [results.findings]
+  );
+
+  const coverageFindings = useMemo(
+    () =>
+      results.findings.filter(
+        (f) => f.layer === 'MARKUP_OR_COVERAGE' && f.parameterKey !== 'adobe_digital_annotation'
+      ),
+    [results.findings]
+  );
 
   const elevatorOptions = useMemo(() => {
     const set = new Set<string>(results.hydratedElevators);
@@ -176,29 +216,138 @@ export const GadMs2DashboardPanel: React.FC<GadMs2DashboardPanelProps> = ({
 
       {/* View Switcher Tabs */}
       <div style={styles.tabsRow}>
-        <button
-          type="button"
-          onClick={() => setActiveTab('findings')}
-          style={{
-            ...styles.tabBtn,
-            ...(activeTab === 'findings' ? styles.tabBtnActive : {}),
-          }}
-        >
-          Findings &amp; Visual Proof Cards ({filteredFindings.length})
-        </button>
-        <button
-          type="button"
-          onClick={() => setActiveTab('matrix')}
-          style={{
-            ...styles.tabBtn,
-            ...(activeTab === 'matrix' ? styles.tabBtnActive : {}),
-          }}
-        >
-          Floor-Chart Diff Matrix ({results.floorDiffMatrices.length} lifts)
-        </button>
+        {hasElevatorTables ? (
+          <>
+            <button
+              type="button"
+              onClick={() => setActiveTab('table')}
+              style={{
+                ...styles.tabBtn,
+                ...(activeTab === 'table' ? styles.tabBtnActive : {}),
+              }}
+            >
+              Elevator Parameter &amp; Dimension Table ({elevatorTables.length} lifts)
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('matrix')}
+              style={{
+                ...styles.tabBtn,
+                ...(activeTab === 'matrix' ? styles.tabBtnActive : {}),
+              }}
+            >
+              Floor-Chart Diff Matrix ({results.floorDiffMatrices.length} lifts)
+            </button>
+            {nativeAnnotationFindings.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setActiveTab('annotations')}
+                style={{
+                  ...styles.tabBtn,
+                  ...(activeTab === 'annotations' ? styles.tabBtnActive : {}),
+                }}
+              >
+                Native PDF Annotations ({nativeAnnotationFindings.length})
+              </button>
+            )}
+            {coverageFindings.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setActiveTab('coverage')}
+                style={{
+                  ...styles.tabBtn,
+                  ...(activeTab === 'coverage' ? styles.tabBtnActive : {}),
+                }}
+              >
+                Coverage &amp; Sheet Alerts ({coverageFindings.length})
+              </button>
+            )}
+          </>
+        ) : (
+          <>
+            <button
+              type="button"
+              onClick={() => setActiveTab('findings')}
+              style={{
+                ...styles.tabBtn,
+                ...(activeTab === 'findings' ? styles.tabBtnActive : {}),
+              }}
+            >
+              Findings &amp; Visual Proof Cards ({filteredFindings.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('matrix')}
+              style={{
+                ...styles.tabBtn,
+                ...(activeTab === 'matrix' ? styles.tabBtnActive : {}),
+              }}
+            >
+              Floor-Chart Diff Matrix ({results.floorDiffMatrices.length} lifts)
+            </button>
+          </>
+        )}
       </div>
 
-      {activeTab === 'findings' ? (
+      {activeTab === 'table' && hasElevatorTables ? (
+        <ElevatorComparisonTableView
+          projectId={project.projectId}
+          cacheVersion={cacheVersion}
+          tables={elevatorTables}
+          onOpenProofViewer={setProofViewer}
+          onVerifyRow={onVerifyTableRow}
+        />
+      ) : activeTab === 'matrix' ? (
+        <FloorChartDiffMatrixView
+          matrices={results.floorDiffMatrices}
+          selectedElevatorId={selectedMatrixElevator}
+          onSelectElevator={setSelectedMatrixElevator}
+        />
+      ) : activeTab === 'annotations' ? (
+        <div style={styles.cardsGrid}>
+          {nativeAnnotationFindings.map((finding) => (
+            <Ms2FindingCard
+              key={finding.findingId}
+              projectId={project.projectId}
+              cacheVersion={cacheVersion}
+              finding={finding}
+              draftDecision={draftDecisions[finding.findingId]}
+              draftComment={draftComments[finding.findingId]}
+              isSaving={savingFindingId === finding.findingId}
+              onChangeDecision={(findingId, decision) =>
+                setDraftDecisions((prev) => ({ ...prev, [findingId]: decision }))
+              }
+              onChangeComment={(findingId, comment) =>
+                setDraftComments((prev) => ({ ...prev, [findingId]: comment }))
+              }
+              onSaveSignOff={(item) => void handleSaveSignOff(item)}
+              onOpenProofViewer={setProofViewer}
+            />
+          ))}
+        </div>
+      ) : activeTab === 'coverage' ? (
+        <div style={styles.cardsGrid}>
+          {coverageFindings.map((finding) => (
+            <Ms2FindingCard
+              key={finding.findingId}
+              projectId={project.projectId}
+              cacheVersion={cacheVersion}
+              finding={finding}
+              draftDecision={draftDecisions[finding.findingId]}
+              draftComment={draftComments[finding.findingId]}
+              isSaving={savingFindingId === finding.findingId}
+              onChangeDecision={(findingId, decision) =>
+                setDraftDecisions((prev) => ({ ...prev, [findingId]: decision }))
+              }
+              onChangeComment={(findingId, comment) =>
+                setDraftComments((prev) => ({ ...prev, [findingId]: comment }))
+              }
+              onSaveSignOff={(item) => void handleSaveSignOff(item)}
+              onOpenProofViewer={setProofViewer}
+            />
+          ))}
+        </div>
+      ) : (
         <div>
           {/* Filters */}
           <div style={styles.filtersBar}>
@@ -288,12 +437,6 @@ export const GadMs2DashboardPanel: React.FC<GadMs2DashboardPanelProps> = ({
             </div>
           )}
         </div>
-      ) : (
-        <FloorChartDiffMatrixView
-          matrices={results.floorDiffMatrices}
-          selectedElevatorId={selectedMatrixElevator}
-          onSelectElevator={setSelectedMatrixElevator}
-        />
       )}
 
       {/* High-Res Interactive Proof & Comparison Viewer */}

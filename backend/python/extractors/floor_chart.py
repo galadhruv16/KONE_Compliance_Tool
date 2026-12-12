@@ -1,7 +1,17 @@
 import re
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
-from extractors.tokens import SpatialToken
+import cv2
+import fitz  # PyMuPDF
+import numpy as np
+
+from extractors.tokens import (
+    SpatialToken,
+    cluster_1d_centers,
+    ocr_bgr_to_tokens,
+    recrop_verify_token,
+    render_crop_bgr,
+)
 from pdf_utils import expand_lift_token_or_range
 
 
@@ -72,12 +82,84 @@ def _find_floor_no_headers(tokens: List[SpatialToken]) -> List[SpatialToken]:
     return sorted(anchors, key=lambda t: t.cx)
 
 
+def verify_floor_chart_outliers(
+    page: fitz.Page,
+    fc: Dict[str, Any],
+    unique_rows: List[SpatialToken],
+    dist_x: float,
+    rotation_deg: int,
+    skew_deg: float,
+    ocr_engine: Any,
+) -> None:
+    """
+    Re-crop and verify anomalous or missing interfloor distances (e.g. 1993mm when median=3050mm)
+    at 4.5x DPI + CLAHE, then recompute cumulativeLevelMm & travelSumMm.
+    """
+    stops: List[Dict[str, Any]] = fc.get("stops") or []
+    if not stops or len(stops) != len(unique_rows):
+        return
+
+    typical_vals = sorted(
+        s["floorDistanceMm"]
+        for s in stops[1:]
+        if s.get("floorDistanceMm") is not None and 2200 <= int(s["floorDistanceMm"]) <= 6500
+    )
+    median_h = typical_vals[len(typical_vals) // 2] if typical_vals else 3050
+
+    recrops = 0
+    for idx, stop in enumerate(stops):
+        if idx == 0:
+            continue
+        cur = stop.get("floorDistanceMm")
+        is_outlier = (
+            cur is None
+            or cur < 2200
+            or cur > 9000
+            or (abs(cur - median_h) > 800 and cur < 2450)
+        )
+        if not is_outlier:
+            continue
+
+        row_y = unique_rows[idx].cy
+        if recrops < 6:
+            recrops += 1
+            cell_box = (
+                max(0.0, dist_x - 0.025),
+                max(0.0, row_y - 0.012),
+                min(1.0, dist_x + 0.055),
+                min(1.0, row_y + 0.012),
+            )
+            toks = recrop_verify_token(
+                page, cell_box, rotation_deg, skew_deg, ocr_engine, try_vertical=False, pad=0.008
+            )
+            cands = [
+                int(t.text.strip())
+                for t in toks
+                if re.fullmatch(r"\d{4,5}", t.text.strip()) and 2100 <= int(t.text.strip()) <= 9000
+            ]
+            if cands:
+                best = min(cands, key=lambda v: abs(v - median_h))
+                stop["floorDistanceMm"] = best
+                cur = best
+
+        if cur is None or cur < 2100 or cur > 9500:
+            stop["distanceVerification"] = "NEEDS_VERIFICATION"
+
+    running_mm = 0
+    for stop in reversed(stops):
+        if stop["floorDistanceMm"] is not None:
+            stop["cumulativeLevelMm"] = running_mm
+            running_mm += stop["floorDistanceMm"]
+    fc["travelSumMm"] = running_mm
+
+
 def parse_single_floor_chart_strip(
     tokens: List[SpatialToken],
     page_number: int,
     strip_idx: int,
     default_elevators: List[str],
     extraction_method: str,
+    row_verify_ctx: Optional[Tuple[fitz.Page, int, float, Any]] = None,
 ) -> Optional[Dict[str, Any]]:
     """
     Parse one KONE vertical Floor Chart block containing:
@@ -121,7 +203,7 @@ def parse_single_floor_chart_strip(
         for t in tokens
         if t.cy > hdr_y + 0.015 and re.search(r"legend|rev\.?\s*no|revisions", t.text, re.I)
     ]
-    max_grid_y = min(t.cy for t in legend_toks) - 0.008 if legend_toks else 0.72
+    max_grid_y = min(t.cy for t in legend_toks) - 0.008 if legend_toks else 0.95
 
     fixture_zone_tokens = [
         t
@@ -253,7 +335,7 @@ def parse_single_floor_chart_strip(
         for i in range(len(unique_rows) - 1)
         if unique_rows[i + 1].cy > unique_rows[i].cy
     )
-    median_dy = max(0.005, min(0.025, dys[len(dys) // 2])) if dys else 0.012
+    median_dy = max(0.005, min(0.08, dys[len(dys) // 2])) if dys else 0.012
 
     recovered_rows: List[SpatialToken] = []
     for idx, r in enumerate(unique_rows):
@@ -382,7 +464,7 @@ def parse_single_floor_chart_strip(
             stop["cumulativeLevelMm"] = running_mm
             running_mm += stop["floorDistanceMm"]
 
-    return {
+    fc_out: Dict[str, Any] = {
         "scheduleId": f"fc-p{page_number}-{strip_idx + 1}",
         "elevatorIds": strip_lifts,
         "sourcePage": page_number,
@@ -390,6 +472,220 @@ def parse_single_floor_chart_strip(
         "signalizationSeries": series,
         "fixtureBindings": fixture_bindings,
         "stops": stops,
+        "travelSumMm": running_mm,
         "extractionMethod": extraction_method,
         "confidence": 0.94 if extraction_method != "RAPIDOCR_CROP" else 0.85,
     }
+    if row_verify_ctx is not None:
+        v_page, v_rot, v_skew, v_ocr = row_verify_ctx
+        dist_anchor_x = col_dist_toks[0].cx if col_dist_toks else (col_dist_x + 0.015)
+        verify_floor_chart_outliers(
+            v_page, fc_out, unique_rows, dist_anchor_x, v_rot, v_skew, v_ocr
+        )
+    return fc_out
+
+
+def detect_table_grid_boxes(bgr: np.ndarray) -> List[Tuple[float, float, float, float]]:
+    """
+    Detect rectangular table grids anywhere on a page using OpenCV horizontal + vertical
+    line intersections. Requires >= 4 real HxV line crossings so stray CAD walls/frames
+    are ignored, and caps output to the top 10 grid candidates by crossing density.
+    """
+    h, w = bgr.shape[:2]
+    if h < 40 or w < 40:
+        return []
+
+    gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
+    thresh = cv2.adaptiveThreshold(
+        gray, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY_INV, 25, 14
+    )
+    h_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (max(24, w // 45), 1))
+    v_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (1, max(24, h // 35)))
+    h_lines = cv2.morphologyEx(thresh, cv2.MORPH_OPEN, h_kernel)
+    v_lines = cv2.morphologyEx(thresh, cv2.MORPH_OPEN, v_kernel)
+
+    # Strip page-spanning CAD frame lines (>=80% width/height) so border-touching
+    # Floor Chart tables do not fuse into the outer page frame and get discarded.
+    h_border = cv2.morphologyEx(
+        h_lines,
+        cv2.MORPH_OPEN,
+        cv2.getStructuringElement(cv2.MORPH_RECT, (max(40, int(w * 0.80)), 1)),
+    )
+    v_border = cv2.morphologyEx(
+        v_lines,
+        cv2.MORPH_OPEN,
+        cv2.getStructuringElement(cv2.MORPH_RECT, (1, max(40, int(h * 0.80)))),
+    )
+    h_lines = cv2.bitwise_and(
+        h_lines,
+        cv2.bitwise_not(cv2.dilate(h_border, cv2.getStructuringElement(cv2.MORPH_RECT, (1, 9)))),
+    )
+    v_lines = cv2.bitwise_and(
+        v_lines,
+        cv2.bitwise_not(cv2.dilate(v_border, cv2.getStructuringElement(cv2.MORPH_RECT, (9, 1)))),
+    )
+
+    h_dil = cv2.dilate(h_lines, cv2.getStructuringElement(cv2.MORPH_RECT, (3, 3)), iterations=1)
+    v_dil = cv2.dilate(v_lines, cv2.getStructuringElement(cv2.MORPH_RECT, (3, 3)), iterations=1)
+    intersections = cv2.bitwise_and(h_dil, v_dil)
+
+    grid = cv2.dilate(
+        cv2.bitwise_or(h_lines, v_lines),
+        cv2.getStructuringElement(cv2.MORPH_RECT, (5, 5)),
+        iterations=1,
+    )
+    num_labels, _, stats, _ = cv2.connectedComponentsWithStats(grid)
+    scored_boxes: List[Tuple[int, Tuple[float, float, float, float]]] = []
+    for idx in range(1, num_labels):
+        bx = int(stats[idx, cv2.CC_STAT_LEFT])
+        by = int(stats[idx, cv2.CC_STAT_TOP])
+        bw = int(stats[idx, cv2.CC_STAT_WIDTH])
+        bh = int(stats[idx, cv2.CC_STAT_HEIGHT])
+        if bw > int(w * 0.88) and bh > int(h * 0.88):
+            continue
+        if int(w * 0.06) <= bw <= int(w * 0.92) and int(h * 0.08) <= bh <= int(h * 0.90):
+            roi_int = intersections[by : by + bh, bx : bx + bw]
+            n_int, _ = cv2.connectedComponents(roi_int)
+            n_crossings = max(0, int(n_int) - 1)
+            if n_crossings < 4:
+                continue
+            scored_boxes.append(
+                (
+                    n_crossings,
+                    (
+                        round(bx / float(w), 4),
+                        round(by / float(h), 4),
+                        round((bx + bw) / float(w), 4),
+                        round((by + bh) / float(h), 4),
+                    ),
+                )
+            )
+
+    scored_boxes.sort(key=lambda item: item[0], reverse=True)
+    return [box for _, box in scored_boxes[:10]]
+
+
+def locate_floor_chart_strip_boxes(
+    page: fitz.Page,
+    rotation_deg: int,
+    skew_deg: float,
+    ocr_engine: Any,
+    coarse_bgr: np.ndarray,
+    coarse_tokens: List[SpatialToken],
+    sheet_category: str,
+) -> Tuple[List[Tuple[float, float, float, float]], List[SpatialToken]]:
+    """
+    100% dynamically locate Floor Chart strip bounding boxes anywhere on the page
+    using full-page coarse OCR + OpenCV H/V table-grid detection (zero fixed top-14% lock).
+    """
+    hdrs = _find_floor_no_headers(coarse_tokens)
+    has_fc_hint = bool(hdrs) or any(
+        re.search(
+            r"floor\s*(?:n[o0]|m[ao]rk|dist)|service\s*floor|served\s*floor|main\s*floor|landing\s*call",
+            t.text,
+            re.I,
+        )
+        for t in coarse_tokens
+    )
+    if sheet_category != "FLOOR_CHART" and not has_fc_hint:
+        return [], []
+
+    extra_tokens: List[SpatialToken] = []
+    grid_boxes = detect_table_grid_boxes(coarse_bgr)
+
+    probe_limit = 6 if sheet_category == "FLOOR_CHART" else 4
+    probe_count = 0
+    for gx0, gy0, gx1, gy1 in grid_boxes:
+        if probe_count >= probe_limit:
+            break
+        already_has_hdr = any(
+            (gx0 - 0.03) <= h.cx <= (gx1 + 0.03) and (gy0 - 0.05) <= h.cy <= (gy1 + 0.02)
+            for h in hdrs
+        )
+        if already_has_hdr:
+            continue
+        if len(hdrs) > 0 and (gx1 - gx0) * (gy1 - gy0) < 0.04:
+            continue
+        if sheet_category != "FLOOR_CHART" and (hdrs or (gy1 - gy0) < 0.16):
+            continue
+        sub_h = max(0.14, min(gy1 - gy0, max(0.16, (gy1 - gy0) * 0.40)))
+        probe_box = (
+            max(0.0, gx0 - 0.02),
+            max(0.0, gy0 - 0.06),
+            min(1.0, gx1 + 0.02),
+            min(1.0, gy0 + sub_h),
+        )
+        probe_bgr = render_crop_bgr(
+            page, probe_box, rotation_deg, skew_deg, scale=3.4, max_side=2200
+        )
+        probe_count += 1
+        probe_toks = ocr_bgr_to_tokens(ocr_engine, probe_bgr, region_box=probe_box)
+        if probe_toks:
+            extra_tokens.extend(probe_toks)
+            hdrs.extend(_find_floor_no_headers(probe_toks))
+
+    if not hdrs:
+        return [], extra_tokens
+
+    dedup_hdrs: List[SpatialToken] = []
+    for h in sorted(hdrs, key=lambda t: (t.cy, t.cx)):
+        if not any(abs(h.cx - dh.cx) <= 0.04 and abs(h.cy - dh.cy) <= 0.04 for dh in dedup_hdrs):
+            dedup_hdrs.append(h)
+
+    y_bands: List[List[SpatialToken]] = []
+    for h in dedup_hdrs:
+        if not y_bands or abs(h.cy - y_bands[-1][0].cy) > 0.18:
+            y_bands.append([h])
+        else:
+            y_bands[-1].append(h)
+
+    strip_boxes: List[Tuple[float, float, float, float]] = []
+    for b_idx, band in enumerate(y_bands):
+        band_y = sum(h.cy for h in band) / len(band)
+        x_clusters = cluster_1d_centers([h.cx for h in band], gap=0.05)
+        next_band_y = (
+            (sum(h.cy for h in y_bands[b_idx + 1]) / len(y_bands[b_idx + 1])) - 0.12
+            if b_idx + 1 < len(y_bands)
+            else 0.96
+        )
+
+        for idx, xc in enumerate(x_clusters):
+            if idx == 0:
+                left_x = max(0.0, xc - 0.115)
+            else:
+                dx_prev = xc - x_clusters[idx - 1]
+                left_x = (
+                    max(x_clusters[idx - 1] + 0.085, xc - 0.115)
+                    if dx_prev < 0.23
+                    else max(xc - 0.115, (x_clusters[idx - 1] + xc) * 0.5)
+                )
+            if idx + 1 == len(x_clusters):
+                right_x = min(1.0, xc + 0.13)
+            else:
+                dx_next = x_clusters[idx + 1] - xc
+                right_x = (
+                    min(xc + 0.095, x_clusters[idx + 1] - 0.102)
+                    if dx_next < 0.23
+                    else min(x_clusters[idx + 1] - 0.015, xc + 0.13)
+                )
+
+            enclosing = [
+                gb
+                for gb in grid_boxes
+                if (gb[0] - 0.04) <= xc <= (gb[2] + 0.04)
+                and (gb[1] - 0.06) <= band_y <= gb[3]
+            ]
+            if enclosing:
+                enc = min(enclosing, key=lambda g: (g[2] - g[0]) * (g[3] - g[1]))
+                left_x = max(left_x, enc[0] - 0.025) if idx > 0 else min(left_x, max(0.0, enc[0] - 0.025))
+                right_x = min(right_x, enc[2] + 0.025) if idx + 1 < len(x_clusters) else max(right_x, min(1.0, enc[2] + 0.025))
+                top_y = max(0.01, min(band_y - 0.14, enc[1] - 0.08))
+                bot_y = min(next_band_y, max(band_y + 0.25, enc[3] + 0.05))
+            else:
+                top_y = max(0.01, band_y - 0.14)
+                bot_y = min(next_band_y, band_y + 0.78)
+
+            if right_x > left_x + 0.05 and bot_y > top_y + 0.08:
+                strip_boxes.append((left_x, top_y, right_x, bot_y))
+
+    return strip_boxes, extra_tokens

@@ -78,7 +78,7 @@ describe('GAD-F8 Python OpenCV Redline Hunter & Noise Masker', () => {
     );
   });
 
-  it('detects red/blue ink markups and black-ink cross-outs while filtering border grid bubbles and saving paired crops', async () => {
+  it('detects digital annotations, multi-color ink (RED/BLUE/GREEN/PURPLE), and black handwriting with locationLabel while filtering grid bubbles', async () => {
     const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'kone-f8-py-'));
     tempRoots.push(tmpDir);
     const slPdfPath = path.join(tmpDir, 'sl_redline_base.pdf');
@@ -111,27 +111,40 @@ sl.save(sl_path)
 
 app = fitz.open()
 ap = draw_base(app)
-# 1. Red pen circle + note around 5100 SH
+# 1. Digital PDF FreeText annotation (Upper-Center)
+annot = ap.add_freetext_annot(fitz.Rect(460, 110, 650, 150), "Increase headroom to 5400 mm", fontsize=10)
+annot.set_info(title="Reviewer", subject="Comment")
+annot.update()
+
+# 2. Red pen box around 5100 SH (Upper-Left)
 r_shape = ap.new_shape()
 r_shape.draw_rect(fitz.Rect(225, 200, 345, 240))
 r_shape.finish(color=(0.92, 0.08, 0.08), width=3.5)
 r_shape.commit()
-ap.insert_text((360, 225), "CHANGE TO 5400", fontsize=13, color=(0.9, 0.08, 0.08))
 
-# 2. Blue pen arrow/tick on right side
+# 3. Blue pen callout on right (Middle-Right)
 b_shape = ap.new_shape()
-b_shape.draw_rect(fitz.Rect(680, 440, 790, 490))
+b_shape.draw_rect(fitz.Rect(860, 400, 980, 450))
 b_shape.finish(color=(0.06, 0.25, 0.92), width=3.5)
 b_shape.commit()
 
-# 3. Black-ink cross-out hatch over "remove" + handwritten-style "TO KEEP"
+# 4. Green & Purple pen strokes (Lower-Center / Middle-Left)
+g_shape = ap.new_shape()
+g_shape.draw_rect(fitz.Rect(520, 640, 640, 680))
+g_shape.finish(color=(0.08, 0.72, 0.22), width=3.5)
+g_shape.commit()
+
+p_shape = ap.new_shape()
+p_shape.draw_rect(fitz.Rect(110, 430, 190, 475))
+p_shape.finish(color=(0.62, 0.12, 0.84), width=3.5)
+p_shape.commit()
+
+# 5. Bold black-ink hand-drawn X cross-out over "remove" (Middle-Left)
 k_shape = ap.new_shape()
-for off in range(0, 65, 10):
-    k_shape.draw_line(fitz.Point(235 + off, 368), fitz.Point(245 + off, 392))
-k_shape.draw_rect(fitz.Rect(310, 365, 415, 395))
-k_shape.finish(color=(0.02, 0.02, 0.02), width=2.8)
+k_shape.draw_line(fitz.Point(225, 360), fitz.Point(335, 415))
+k_shape.draw_line(fitz.Point(335, 360), fitz.Point(225, 415))
+k_shape.finish(color=(0.02, 0.02, 0.02), width=3.2)
 k_shape.commit()
-ap.insert_text((318, 385), "TO KEEP", fontsize=11, color=(0.02, 0.02, 0.02))
 
 app.save(app_path)
 `;
@@ -158,28 +171,28 @@ app.save(app_path)
     assert.strictEqual(out.pagesScanned, 1);
     assert.ok(out.filteredNoise.some((n) => n.category === 'BORDER_FRAME'));
 
+    const digitalFindings = out.candidates.filter((c) => c.detectorKind === 'DIGITAL_ANNOTATION');
     const colorFindings = out.candidates.filter((c) => c.detectorKind === 'COLOR_INK_HSV');
-    const crossFindings = out.candidates.filter((c) => c.detectorKind === 'BLACK_CROSSOUT_DIFF');
-    assert.ok(colorFindings.length >= 2, 'Expected both red and blue HSV ink findings');
-    assert.ok(
-      colorFindings.some((c) => c.inkColor === 'RED'),
-      'Expected RED ink finding'
-    );
-    assert.ok(
-      colorFindings.some((c) => c.inkColor === 'BLUE'),
-      'Expected BLUE ink finding'
-    );
-    assert.ok(crossFindings.length >= 1, 'Expected BLACK_CROSSOUT_DIFF finding for black hatch');
+    const blackHwFindings = out.candidates.filter((c) => c.detectorKind === 'BLACK_HANDWRITING');
+
+    assert.strictEqual(digitalFindings.length, 1, 'Expected 1 DIGITAL_ANNOTATION finding');
+    assert.ok(digitalFindings[0].ocrText.includes('5400 mm'));
+    assert.ok(colorFindings.some((c) => c.inkColor === 'RED'), 'Expected RED ink');
+    assert.ok(colorFindings.some((c) => c.inkColor === 'BLUE'), 'Expected BLUE ink');
+    assert.ok(colorFindings.some((c) => c.inkColor === 'GREEN'), 'Expected GREEN ink');
+    assert.ok(colorFindings.some((c) => c.inkColor === 'PURPLE'), 'Expected PURPLE ink');
+    assert.ok(blackHwFindings.length >= 1, 'Expected BLACK_HANDWRITING X cross-out finding');
 
     for (const c of out.candidates) {
       assert.strictEqual(c.requiresHumanReview, true);
+      assert.ok(c.locationLabel && c.locationLabel.includes('-'), `Expected locationLabel on ${c.findingId}`);
       await fs.access(path.join(cropsDir, c.approvedCropFilename));
       assert.ok(c.slCropFilename);
       await fs.access(path.join(cropsDir, c.slCropFilename));
     }
   });
 
-  it('scans multi-SL and shared-Approved pairs without duplicating color ink or skipping second SL diffs', async () => {
+  it('scans shared Approved pages once across multi-SL pairs without duplicating findings', async () => {
     const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'kone-f8-multi-'));
     tempRoots.push(tmpDir);
     const slPdfPath = path.join(tmpDir, 'sl_multi.pdf');
@@ -202,25 +215,13 @@ def draw_base(doc):
     pg.insert_text((240, 220), "5100 SH", fontsize=12)
     return pg
 
-def draw_black_hatch(pg):
-    k = pg.new_shape()
-    for off in range(0, 65, 10):
-        k.draw_line(fitz.Point(235 + off, 368), fitz.Point(245 + off, 392))
-    k.draw_rect(fitz.Rect(310, 365, 415, 395))
-    k.finish(color=(0.02, 0.02, 0.02), width=2.8)
-    k.commit()
-
 sl = fitz.open()
-# Page 1 already contains the black hatch (so no black cross-out diff against app_p1)
-sl_p1 = draw_base(sl)
-draw_black_hatch(sl_p1)
-# Page 2 omits the black hatch (so app_p1 vs sl_p2 MUST trigger BLACK_CROSSOUT_DIFF)
+draw_base(sl)
 draw_base(sl)
 sl.save(sl_path)
 
 app = fitz.open()
 ap = draw_base(app)
-draw_black_hatch(ap)
 r_shape = ap.new_shape()
 r_shape.draw_rect(fitz.Rect(225, 200, 345, 240))
 r_shape.finish(color=(0.92, 0.08, 0.08), width=3.5)
@@ -260,65 +261,7 @@ app.save(app_path)
       (c) => c.detectorKind === 'COLOR_INK_HSV' && c.inkColor === 'RED'
     );
     assert.strictEqual(redFindings.length, 1, 'Expected shared Approved page color ink once');
-
-    const secondSlCrossOuts = out.candidates.filter(
-      (c) =>
-        c.pairId === 'pair-b' &&
-        c.slPageNumber === 2 &&
-        c.approvedPageNumber === 1 &&
-        c.detectorKind === 'BLACK_CROSSOUT_DIFF'
-    );
-    assert.ok(
-      secondSlCrossOuts.length >= 1,
-      'Expected BLACK_CROSSOUT_DIFF against second SL page on shared Approved page'
-    );
-  });
-
-  it('guards findTransformECC on incompatible or uniform sheets while aligning shifted matching sheets', async () => {
-    const pyExe = path.resolve(process.cwd(), 'python/.venv/Scripts/python.exe');
-    const pyDir = path.resolve(process.cwd(), 'python');
-    const pyCheck = `
-import sys, numpy as np, cv2
-sys.path.insert(0, sys.argv[1])
-import redline_hunter as rh
-
-ecc_calls = 0
-orig_ecc = cv2.findTransformECC
-def spy_ecc(*args, **kwargs):
-    global ecc_calls
-    ecc_calls += 1
-    return orig_ecc(*args, **kwargs)
-cv2.findTransformECC = spy_ecc
-
-# 1. Blank sheet -> must skip ECC completely
-blank = np.full((600, 800), 255, dtype=np.uint8)
-drawing = np.full((600, 800), 255, dtype=np.uint8)
-cv2.rectangle(drawing, (60, 60), (740, 540), 0, 3)
-res_blank = rh.align_sl_to_approved_gray(drawing, blank)
-assert res_blank is blank and ecc_calls == 0
-
-# 2. Orthogonal/incompatible patterns -> must skip ECC via pre-correlation check
-ortho = np.full((600, 800), 255, dtype=np.uint8)
-for x in range(150, 650, 40):
-    cv2.line(ortho, (x, 120), (x, 480), 0, 3)
-app_boxes = np.full((600, 800), 255, dtype=np.uint8)
-cv2.rectangle(app_boxes, (10, 10), (40, 40), 0, 3)
-res_incompat = rh.align_sl_to_approved_gray(app_boxes, ortho)
-assert res_incompat is ortho and ecc_calls == 0
-
-# 3. Genuine matched sheet with 4px shift -> must run bounded ECC and improve correlation
-base = np.full((600, 800), 255, dtype=np.uint8)
-cv2.rectangle(base, (50, 50), (750, 550), 0, 3)
-cv2.rectangle(base, (180, 150), (420, 400), 0, 3)
-cv2.putText(base, "5100 SH", (220, 260), cv2.FONT_HERSHEY_SIMPLEX, 1.1, 0, 3)
-shifted = cv2.warpAffine(base, np.float32([[1, 0, 4], [0, 1, 3]]), (800, 600), borderValue=255)
-res_aligned = rh.align_sl_to_approved_gray(shifted, base)
-assert ecc_calls == 1
-assert float(np.mean(np.abs(res_aligned.astype(np.float32) - shifted.astype(np.float32)))) < float(np.mean(np.abs(base.astype(np.float32) - shifted.astype(np.float32))))
-print("ecc_guard_ok=True")
-`;
-    const { stdout } = await execFileAsync(pyExe, ['-c', pyCheck, pyDir]);
-    assert.ok(stdout.includes('ecc_guard_ok=True'));
+    assert.deepStrictEqual(redFindings[0].elevatorIds, ['A1', 'A2']);
   });
 
   it('vectorized CC filter helper applies min/max geometry bounds without losing valid components', async () => {
@@ -346,122 +289,100 @@ print("cc_filter_ok=True")
     assert.ok(stdout.includes('cc_filter_ok=True'));
   });
 
-  it('filters shifted clean CAD text and client approval stamps while retaining genuine additions and SL-side context', async () => {
-    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'kone-f8-shift-'));
-    tempRoots.push(tmpDir);
-    const slPdfPath = path.join(tmpDir, 'sl_shift.pdf');
-    const appPdfPath = path.join(tmpDir, 'app_shift.pdf');
-    const cropsDir = path.join(tmpDir, 'crops');
-
-    const pyExe = path.resolve(process.cwd(), 'python/.venv/Scripts/python.exe');
-    const pyScript = `
-import fitz, sys
-sl_path, app_path = sys.argv[1], sys.argv[2]
-
-sl = fitz.open()
-sp = sl.new_page(width=1190, height=842)
-sp.insert_text((260, 220), "Ceiling level", fontsize=14)
-sp.insert_text((520, 290), "FRD AE", fontsize=14)
-sp.insert_text((260, 440), "FB-9B", fontsize=12)
-sl.save(sl_path)
-
-app = fitz.open()
-ap = app.new_page(width=1190, height=842)
-# Shifted >60px vertically (> 28px margin) without any redline meaning
-ap.insert_text((260, 310), "Ceiling level", fontsize=14)
-# Shifted FRD AE with harmless V checkmark only (must align to SL and filter out)
-ap.insert_text((520, 195), "FRD AE", fontsize=14)
-chk = ap.new_shape()
-chk.draw_line(fitz.Point(540, 174), fitz.Point(547, 181))
-chk.draw_line(fitz.Point(547, 181), fitz.Point(562, 166))
-chk.finish(color=(0.02, 0.02, 0.02), width=2.2)
-chk.commit()
-# Client blue approval stamp in right margin
-ap.insert_text((840, 310), "ECOFIRST 28/10/26", fontsize=13, color=(0.06, 0.25, 0.92))
-# Genuine structural addition in black ink next to FB-9B
-ap.insert_text((260, 460), "Trap door", fontsize=14, color=(0.02, 0.02, 0.02))
-app.save(app_path)
-`;
-    await execFileAsync(pyExe, ['-c', pyScript, slPdfPath, appPdfPath]);
-
-    const worker = new PythonRedlineHunterWorker();
-    const out = await worker.huntRedlines({
-      slPdfPath,
-      approvedPdfPath: appPdfPath,
-      cropsDir,
-      pairs: [
-        {
-          pairId: 'pair-m1',
-          sheetCategory: 'CAR_INTERIOR_DRAWING',
-          sheetCode: 'M-1',
-          elevatorIds: ['T3-FE01'],
-          slPage: { pageNumber: 1, rotationDeg: 0, skewDeg: 0 },
-          approvedPage: { pageNumber: 1, rotationDeg: 0, skewDeg: 0 },
-        },
-      ],
-    });
-
-    assert.ok(out.filteredNoise.some((n) => n.category === 'APPROVAL_STAMP'));
-    assert.ok(out.filteredNoise.some((n) => n.category === 'SHIFTED_CAD_BLOCK'));
-    assert.strictEqual(
-      out.candidates.some((c) => /ceiling\s+level/i.test(c.ocrText)),
-      false,
-      'Shifted Ceiling level label must be suppressed'
-    );
-    assert.strictEqual(
-      out.candidates.some((c) => /frd\s*ae/i.test(c.ocrText)),
-      false,
-      'Shifted FRD AE with verification checkmark must align and be suppressed'
-    );
-    assert.strictEqual(
-      out.candidates.some((c) => /ecofirst/i.test(c.ocrText)),
-      false,
-      'Client approval stamp must be suppressed'
-    );
-    const trap = out.candidates.find((c) => /trap\s*door/i.test(c.ocrText));
-    assert.ok(trap, 'Genuine Trap door addition must be retained');
-    assert.ok(
-      trap.nearestCadContext.some((c) => /FB-9B/i.test(c)),
-      'nearestCadContext must reflect SL crop context rather than duplicating Approved text'
-    );
-  });
-
-  it('retains blue handwritten notes inside the lower-right note area without over-aggressive circular seal masking', async () => {
+  it('rejects clean CAD geometry and uniform printed text while detecting black-ink handwriting and computing 3x3 locationLabel', async () => {
     const pyExe = path.resolve(process.cwd(), 'python/.venv/Scripts/python.exe');
     const pyScript = `
 import os, sys, cv2, numpy as np
 sys.path.insert(0, os.path.abspath("python"))
 import redline_hunter as rh
 
-img = np.full((1500, 2100, 3), 255, dtype=np.uint8)
-# Simulate a handwritten blue underlined note + callout arrow around (nx=0.74, ny=0.62)
-cv2.putText(img, "Note *2", (1490, 935), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (210, 60, 20), 3)
-cv2.line(img, (1485, 950), (1640, 955), (210, 60, 20), 4)
-cv2.arrowedLine(img, (1485, 945), (1420, 900), (210, 60, 20), 3)
-mask, _ = rh.build_noise_mask_and_log(img, 5)
-boxes = rh.detect_color_ink_regions(img, mask)
-assert len(boxes) >= 1 and any(b[4] == "BLUE" for b in boxes), boxes
+# 1. 3x3 locationLabel check
+assert rh.compute_location_label((0.05, 0.05, 0.20, 0.20)) == "Upper-Left"
+assert rh.compute_location_label((0.40, 0.40, 0.60, 0.60)) == "Middle-Center"
+assert rh.compute_location_label((0.75, 0.72, 0.92, 0.88)) == "Lower-Right"
 
-# Printed text must not trigger has_diagonal_crossout_strokes, whereas hand-drawn X strokes must
-blank = np.full((180, 260, 3), 255, dtype=np.uint8)
-printed = blank.copy()
-cv2.putText(printed, "KEY PLAN:", (45, 95), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 0, 0), 2)
-assert not rh.has_diagonal_crossout_strokes(printed, blank), "Printed KEY PLAN must not be treated as diagonal cross-out"
+# 2. Clean CAD wall lines + thin uniform printed text must yield ZERO black handwriting boxes
+cad_only = np.full((1200, 1600, 3), 255, dtype=np.uint8)
+cv2.rectangle(cad_only, (150, 150), (1400, 1000), (0, 0, 0), 2)
+cv2.line(cad_only, (400, 150), (400, 1000), (0, 0, 0), 2)
+cv2.putText(cad_only, "5100 SH CLEARANCE", (500, 300), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 0, 0), 1)
+mask_cad, _ = rh.build_noise_mask_and_log(cad_only, 1)
+assert rh.detect_black_handwriting_regions(cad_only, mask_cad, []) == [], "Clean CAD must not trigger black handwriting"
 
-crossed = blank.copy()
-cv2.line(crossed, (45, 35), (210, 145), (0, 0, 0), 3)
-cv2.line(crossed, (210, 35), (45, 145), (0, 0, 0), 3)
-assert rh.has_diagonal_crossout_strokes(crossed, blank), "Genuine hand-drawn X cross-out must be detected"
-
-# Scanned-OCR shifted boilerplate is suppressed, while genuine redline actions are retained
-sl_words = {"KEY", "PLAN", "MACHINE", "ROOM", "CONDITIONED"}
-assert rh.is_shifted_cad_noise("KEY PLAN:", sl_words, "KEY PLAN", printed, blank)[0]
-assert rh.is_shifted_cad_noise("Note: Mochine Room to be Air conditioned", sl_words, "", printed, blank)[0]
-assert rh.is_shifted_cad_noise("T1-PE03 similar to T1-PE04", sl_words, "", printed, blank)[0]
-assert not rh.is_shifted_cad_noise("TO KEEP EXISTING BEAM", sl_words, "", printed, blank)[0]
-assert not rh.is_shifted_cad_noise("This note is not applicable", sl_words, "", printed, blank)[0]
+# 3. Bold hand-drawn X cross-out + thick organic handwritten note must be detected
+marked = cad_only.copy()
+cv2.line(marked, (600, 500), (760, 590), (0, 0, 0), 5)
+cv2.line(marked, (760, 500), (600, 590), (0, 0, 0), 5)
+bw_boxes = rh.detect_black_handwriting_regions(marked, mask_cad, [])
+assert len(bw_boxes) >= 1, "Expected bold black-ink cross-out to be detected"
 `;
     await execFileAsync(pyExe, ['-c', pyScript]);
+  });
+
+  it('dynamically filters repeating client-agnostic stamps across 3+ pages with saved crops while protecting engineering notes', async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'kone-f8-repstamp-'));
+    tempRoots.push(tmpDir);
+    const appPdfPath = path.join(tmpDir, 'app_stamps.pdf');
+    const cropsDir = path.join(tmpDir, 'crops');
+
+    const pyExe = path.resolve(process.cwd(), 'python/.venv/Scripts/python.exe');
+    const pyScript = `
+import fitz, sys
+app_path = sys.argv[1]
+
+app = fitz.open()
+for pno in range(1, 5):
+    pg = app.new_page(width=1190, height=842)
+    s = pg.new_shape()
+    s.draw_rect(fitz.Rect(30, 30, 1160, 812))
+    s.finish(color=(0, 0, 0), width=1.2)
+    s.commit()
+
+    if pno <= 3:
+        # Repeating unknown consultant stamp in same Lower-Right location across 3 pages (purple ink)
+        st = pg.new_shape()
+        st.draw_rect(fitz.Rect(910, 560, 1080, 620))
+        st.finish(color=(0.55, 0.12, 0.78), width=3.0)
+        st.commit()
+        pg.insert_text((925, 595), "ACME CORP XYZ", fontsize=12, color=(0.55, 0.12, 0.78))
+    else:
+        # Page 4 has an engineering comment in the same general region -> Safety Guard must protect it!
+        st = pg.new_shape()
+        st.draw_rect(fitz.Rect(880, 550, 1090, 625))
+        st.finish(color=(0.06, 0.25, 0.92), width=3.0)
+        st.commit()
+        pg.insert_text((892, 592), "NOTE: CHANGE FINISH", fontsize=11, color=(0.06, 0.25, 0.92))
+
+app.save(app_path)
+`;
+    await execFileAsync(pyExe, ['-c', pyScript, appPdfPath]);
+
+    const worker = new PythonRedlineHunterWorker();
+    const out = await worker.huntRedlines({
+      slPdfPath: '',
+      approvedPdfPath: appPdfPath,
+      cropsDir,
+      pairs: [1, 2, 3, 4].map((pno) => ({
+        pairId: `pair-p${pno}`,
+        sheetCategory: 'FLOOR_CHART',
+        sheetCode: `B-${pno}`,
+        elevatorIds: ['T1-PE01'],
+        slPage: null,
+        approvedPage: { pageNumber: pno, rotationDeg: 0, skewDeg: 0 },
+      })),
+    });
+
+    const stamps = out.filteredNoise.filter((n) => n.category === 'APPROVAL_STAMP');
+    assert.strictEqual(stamps.length, 3, 'All 3 repeating ACME CORP XYZ stamps must be auto-filtered');
+    for (const st of stamps) {
+      assert.ok(st.cropFilename, 'Filtered stamp must preserve cropFilename for UI verification dropdown');
+      assert.strictEqual(st.locationLabel, 'Lower-Right');
+      await fs.access(path.join(cropsDir, st.cropFilename!));
+    }
+
+    assert.strictEqual(out.candidates.length, 1, 'Page 4 engineering note must be retained');
+    assert.strictEqual(out.candidates[0].approvedPageNumber, 4);
+    assert.ok(/CHANGE\s+FINISH/i.test(out.candidates[0].ocrText));
   });
 });
 

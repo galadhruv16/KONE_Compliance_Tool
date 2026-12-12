@@ -89,6 +89,7 @@ export function createGadWorkspacesRouter(
   router.post('/projects/:projectId/compare', controller.compareProject);
   router.get('/projects/:projectId/results', controller.getResults);
   router.patch('/projects/:projectId/findings/:findingId/sign-off', controller.signOffFinding);
+  router.patch('/projects/:projectId/table-rows/:rowId/verify', controller.verifyTableRow);
   router.get('/projects/:projectId/export', controller.exportChecklist);
   router.get(
     '/projects/:projectId/files/:slotKey/pages/:pageNumber/thumbnail',

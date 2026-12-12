@@ -122,6 +122,10 @@ export const Ms2FindingCard: React.FC<Ms2FindingCardProps> = ({
   const isRelocatedTable = Boolean(finding.sheetCode?.includes('↔'));
   const isUnmatchedApproved = finding.parameterKey === 'unmatched_approved_sheet';
   const isUnmatchedSl = finding.parameterKey === 'unmatched_sl_sheet';
+  const isScannedVisualComment =
+    finding.parameterKey === 'scanned_redline_ink' ||
+    finding.parameterKey === 'scanned_black_handwriting' ||
+    finding.parameterKey === 'scanned_crossout';
   const defaultProofFocus: 'split' | 'left' | 'right' =
     slInlineImgSrc && appInlineImgSrc ? 'split' : appInlineImgSrc ? 'right' : 'left';
   const zoomBtnLabel =
@@ -181,6 +185,11 @@ export const Ms2FindingCard: React.FC<Ms2FindingCardProps> = ({
             {meta.label}
           </span>
           <span style={styles.layerBadge}>{LAYER_LABELS[finding.layer]}</span>
+          {finding.locationLabel && finding.approvedPageNumber && (
+            <span style={styles.similarBadge}>
+              Page {finding.approvedPageNumber} · {finding.locationLabel}
+            </span>
+          )}
           {isRelocatedTable && <span style={styles.relocatedBadge}>Relocated Table</span>}
           {isUnmatchedApproved && (
             <span style={styles.coverageExtraBadge}>Approved Extra Sheet</span>
@@ -223,7 +232,11 @@ export const Ms2FindingCard: React.FC<Ms2FindingCardProps> = ({
         </div>
         <div style={styles.valueBox}>
           <span style={styles.boxLabel}>Customer-Approved</span>
-          <div style={styles.boxValue}>{finding.approvedValue ?? '—'}</div>
+          <div style={styles.boxValue}>
+            {isScannedVisualComment
+              ? 'Visual comment preview — inspect crop / Hi-Res sheet below'
+              : finding.approvedValue ?? '—'}
+          </div>
         </div>
       </div>
 

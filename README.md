@@ -27,15 +27,12 @@ From the root landing selector (`/` — *"What do you want to do?"*), engineers 
 4. **Interactive Elevator & Document Mapping Gate (`mappingProposal.service.ts`):**
    - Proposes N-to-1 split `G_SHEET` merges, 1-to-N `"Similar To"` links, combined/split Floor Chart links, `I_SHEET` sub-view pairings, and co-hosted `B-sheet` / `Floor Chart` links while surfacing `UNMATCHED_SL_SHEET` and `UNMATCHED_APPROVED_SHEET` pages for explicit human confirmation before locking `mapping.json`.
 5. **Structured CAD Spec & Schedule Extraction (`spec_extractor.py`):**
-   - Neighbor-bounded multi-column `G_SHEET` spec table parser (`TECHNICAL SPECIFICATION FOR ELEVATOR`) preventing column bleed across grouped lifts.
-   - `EN81-20` `HEADROOM & PIT DIMENSIONS` parser (`en81_row_1`..`en81_row_10`), relocated `MAXIMUM REACTION LOADS` (`RM5..RM10` MR & `RP1..RP5` Pit) and `Guide Rail Force` parsers across `B`-sheets and `I`-sheets, `M`/`S`/`L` 4x OCR `"DESCRIPTION OF ITEMS"` tables, geometric `COP Position` (`Center` / `Left` / `Right`), and 1-to-4-strip normalized `FloorChartMatrix` schedules.
-   - Native Adobe PDF markup extraction (`FreeText`, `Ink`, `Highlight`, `StrikeOut`, etc.) with nearest CAD text context.
-6. **Template-Aligned Redline Hunting (`redline_hunter.py` & `workspace.store.ts`):**
-   - Masks static CAD frames, axis grid bubbles (`X3`, `Y4`), and client approval stamps (`L&T`, `LODHA`, `DMS`, circular seals).
-   - Combines OpenCV HSV colored-ink segmentation (`RED`, `BLUE`, `MAGENTA`, `HIGHLIGHTER`) with multi-scale whole-sheet SL template alignment (`find_aligned_sl_box`), aligned residual checkmark suppression (`✓`), lift-overlap `N × M` narrowing, and IoU deduplication (`deduplicateRedlineCandidates`) to produce context-padded paired crops enriched by offline `OfflineRapidOcrVisionReader`.
-7. **Deterministic MS2 Gate, 500% Hi-Res Viewer & Checklist Export (`comparisonEngine.service.ts`, `checklistExport.service.ts`):**
-   - Hydrates `"Similar To"` fleets with per-lift overrides, keeps `M`/`S`/`L` comparisons strictly sheet-pair-scoped, compares relocatable structural/clearance entities (`en81_row_*`, `reaction_*`, `guide_rail_*`) cross-sheet with exact source-page links, and classifies findings strictly into `SUPPLY_LINE_IMPACT` (blocks MS2), `LOCAL_CONSTRUCTION_ONLY`, or `REQUIRES_ENGINEERING_REVIEW`.
-   - Frontend dashboard supports per-lift / per-layer / classification filtering, interactive stop-by-stop Floor-Chart diff matrices, synced **100%–500% 2600px Hi-Res Proof Viewer** (`?variant=hires`), persistent engineer sign-off overrides (`results.json`), and **4-sheet Excel (`.xlsx`)** / **CSV** exports.
+   - Neighbor-bounded multi-column `G_SHEET` spec table parser strictly scoped to `equipment_number` + the 15 core Technical Specification parameters (clamped before Motor/Electrical/Circuit sections and rejecting motor `rpm`).
+   - Dual-orientation (`0°` + `90° CW`) `RapidOCR` recovery and automated `4.5×` CLAHE re-crop verification (`NEEDS_VERIFICATION` flagging) across `I_SHEET` primary / `LAYOUT_A_SHEET` fallback / `LAYOUT_B_SHEET` `Travel` structural dimensions (`SH`, `PH`, `CH`, `E`, `HT`, `HH`, `HR`, `WW`, `WD`, split `Car DBG` vs `CWT DBG`, `BB`, `DD`, `LL`, `LR` — excluding `AH`/`HE`/`FFL`/refuge/trap-door/`LCS`/`LOP`/`HLI` noise).
+   - Dynamic 4x OCR `"DESCRIPTION OF ITEMS"` tables (`item_<num>_<slug>`), geometric `COP Position` (`Center` / `Left` / `Right`), border-stripped OpenCV H×V dynamic 4-field `FloorChartMatrix` schedules (`Floor NO`, `Floor Mark`, `Opening Side A/C`, `Interfloor Height`, `travelSumMm`, outlier re-crop), and native Adobe PDF markup extraction (`FreeText`, `Ink`, `Highlight`, `StrikeOut`, etc.).
+6. **Elevator-Wise Comparison Table, Inline Verification & MS2 Export (`comparisonEngine.service.ts`, `checklistExport.service.ts`):**
+   - Hydrates `"Similar To"` fleets with 1–2 lift specificity precedence, keeps `M`/`S`/`L` comparisons strictly sheet-pair-scoped, applies `I > A > B` structural dimension precedence, disables scanned ink/redline hunting by default (`redlines: null` while preserving native digital PDF annotations and unmatched sheet coverage alerts), and classifies findings strictly into `SUPPLY_LINE_IMPACT` (blocks MS2), `LOCAL_CONSTRUCTION_ONLY`, or `REQUIRES_ENGINEERING_REVIEW`.
+   - Frontend Stage 4 dashboard defaults to the **Elevator Parameter & Dimension Table** (`ElevatorComparisonTableView.tsx`) with per-lift / status / section filters, 1-click **100%–500% 2600px Hi-Res Proof Viewer** (`?variant=hires`), inline OCR value correction & verification (`PATCH /api/v1/gads/projects/:id/table-rows/:rowId/verify` with multi-lift finding split safety), strict 4-field Floor-Chart diff matrices (`travelSumMm` vs `G-Sheet Travel`), optional `Native PDF Annotations` tab (shown only when present), and **5-sheet Excel (`.xlsx`)** / **CSV** exports (`Elevator Dimension Matrix` sheet included).
 
 ---
 
@@ -82,10 +79,10 @@ KONE_Compliance_Tool/
 │   │   ├── engine/ / parsers/       # Branch A Excel/PDF parsers & deterministic compliance engine
 │   │   └── services/gads/
 │   │       ├── workspace/           # Atomic persistence, project mutexes & stage orchestrators
-│   │       ├── comparison/          # MS2 classifier, spec/floor-chart/coverage diff modules
+│   │       ├── comparison/          # MS2 classifier, spec/elevator-table/floor-chart/coverage diff modules
 │   │       ├── workspace.store.ts / comparisonEngine.service.ts  # Service facades
 │   │       └── ...                  # Mapping proposal, triage, workers & checklist export
-│   └── tests/                       # Node test suite (12 test files / 17 suites / 50 tests)
+│   └── tests/                       # Node test suite (12 test files / 17 suites / 55 tests)
 └── frontend/
     └── src/
         ├── App.tsx                  # Client routes: /, /gads, /gads/projects/:id, /ktoc-tds
@@ -101,9 +98,8 @@ KONE_Compliance_Tool/
             └── gads/
                 ├── project/         # Workflow stepper, upload bays, triage/discovery/footer banners
                 ├── mapping/         # GadMappingWorkbench, ElevatorInventoryTable, SheetPairCard
-                ├── ms2/             # GadMs2DashboardPanel, Ms2VerdictBanner, Ms2FindingCard, FloorChartDiffMatrixView
-                ├── GadExtractionSummaryPanel.tsx
-                └── GadRedlineGalleryPanel.tsx
+                ├── ms2/             # GadMs2DashboardPanel, ElevatorComparisonTableView, Ms2VerdictBanner, Ms2FindingCard, FloorChartDiffMatrixView
+                └── GadExtractionSummaryPanel.tsx
 ```
 
 ---
@@ -167,15 +163,16 @@ npm test
 | `POST /api/v1/gads/projects/:id/discover` | Classify sheets, `subViews`, lifts, exceptions, and `"Similar To"` rules |
 | `POST /api/v1/gads/projects/:id/mapping/propose` | Auto-propose elevator & sheet pairs (`mapping.json` draft) |
 | `GET/PUT /api/v1/gads/projects/:id/mapping` | Inspect, edit, and lock the `mapping.json` Mapping Gate |
-| `POST/GET /api/v1/gads/projects/:id/extract` / `extraction` | Run or read spec, EN81-20, reaction & Floor-Chart extraction |
+| `POST/GET /api/v1/gads/projects/:id/extract` / `extraction` | Run or read 15-field G-sheet, I>A>B dim, B-sheet inventory & 4-field Floor-Chart extraction |
 | `POST /api/v1/gads/projects/:id/redlines/hunt` | Run OpenCV/RapidOCR redline hunting & aligned crop generation |
 | `GET /api/v1/gads/projects/:id/redlines` | Fetch deduplicated redline candidates & filtered noise summary |
 | `GET /api/v1/gads/projects/:id/crops/:file` | Serve paired SL/Approved visual proof crop PNGs |
 | `GET /api/v1/gads/projects/:id/files/:slot/pages/:n/thumbnail` | Serve raw, normalized, or `?variant=hires` (2600px cached) page PNG |
-| `POST /api/v1/gads/projects/:id/compare` | Run 3-layer deterministic diff & compute MS2 Gate verdict |
-| `GET /api/v1/gads/projects/:id/results` | Fetch persisted `results.json` findings, Floor-Chart diff & verdict |
+| `POST /api/v1/gads/projects/:id/compare` | Run deterministic elevator comparison & compute MS2 Gate verdict (`redlines: null` by default) |
+| `GET /api/v1/gads/projects/:id/results` | Fetch persisted `results.json` findings, `elevatorTables`, Floor-Chart diff & verdict |
 | `PATCH /api/v1/gads/projects/:id/findings/:fid/sign-off` | Persist engineer MS2 sign-off decision & recalculate verdict |
-| `GET /api/v1/gads/projects/:id/export?format=xlsx\|csv` | Export 4-sheet MS2 Red-Pen Checklist workbook or CSV |
+| `PATCH /api/v1/gads/projects/:id/table-rows/:rowId/verify` | Persist inline table row verification / OCR correction & recalculate verdict |
+| `GET /api/v1/gads/projects/:id/export?format=xlsx\|csv` | Export 5-sheet MS2 Checklist (`Elevator Dimension Matrix` included) or CSV |
 
 ---
 
@@ -190,5 +187,5 @@ npm test
 ## Verification Status
 
 - **`npm run build`:** Backend TypeScript (`tsc`) and Frontend (`tsc -b && vite build`) pass cleanly.
-- **`npm test`:** **`50 / 50` tests passing across `17 / 17` suites** in `12` test files (`fail 0`, `skipped 0`), covering both Branch A (`TDS ↔ KTOC`) and Branch B (`Compare GADs` Stages 1–4).
+- **`npm test`:** **`55 / 55` tests passing across `17 / 17` suites** in `12` test files (`fail 0`, `skipped 0`), covering both Branch A (`TDS ↔ KTOC`) and Branch B (`Compare GADs` V2 + Elevator Table & Inline Verify).
 - **Development Log:** See [`CHANGELOG.md`](CHANGELOG.md) for the complete chronological change history.
