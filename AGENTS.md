@@ -63,7 +63,7 @@ npm start         # Auto-provisions setup if needed, builds, and launches backen
 npm run dev       # Starts backend + Vite dev frontend concurrently
 npm run setup     # Installs npm dependencies + provisions backend/python/.venv packages
 npm run build     # Type-checks and builds backend (tsc) and frontend (tsc -b && vite build)
-npm test          # Runs backend automated tests (12 test files / 17 suites / 55 tests)
+npm test          # Runs backend automated tests (12 test files / 17 suites / 59 tests)
 ```
 
 ---

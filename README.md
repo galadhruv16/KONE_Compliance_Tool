@@ -82,7 +82,7 @@ KONE_Compliance_Tool/
 │   │       ├── comparison/          # MS2 classifier, spec/elevator-table/floor-chart/coverage diff modules
 │   │       ├── workspace.store.ts / comparisonEngine.service.ts  # Service facades
 │   │       └── ...                  # Mapping proposal, triage, workers & checklist export
-│   └── tests/                       # Node test suite (12 test files / 17 suites / 55 tests)
+│   └── tests/                       # Node test suite (12 test files / 17 suites / 59 tests)
 └── frontend/
     └── src/
         ├── App.tsx                  # Client routes: /, /gads, /gads/projects/:id, /ktoc-tds
@@ -187,5 +187,5 @@ npm test
 ## Verification Status
 
 - **`npm run build`:** Backend TypeScript (`tsc`) and Frontend (`tsc -b && vite build`) pass cleanly.
-- **`npm test`:** **`55 / 55` tests passing across `17 / 17` suites** in `12` test files (`fail 0`, `skipped 0`), covering both Branch A (`TDS ↔ KTOC`) and Branch B (`Compare GADs` V2 + Elevator Table & Inline Verify).
+- **`npm test`:** **`59 / 59` tests passing across `17 / 17` suites** in `12` test files (`fail 0`, `skipped 0`), covering both Branch A (`TDS ↔ KTOC`) and Branch B (`Compare GADs` V2 + Elevator Table & Inline Verify).
 - **Development Log:** See [`CHANGELOG.md`](CHANGELOG.md) for the complete chronological change history.

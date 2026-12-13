@@ -795,6 +795,211 @@ doc.close()
 `;
     await execFileAsync(pyExe, ['-c', pyScript, pdfPath]);
   });
+
+  it('runs dual-orientation OCR fallback on AutoCAD SHX I_SHEET pages lacking vector dimension tokens and sets HYBRID', async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'kone-f7-shx-fallback-'));
+    tempRoots.push(tmpDir);
+    const pdfPath = path.join(tmpDir, 'shx_vector_dims.pdf');
+
+    const pyExe = path.resolve(process.cwd(), 'python/.venv/Scripts/python.exe');
+    const pyScript = `
+import fitz, sys
+sys.path.insert(0, ${JSON.stringify(path.resolve(process.cwd(), 'python'))})
+import spec_extractor as se
+
+out_pdf = sys.argv[1]
+vec_doc = fitz.open()
+vpg = vec_doc.new_page(width=1190, height=842)
+vpg.insert_text((240, 180), "2775 WW", fontsize=14)
+vpg.insert_text((240, 260), "2475 WD", fontsize=14)
+vpg.insert_text((620, 120), "2230 DBG", fontsize=14)
+vpg.insert_text((620, 165), "970 DBG", fontsize=14)
+vpg.insert_text((160, 540), "5500 SH", fontsize=14, rotate=90)
+vpg.insert_text((280, 540), "4550 PH", fontsize=14, rotate=90)
+vpg.insert_text((500, 540), "1600 DD", fontsize=14, rotate=90)
+pix = vpg.get_pixmap(matrix=fitz.Matrix(2.0, 2.0), alpha=False)
+
+shx_doc = fitz.open()
+spg = shx_doc.new_page(width=1190, height=842)
+spg.insert_image(spg.rect, pixmap=pix)
+for idx in range(32):
+    x = 50 + (idx % 8) * 100
+    y = 650 + (idx // 8) * 35
+    ann = spg.add_rect_annot(fitz.Rect(x, y, x + 70, y + 20))
+    ann.set_info(subject="AutoCAD SHX Text", content=f"SHX LABEL {idx + 1}")
+    ann.update()
+
+shx_doc.save(out_pdf)
+shx_doc.close()
+vec_doc.close()
+
+ext = se.extract_project_specs({
+    "slPdfPath": "",
+    "approvedPdfPath": out_pdf,
+    "slPages": [],
+    "approvedPages": [{
+        "pageNumber": 1,
+        "sheetCategory": "I_SHEET",
+        "sheetCode": "I-1",
+        "rotationDeg": 0,
+        "skewDeg": 0.0,
+        "elevatorIds": ["T1-FE01"],
+    }],
+})
+pg_res = ext["approvedPages"][0]
+assert pg_res["extractionMethod"] == "HYBRID", pg_res["extractionMethod"]
+dims = {d["canonicalKey"]: d["numericValue"] for d in pg_res["dimensionCallouts"]}
+assert dims.get("shaft_width_ww") == 2775.0, dims
+assert dims.get("shaft_depth_wd") == 2475.0, dims
+assert dims.get("shaft_headroom_sh") == 5500.0, dims
+assert dims.get("pit_depth_ph") == 4550.0, dims
+assert dims.get("car_dbg") == 2230.0, dims
+assert dims.get("cwt_dbg") == 970.0, dims
+assert dims.get("car_depth_dd") == 1600.0, dims
+`;
+    await execFileAsync(pyExe, ['-c', pyScript, pdfPath]);
+  });
+
+  it('tightens single-column G-sheet right bound, ignores Note #8 stop false positive, recovers missing Car entrances, and flags cell conflicts', async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'kone-f7-1col-gsheet-'));
+    tempRoots.push(tmpDir);
+    const pdfPath = path.join(tmpDir, 'single_col_gsheet.pdf');
+
+    const pyExe = path.resolve(process.cwd(), 'python/.venv/Scripts/python.exe');
+    const pyScript = `
+import fitz, sys, numpy as np
+sys.path.insert(0, ${JSON.stringify(path.resolve(process.cwd(), 'python'))})
+from extractors.tokens import SpatialToken
+from extractors.spec_tables import parse_spec_table_from_tokens
+
+doc = fitz.open()
+pg = doc.new_page(width=1190, height=842)
+shape = pg.new_shape()
+shape.draw_rect(fitz.Rect(185, 171, 246, 183))
+shape.finish(color=(0, 0, 0), width=1.2)
+shape.commit()
+pg.insert_text((212, 180), "1", fontsize=11)
+doc.save(sys.argv[1])
+
+class _CellOcrMock:
+    def __init__(self):
+        self.use_det = True
+        self.saw_stripped_borders = False
+    def __call__(self, img, **kwargs):
+        if "use_det" in kwargs:
+            self.use_det = kwargs["use_det"]
+        gray_mask = np.min(img, axis=2) < 200
+        assert not np.any(np.mean(gray_mask, axis=1) > 0.80), "Horizontal table border not stripped"
+        assert not np.any(np.mean(gray_mask, axis=0) > 0.80), "Vertical table border not stripped"
+        self.saw_stripped_borders = True
+        class _Res:
+            txts = ("1",)
+            scores = (0.94,)
+        return _Res()
+
+mock_ocr = _CellOcrMock()
+toks = [
+    SpatialToken(0.030, 0.055, 0.110, 0.067, "Equipment number", "RAPIDOCR_CROP"),
+    SpatialToken(0.160, 0.055, 0.202, 0.067, "T1-FE01", "RAPIDOCR_CROP"),
+    SpatialToken(0.252, 0.055, 0.331, 0.067, "Important information for builders:", "RAPIDOCR_CROP"),
+    SpatialToken(0.030, 0.075, 0.100, 0.087, "Safety code", "RAPIDOCR_CROP"),
+    SpatialToken(0.155, 0.075, 0.207, 0.087, "EN81-20:2020", "RAPIDOCR_CROP"),
+    SpatialToken(0.030, 0.115, 0.075, 0.127, "Travel", "RAPIDOCR_CROP"),
+    SpatialToken(0.168, 0.115, 0.208, 0.127, "157800 mm", "RAPIDOCR_CROP"),
+    SpatialToken(0.218, 0.115, 0.246, 0.127, "162450mm", "RAPIDOCR_CROP"),
+    SpatialToken(0.030, 0.177, 0.130, 0.189, "No. of floors/No. of stops", "RAPIDOCR_CROP"),
+    SpatialToken(0.165, 0.177, 0.197, 0.189, "53/51", "RAPIDOCR_CROP"),
+    SpatialToken(0.250, 0.186, 0.460, 0.198, "8. Elevator main switch and isolator can't have earth leakage.", "RAPIDOCR_CROP"),
+    SpatialToken(0.030, 0.204, 0.105, 0.216, "Car entrances", "RAPIDOCR_CROP"),
+    SpatialToken(0.030, 0.234, 0.095, 0.246, "Door width", "RAPIDOCR_CROP"),
+    SpatialToken(0.160, 0.234, 0.202, 0.246, "1000 mm", "RAPIDOCR_CROP"),
+    SpatialToken(0.030, 0.254, 0.095, 0.266, "Door height", "RAPIDOCR_CROP"),
+    SpatialToken(0.160, 0.254, 0.202, 0.266, "2100 mm", "RAPIDOCR_CROP"),
+    SpatialToken(0.030, 0.274, 0.115, 0.286, "Car internal height", "RAPIDOCR_CROP"),
+    SpatialToken(0.160, 0.274, 0.202, 0.286, "2600 mm", "RAPIDOCR_CROP"),
+    SpatialToken(0.030, 0.294, 0.115, 0.306, "Car internal width", "RAPIDOCR_CROP"),
+    SpatialToken(0.160, 0.294, 0.202, 0.306, "2100 mm", "RAPIDOCR_CROP"),
+    SpatialToken(0.030, 0.314, 0.115, 0.326, "Car internal depth", "RAPIDOCR_CROP"),
+    SpatialToken(0.160, 0.314, 0.202, 0.326, "1600 mm", "RAPIDOCR_CROP"),
+    SpatialToken(0.030, 0.334, 0.085, 0.346, "Car area", "RAPIDOCR_CROP"),
+    SpatialToken(0.160, 0.334, 0.202, 0.346, "3.36 m2", "RAPIDOCR_CROP"),
+    SpatialToken(0.030, 0.400, 0.140, 0.412, "MOTOR / TRACTION MACHINE", "RAPIDOCR_CROP"),
+    SpatialToken(0.030, 0.420, 0.095, 0.432, "Rated speed", "RAPIDOCR_CROP"),
+    SpatialToken(0.160, 0.420, 0.202, 0.432, "220 rpm", "RAPIDOCR_CROP"),
+]
+specs = parse_spec_table_from_tokens(
+    toks, 1, ["T1-FE01"], "RAPIDOCR_CROP", cell_recrop_ctx=(pg, 0, 0.0, mock_ocr)
+)
+assert mock_ocr.use_det is True
+assert mock_ocr.saw_stripped_borders is True
+by_key = {s["canonicalKey"]: s for s in specs}
+for req_k in (
+    "safety_code",
+    "travel",
+    "floors_stops",
+    "car_entrances",
+    "door_width",
+    "door_height",
+    "car_internal_height",
+    "car_internal_width",
+    "car_internal_depth",
+    "car_area",
+):
+    assert req_k in by_key, f"Missing {req_k}: {list(by_key.keys())}"
+assert "rated_speed" not in by_key, by_key
+assert by_key["car_entrances"]["numericValue"] == 1.0, by_key["car_entrances"]
+travel_entries = [s for s in specs if s["canonicalKey"] == "travel"]
+assert len(travel_entries) == 1, travel_entries
+assert travel_entries[0]["rawValue"] == "157800 mm", travel_entries[0]
+assert travel_entries[0]["verificationStatus"] == "NEEDS_VERIFICATION", travel_entries[0]
+note = travel_entries[0].get("verificationNote", "")
+assert "157800 mm" in note and "162450mm" in note, travel_entries[0]
+doc.close()
+`;
+    await execFileAsync(pyExe, ['-c', pyScript, pdfPath]);
+  });
+
+  it('recovers 2100 CJK-garbled BB stacked under 2230 DBG and vertical left-edge 1600 DD via 4.5x CLAHE crop', async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'kone-f7-bb-dd-'));
+    tempRoots.push(tmpDir);
+    const pdfPath = path.join(tmpDir, 'i_sheet_bb_dd.pdf');
+
+    const pyExe = path.resolve(process.cwd(), 'python/.venv/Scripts/python.exe');
+    const pyScript = `
+import fitz, sys
+sys.path.insert(0, ${JSON.stringify(path.resolve(process.cwd(), 'python'))})
+from extractors.tokens import SpatialToken
+from extractors.pipeline import _LazyRapidOCR
+from extractors.callouts_and_msl import extract_dimension_and_hardware_callouts, verify_and_recover_page_dimensions
+
+vec_doc = fitz.open()
+vpg = vec_doc.new_page(width=1190, height=842)
+vpg.insert_text((683, 232), "1600 DD", fontsize=14, rotate=90)
+pix = vpg.get_pixmap(matrix=fitz.Matrix(2.0, 2.0), alpha=False)
+
+doc = fitz.open()
+pg = doc.new_page(width=1190, height=842)
+pg.insert_image(pg.rect, pixmap=pix)
+doc.save(sys.argv[1])
+vec_doc.close()
+
+dim_toks = [
+    SpatialToken(0.665, 0.098, 0.695, 0.110, "2230 DBG", "RAPIDOCR_CROP"),
+    SpatialToken(0.665, 0.113, 0.695, 0.123, "2100 \\u65e5\\u65e5", "RAPIDOCR_CROP"),
+    SpatialToken(0.665, 0.126, 0.695, 0.138, "970 DBG", "RAPIDOCR_CROP"),
+    SpatialToken(0.665, 0.350, 0.695, 0.365, "1000 LL", "RAPIDOCR_CROP"),
+]
+cands = extract_dimension_and_hardware_callouts(dim_toks, 2, ["T1-FE01"], "RAPIDOCR_CROP", "I_SHEET")
+verified = verify_and_recover_page_dimensions(
+    pg, dim_toks, cands, 2, ["T1-FE01"], 0, 0.0, _LazyRapidOCR(), "RAPIDOCR_CROP", "I_SHEET"
+)
+keys = {c["canonicalKey"]: c["rawValue"] for c in verified}
+assert keys.get("car_width_bb") == "2100 BB", verified
+assert keys.get("car_depth_dd") == "1600 DD", verified
+doc.close()
+`;
+    await execFileAsync(pyExe, ['-c', pyScript, pdfPath]);
+  });
 });
 
 describe('GAD-F7 Extraction Gate & REST API (/api/v1/gads/projects/:id/extract)', () => {

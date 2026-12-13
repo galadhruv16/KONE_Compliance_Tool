@@ -273,6 +273,29 @@ def extract_page_structured(
         callout_method,
         sheet_category=sheet_category,
     )
+    min_expected_dims = 4 if sheet_category == "I_SHEET" else 1
+    needs_dim_ocr_fallback = (
+        has_dense_cad_tokens
+        and not full_page_ocr_done
+        and sheet_category in ("I_SHEET", "LAYOUT_A_SHEET", "LAYOUT_B_SHEET", "FLOOR_CHART")
+        and len(dimension_callouts) < min_expected_dims
+    )
+    if needs_dim_ocr_fallback:
+        used_ocr = True
+        full_page_ocr_done = True
+        dim_fallback_bgr = render_crop_bgr(
+            page, (0.0, 0.0, 1.0, 1.0), rotation_deg, skew_deg, scale=2.4, max_side=2600
+        )
+        dim_fallback_tokens = ocr_bgr_dual_orientation(ocr_engine, dim_fallback_bgr)
+        all_tokens.extend(dim_fallback_tokens)
+        callout_method = "RAPIDOCR_CROP"
+        dimension_callouts = extract_dimension_and_hardware_callouts(
+            all_tokens,
+            page_number,
+            default_elevators,
+            callout_method,
+            sheet_category=sheet_category,
+        )
     if sheet_category in ("I_SHEET", "LAYOUT_A_SHEET", "LAYOUT_B_SHEET", "G_SHEET"):
         dimension_callouts = verify_and_recover_page_dimensions(
             page,
@@ -312,7 +335,7 @@ def extract_page_structured(
                 break
         da["nearestCadContext"] = ctx
 
-    if has_dense_cad_tokens and digital_annotations:
+    if has_dense_cad_tokens and (digital_annotations or used_ocr):
         page_method = "HYBRID"
     elif bulk_cad_square:
         page_method = "CAD_ANNOT_TEXT"

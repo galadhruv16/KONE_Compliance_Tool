@@ -70,6 +70,15 @@ export function areSpecValuesEquivalent(
   slParam: GadSpecParamEntry,
   appParam: GadSpecParamEntry
 ): boolean {
+  const isPureSlashPair = (v: string) => /^\d+\s*\/\s*\d+$/.test(v.trim());
+  if (
+    canonKey === 'floors_stops' ||
+    isPureSlashPair(slParam.rawValue) ||
+    isPureSlashPair(appParam.rawValue)
+  ) {
+    const normSlash = (v: string) => normalizeText(v).replace(/\s*\/\s*/g, '/');
+    return normSlash(slParam.rawValue) === normSlash(appParam.rawValue);
+  }
   if (
     slParam.numericValue !== null &&
     appParam.numericValue !== null &&

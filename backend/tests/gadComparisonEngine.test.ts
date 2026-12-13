@@ -2108,6 +2108,135 @@ describe('GAD-F9 Fleet Normalization, 3-Layer Diff & MS2 Gate Engine', () => {
     assert.strictEqual(llRow?.status, 'MATCH');
     assert.strictEqual(travelRow?.status, 'MATCH');
   });
+
+  it('compares floors_stops slash pairs strictly (53/51 vs 53/52 -> MISMATCH; 53 / 52 vs 53/52 -> MATCH)', () => {
+    const slDisc: GadPageDiscovery[] = [
+      makeDiscoveryPage(1, 'G_SHEET', { sheetCode: 'G-1', elevatorIds: ['T1-FE01', 'T1-PE01'] }),
+    ];
+    const appDisc: GadPageDiscovery[] = [
+      makeDiscoveryPage(1, 'G_SHEET', { sheetCode: 'G-1', elevatorIds: ['T1-FE01', 'T1-PE01'] }),
+    ];
+    const mapping: GadProjectMapping = {
+      version: 1,
+      locked: true,
+      generatedAt: new Date().toISOString(),
+      lockedAt: new Date().toISOString(),
+      elevators: [
+        {
+          elevatorId: 'T1-FE01',
+          inSl: true,
+          inApproved: true,
+          status: 'MATCHED',
+          similarToElevatorId: null,
+          notes: '',
+        },
+        {
+          elevatorId: 'T1-PE01',
+          inSl: true,
+          inApproved: true,
+          status: 'MATCHED',
+          similarToElevatorId: null,
+          notes: '',
+        },
+      ],
+      sheetPairs: [
+        {
+          pairId: 'pair-g1',
+          pairKind: 'EXACT_MATCH',
+          sheetCategory: 'G_SHEET',
+          label: 'G-1',
+          slPageNumbers: [1],
+          approvedPageNumbers: [1],
+          coveredElevators: ['T1-FE01', 'T1-PE01'],
+          resolutionStatus: 'CONFIRMED',
+          notes: '',
+        },
+      ],
+    };
+
+    const mkFloors = (lift: string, rawValue: string) => ({
+      parameterName: 'No. of floors/No. of stops',
+      canonicalKey: 'floors_stops',
+      elevatorScope: [lift],
+      rawValue,
+      numericValue: 53,
+      unit: null,
+      sourcePage: 1,
+      sourceRegion: 'SPEC_TABLE' as const,
+      extractionMethod: 'RAPIDOCR_CROP' as const,
+      confidence: 0.9,
+    });
+
+    const extraction: GadProjectExtractionData = {
+      version: 1,
+      mappingVersion: 1,
+      extractedAt: new Date().toISOString(),
+      slPages: [
+        {
+          slot: 'slPdf',
+          pageNumber: 1,
+          sheetCategory: 'G_SHEET',
+          sheetCode: 'G-1',
+          extractionMethod: 'RAPIDOCR_CROP',
+          specParams: [mkFloors('T1-FE01', '53/51'), mkFloors('T1-PE01', '53 / 52')],
+          dimensionCallouts: [],
+          floorCharts: [],
+          digitalAnnotations: [],
+          warnings: [],
+        },
+      ],
+      approvedPages: [
+        {
+          slot: 'approvedPdf',
+          pageNumber: 1,
+          sheetCategory: 'G_SHEET',
+          sheetCode: 'G-1',
+          extractionMethod: 'CAD_ANNOT_TEXT',
+          specParams: [mkFloors('T1-FE01', '53/52'), mkFloors('T1-PE01', '53/52')],
+          dimensionCallouts: [],
+          floorCharts: [],
+          digitalAnnotations: [],
+          warnings: [],
+        },
+      ],
+      summary: {
+        extractedAt: new Date().toISOString(),
+        mappingVersion: 1,
+        slPagesExtracted: 1,
+        approvedPagesExtracted: 1,
+        specParamCount: 4,
+        dimensionCalloutCount: 0,
+        floorChartCount: 0,
+        digitalAnnotationCount: 0,
+      },
+    };
+
+    const res = runDeterministicComparison({
+      mapping,
+      extraction,
+      redlines: null,
+      slDiscovery: slDisc,
+      approvedDiscovery: appDisc,
+    });
+
+    const feFinding = res.findings.find(
+      (f) => f.parameterKey === 'floors_stops' && f.elevatorIds.includes('T1-FE01')
+    );
+    assert.ok(feFinding, '53/51 vs 53/52 must produce SUPPLY_LINE_IMPACT finding');
+    assert.strictEqual(feFinding.classification, 'SUPPLY_LINE_IMPACT');
+    assert.strictEqual(feFinding.slValue, '53/51');
+    assert.strictEqual(feFinding.approvedValue, '53/52');
+    assert.strictEqual(
+      res.findings.some((f) => f.parameterKey === 'floors_stops' && f.elevatorIds.includes('T1-PE01')),
+      false,
+      '53 / 52 vs 53/52 must match without finding'
+    );
+
+    const feTbl = res.elevatorTables?.find((t) => t.elevatorId === 'T1-FE01');
+    const peTbl = res.elevatorTables?.find((t) => t.elevatorId === 'T1-PE01');
+    assert.strictEqual(feTbl?.rows.find((r) => r.parameterKey === 'floors_stops')?.status, 'MISMATCH');
+    assert.strictEqual(peTbl?.rows.find((r) => r.parameterKey === 'floors_stops')?.status, 'MATCH');
+  });
 });
 
 describe('GAD-F9 Comparison REST API (/api/v1/gads/projects/:id/compare)', () => {

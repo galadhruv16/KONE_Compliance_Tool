@@ -450,12 +450,27 @@ def verify_and_recover_page_dimensions(
         if "car_depth_dd" not in existing_keys and txt_up in {"DD", "0D", "D0", "OD"}:
             suspect_boxes.append(("DD", tok))
         if "car_width_bb" not in existing_keys and re.search(
-            r"\b([1-3]\d{3})\s*(?:88|B8|8B)\b", tok.text
+            r"\b([1-3]\d{3})\s*(?:88|B8|8B|日日|BB)\b", tok.text, re.IGNORECASE
         ):
             suspect_boxes.append(("BB", tok))
         if "door_clear_width_ll" not in existing_keys:
             if re.search(r"\b1\d{2}[^\w\s]?\s*L\b|\b\d{3,4}\s*[μu]\b", tok.text, re.IGNORECASE):
                 suspect_boxes.append(("LL", tok))
+
+    if "car_width_bb" not in existing_keys:
+        dbg_centers = [
+            (0.5 * (c["rectNorm"][0] + c["rectNorm"][2]), 0.5 * (c["rectNorm"][1] + c["rectNorm"][3]))
+            for c in callouts
+            if c.get("canonicalKey") in {"car_dbg", "guide_rail_dbg"} and c.get("rectNorm")
+        ]
+        if dbg_centers:
+            for tok in all_tokens:
+                if re.fullmatch(r"([1-3]\d{3})\s+([^\d\s]{1,3}|88|B8|8B)", tok.text.strip()):
+                    if any(
+                        abs(tok.cx - dcx) <= 0.025 and 0.004 <= (tok.cy - dcy) <= 0.045
+                        for dcx, dcy in dbg_centers
+                    ):
+                        suspect_boxes.append(("BB", tok))
 
     if "door_clear_width_ll" not in existing_keys:
         lr_cands = [c for c in callouts if c["canonicalKey"] == "door_raw_width_lr" and c.get("rectNorm")]
@@ -470,6 +485,37 @@ def verify_and_recover_page_dimensions(
                 "RAPIDOCR_CROP",
             )
             suspect_boxes.append(("LL", synth_tok))
+
+    if sheet_category == "I_SHEET" and "car_depth_dd" not in existing_keys:
+        dbg_cands = [
+            c for c in callouts
+            if c["canonicalKey"] in {"car_dbg", "guide_rail_dbg"} and c.get("rectNorm")
+        ]
+        door_cands = [
+            c for c in callouts
+            if c["canonicalKey"] in {"door_raw_width_lr", "door_clear_width_ll"} and c.get("rectNorm")
+        ]
+        added_dd_box = False
+        for dc in dbg_cands:
+            dcx = 0.5 * (dc["rectNorm"][0] + dc["rectNorm"][2])
+            dcy = 0.5 * (dc["rectNorm"][1] + dc["rectNorm"][3])
+            for dr in door_cands:
+                rcx = 0.5 * (dr["rectNorm"][0] + dr["rectNorm"][2])
+                rcy = 0.5 * (dr["rectNorm"][1] + dr["rectNorm"][3])
+                if abs(dcx - rcx) <= 0.045 and (rcy - dcy) >= 0.14:
+                    synth_dd = SpatialToken(
+                        max(0.0, dcx - 0.145),
+                        max(0.0, dcy + 0.06),
+                        max(0.02, dcx - 0.075),
+                        min(1.0, rcy - 0.03),
+                        "DD",
+                        "RAPIDOCR_CROP",
+                    )
+                    suspect_boxes.append(("DD", synth_dd))
+                    added_dd_box = True
+                    break
+            if added_dd_box:
+                break
 
     recovered_tokens: List[SpatialToken] = []
     if ocr_engine is not None:
@@ -514,7 +560,7 @@ def verify_and_recover_page_dimensions(
                 old_keys.add(rk)
         existing_keys = {c["canonicalKey"] for c in callouts}
 
-    # Geometric car-plan stack recovery: if car_width_bb is still missing and "<num> 88"
+    # Geometric car-plan stack recovery: if car_width_bb is still missing and "<num> 88/日日/..."
     # sits directly stacked with a guide-rail DBG callout at matching X-center, recover as BB.
     if "car_width_bb" not in existing_keys:
         dbg_rects = [
@@ -523,6 +569,12 @@ def verify_and_recover_page_dimensions(
             if c.get("canonicalKey") in {"car_dbg", "cwt_dbg", "guide_rail_dbg"}
             and c.get("rectNorm")
         ]
+        car_dbg_vals = [
+            float(c["numericValue"])
+            for c in callouts
+            if c.get("canonicalKey") == "car_dbg" and c.get("numericValue") is not None
+        ]
+        max_car_dbg = max(car_dbg_vals) if car_dbg_vals else None
         if dbg_rects:
             all_scan_toks = all_tokens + recovered_tokens
             lift_anchors_bb = [
@@ -531,11 +583,17 @@ def verify_and_recover_page_dimensions(
                 if expand_lift_token_or_range(t.text)
             ]
             for tok in all_scan_toks:
-                m88 = re.fullmatch(r"([1-3]\d{3})\s+88", tok.text.strip())
+                m88 = re.fullmatch(
+                    r"([1-3]\d{3})\s+(?:88|B8|8B|日日|BB)",
+                    tok.text.strip(),
+                    re.IGNORECASE,
+                )
                 if not m88:
                     continue
                 val_int = int(m88.group(1))
                 if val_int < 800 or val_int > 4000:
+                    continue
+                if max_car_dbg is not None and val_int >= max_car_dbg:
                     continue
                 if any(
                     abs(tok.cx - 0.5 * (dr[0] + dr[2])) <= 0.025

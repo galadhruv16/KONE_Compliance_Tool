@@ -55,7 +55,7 @@ export class PythonSpecExtractionWorker implements SpecExtractionWorker {
     try {
       await fs.writeFile(tmpInputPath, JSON.stringify(input), 'utf8');
       const totalPages = input.slPages.length + input.approvedPages.length;
-      const timeoutMs = Math.min(1_200_000, Math.max(300_000, totalPages * 25_000));
+      const timeoutMs = Math.min(1_800_000, Math.max(600_000, totalPages * 45_000));
       const parsed = await runPythonWorkerJson<SpecExtractRawOutput>(
         this.scriptPath,
         ['--input', tmpInputPath],
