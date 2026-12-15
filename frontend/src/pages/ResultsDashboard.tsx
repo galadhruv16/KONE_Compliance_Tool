@@ -9,7 +9,20 @@ export const ResultsDashboard: React.FC<{
   elevators: ElevatorReportData[];
   onNewComparison: () => void;
   onSwitchMode?: () => void;
-}> = ({ summary, elevators, onNewComparison, onSwitchMode }) => {
+  projectName?: string;
+  projectSubtitle?: string;
+  onBackToWorkspaces?: () => void;
+  recheckLabel?: string;
+}> = ({
+  summary,
+  elevators,
+  onNewComparison,
+  onSwitchMode,
+  projectName,
+  projectSubtitle,
+  onBackToWorkspaces,
+  recheckLabel,
+}) => {
   const [selectedElevatorIdx, setSelectedElevatorIdx] = useState(0);
   const [filterMode, setFilterMode] = useState<'ALL' | 'MATCH' | 'REVIEW'>('ALL');
 
@@ -109,11 +122,20 @@ export const ResultsDashboard: React.FC<{
   return (
     <div style={styles.container}>
       <AppHeader
-        title="Specification Verification Results"
-        subtitle="TDS vs KTOC Compliance Comparison"
+        title={projectName || 'Specification Verification Results'}
+        subtitle={projectSubtitle || 'TDS vs KTOC Compliance Comparison'}
         onSwitchMode={onSwitchMode}
         rightContent={
           <div style={styles.actionRow}>
+            {onBackToWorkspaces && (
+              <button
+                type="button"
+                style={styles.secondaryBtn}
+                onClick={onBackToWorkspaces}
+              >
+                ← All KTOC–TDS Projects
+              </button>
+            )}
             <button
               type="button"
               style={styles.secondaryBtn}
@@ -131,7 +153,7 @@ export const ResultsDashboard: React.FC<{
               style={styles.primaryBtn}
               onClick={onNewComparison}
             >
-              <span>Check Another Project</span>
+              <span>{recheckLabel || 'Check Another Project'}</span>
             </button>
           </div>
         }
@@ -374,6 +396,7 @@ const styles: Record<string, React.CSSProperties> = {
     padding: '8px 16px',
     borderRadius: '6px',
     cursor: 'pointer',
+    whiteSpace: 'nowrap',
   },
   primaryBtn: {
     backgroundColor: '#0055D4',
@@ -384,6 +407,7 @@ const styles: Record<string, React.CSSProperties> = {
     padding: '8px 18px',
     borderRadius: '6px',
     cursor: 'pointer',
+    whiteSpace: 'nowrap',
   },
   kpiRibbon: {
     height: '62px',

@@ -9,7 +9,7 @@ def extract_drawing_and_sheet_code(text_joined: str) -> Tuple[Optional[str], Opt
     (e.g., PRJ-202601-G-1 or KONE_12345_I2), and explicit Sheet No./Code headers.
     """
     drg_pat = re.compile(
-        r"(?:T[- ]?)?-?(\d{7,}-\d{2}-\d{2})-([A-Z1C])-(\d{1,2})\b",
+        r"(?:T[- ]?)?-?(\d{7,}-\d{2}-\d{2})-([A-Z1C8])-(\d{1,2})\b",
         re.IGNORECASE,
     )
     m = drg_pat.search(text_joined)
@@ -24,6 +24,8 @@ def extract_drawing_and_sheet_code(text_joined: str) -> Tuple[Optional[str], Opt
             raw_letter = "I"
         elif raw_letter == "C" and "general" in text_joined.lower():
             raw_letter = "G"
+        elif raw_letter == "8" and "builder" in text_joined.lower():
+            raw_letter = "B"
         sheet_code = f"{raw_letter}-{num}"
         drawing_number = f"T-{core}-{sheet_code}"
         return drawing_number, sheet_code
@@ -123,7 +125,8 @@ def classify_sheet_category(
     if (has_fc_tb or has_fc_title_body or has_fc_table_structure) and (
         "layout for builder" in tb_lower or code_up.startswith("B-")
     ):
-        add_score("FLOOR_CHART", 0.38, "Floor Chart schedule hosted on B-series builder sheet")
+        fc_host_pts = 0.75 if has_fc_table_structure else 0.38
+        add_score("FLOOR_CHART", fc_host_pts, "Floor Chart schedule hosted on B-series builder sheet")
 
     # --- 2. G_SHEET ---
     if "general drawing" in tb_lower or "general arrangement" in tb_lower:

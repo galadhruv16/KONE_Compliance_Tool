@@ -4,7 +4,7 @@ Internal, strictly offline engineering compliance and Milestone 2 (`MS2`) verifi
 
 From the root landing selector (`/` — *"What do you want to do?"*), engineers can launch either active workflow branch:
 
-1. **Branch A — Compare KTOC Document with TDS (`/ktoc-tds`):** Stateless specification checker comparing a Customer Excel Technical Data Sheet (`.xlsx` / `.xls`) against a KONE ERP KTOC order form (`.pdf`).
+1. **Branch A — Compare KTOC Document with TDS (`/ktoc-tds`):** Isolated per-project workspace hub (`backend/ktoc_workspaces/<projectId>/`) comparing a Customer Excel Technical Data Sheet (`.xlsx` / `.xls`) against a KONE ERP KTOC order form (`.pdf`) and persisting uploaded files and comparison reports for immediate review (while keeping stateless `POST /api/v1/compliance/compare` backward-compatible).
 2. **Branch B — Compare GADs (`/gads`):** End-to-end visual and structured comparison between a compiled **Supply-Line Drawing PDF** (VariPDM vector strokes / AutoCAD SHX / text) and a **Customer-Approved Drawing PDF** (native text, Adobe markups, or scanned red-pen PDFs) inside isolated local project workspaces (`backend/workspaces/<projectId>/`).
 3. **Branch C — KTOC ↔ AutoCAD Group PDFs *(Deferred / Future Phase 9)*:** Direct KTOC-to-AutoCAD drawing verification, deferred until Branch B validation is complete.
 
@@ -13,9 +13,10 @@ From the root landing selector (`/` — *"What do you want to do?"*), engineers 
 ## Key Features
 
 ### Branch A — TDS ↔ KTOC Compliance Checker (`/ktoc-tds`)
+- Isolated per-project workspaces (`backend/ktoc_workspaces/<projectId>/`, gitignored) preserving uploaded Excel TDS + KTOC PDF files and saved compliance reports so completed runs open immediately onto the results dashboard.
 - Dynamic multi-elevator sheet/column discovery from arbitrary customer Excel workbooks and KONE KTOC PDFs (`50 MB` upload cap per file, magic-byte validated).
 - Deterministic unit normalization and exact numeric equality checks (rejecting ranges, ambiguous aliases, and unverified units into `REVIEW_REQUIRED` / `NOT_COMPARABLE`).
-- Offline alias resolution (`MockGroqProvider` deterministic token normalizer — zero external LLM/API calls) and CSV discrepancy export with Excel cell and PDF page/column provenance.
+- Offline alias resolution (`MockGroqProvider` deterministic token normalizer — zero external LLM/API calls) and printable/PDF report dashboard with Excel cell and PDF page/column provenance.
 
 ### Branch B — Compare GADs Workspace Pipeline (`/gads`)
 1. **Isolated Workspaces & Dual PDF Ingestion (`100 MB`/file):** Per-project local directories (`files/`, `pages/`, `crops/`, `reports/`) storing state cleanly without an external database server.
@@ -40,7 +41,7 @@ From the root landing selector (`/` — *"What do you want to do?"*), engineers 
 
 - **100% Local & CPU-Only Offline Execution:** Zero external LLM, cloud OCR, or network API calls (`OfflineRapidOcrVisionReader`, offline `MockGroqProvider`). Designed to run cleanly on standard CPU-only workstations.
 - **Fail-Loudly Safety Policy:** Ambiguous mappings, failed OCR, unmatched drawings, or unmapped parameter changes never auto-clear as matches; they block under `REVIEW_REQUIRED` / `REQUIRES_ENGINEERING_REVIEW`.
-- **Private Data Exclusion:** Local engineering docs (`Docs/`), project workspaces (`backend/workspaces/`), uploaded files (`uploads/`), `.env*` secrets, and `.pdf`/`.xlsx`/`.csv`/`.pptx`/`.dwg` fixtures are gitignored and never tracked in version control.
+- **Private Data Exclusion:** Local engineering docs (`Docs/`), project workspaces (`backend/workspaces/`, `backend/ktoc_workspaces/`), uploaded files (`uploads/`), `.env*` secrets, and `.pdf`/`.xlsx`/`.csv`/`.pptx`/`.dwg` fixtures are gitignored and never tracked in version control.
 
 ---
 
@@ -79,26 +80,29 @@ KONE_Compliance_Tool/
 │   │   ├── routes/                  # health.routes.ts, compliance.routes.ts, gadWorkspaces.routes.ts
 │   │   ├── controllers/
 │   │   │   ├── compliance.controller.ts
+│   │   │   ├── complianceWorkspaces.controller.ts
 │   │   │   ├── gadWorkspaces.controller.ts  # Controller barrel
 │   │   │   └── gads/                # Modular REST handlers, Zod schemas & error mappers
 │   │   ├── engine/ / parsers/       # Branch A Excel/PDF parsers & deterministic compliance engine
-│   │   └── services/gads/
-│   │       ├── rulePack.ts          # Zod-validated singleton loader for gad-rules.v1.json
-│   │       ├── workspace/           # Atomic persistence, project mutexes & stage orchestrators
-│   │       ├── comparison/          # MS2 classifier, actionSummaryBuilder, spec/elevator-table/floor-chart/coverage diff modules
-│   │       ├── workspace.store.ts / comparisonEngine.service.ts  # Service facades
-│   │       └── ...                  # Mapping proposal, triage, workers & checklist export
-│   └── tests/                       # Node test suite (16 test files / 21 suites / 93 tests)
+│   │   └── services/
+│   │       ├── compliance/          # Branch A isolated workspace store (backend/ktoc_workspaces/)
+│   │       └── gads/
+│   │           ├── rulePack.ts      # Zod-validated singleton loader for gad-rules.v1.json
+│   │           ├── workspace/       # Atomic persistence, project mutexes & stage orchestrators
+│   │           ├── comparison/      # MS2 classifier, actionSummaryBuilder, spec/elevator-table/floor-chart/coverage diff modules
+│   │           ├── workspace.store.ts / comparisonEngine.service.ts  # Service facades
+│   │           └── ...              # Mapping proposal, triage, workers & checklist export
+│   └── tests/                       # Node test suite (17 test files / 22 suites / 99 tests)
 └── frontend/
     └── src/
-        ├── App.tsx                  # Client routes: /, /gads, /gads/projects/:id, /ktoc-tds
+        ├── App.tsx                  # Client routes: /, /gads, /gads/projects/:id, /ktoc-tds, /ktoc-tds/projects/:id
         ├── constants/               # gadLabels.ts (stage, verdict, category & sub-view labels)
         ├── utils/                   # formatters.ts, actionSummaryEmail.ts (grouping & SL email formatter)
         ├── types/                   # Canonical frontend GAD & KTOC/TDS types
         ├── hooks/                   # useGadProjectWorkspace.ts (workspace actions & race guards)
-        ├── services/                # apiClient.ts & gadApi.ts
+        ├── services/                # apiClient.ts, complianceApi.ts & gadApi.ts
         ├── pages/                   # ModeSelectorPage, GadWorkspacesPage, GadProjectDetailPage,
-        │                            # LandingPage, ResultsDashboard
+        │                            # KtocTdsWorkspacesPage, KtocTdsProjectDetailPage, LandingPage, ResultsDashboard
         └── components/
             ├── common/              # AppHeader, ProcessingModal, HighResProofViewerModal
             └── gads/
@@ -166,7 +170,9 @@ npm run eval:corpus
 | Method & Path | Purpose |
 |---|---|
 | `GET /api/v1/health` | Service health check & correlation ID verification |
-| `POST /api/v1/compliance/compare` | **Branch A:** Compare `tdsFile` (`.xlsx`/`.xls`) vs. `ktocFile` (`.pdf`) |
+| `POST /api/v1/compliance/compare` | **Branch A (Stateless):** Compare `tdsFile` (`.xlsx`/`.xls`) vs. `ktocFile` (`.pdf`) |
+| `GET/POST/DELETE /api/v1/compliance/projects` | **Branch A:** Create, list, fetch (`/:id`), or delete isolated KTOC–TDS workspaces |
+| `POST /api/v1/compliance/projects/:id/compare` | **Branch A:** Upload/reuse `tdsFile` & `ktocFile`, run comparison, and persist `report.json` |
 | `GET/POST/DELETE /api/v1/gads/projects` | **Branch B:** Create, list, fetch, or delete isolated GAD workspaces |
 | `POST /api/v1/gads/projects/:id/files` | Upload `slPdf` & `approvedPdf` compiled PDFs and run PyMuPDF inventory |
 | `POST /api/v1/gads/projects/:id/triage` | Auto-rotate/deskew scans and classify admin pages vs. CAD sheets |
@@ -199,6 +205,6 @@ npm run eval:corpus
 ## Verification Status
 
 - **`npm run build`:** Backend TypeScript (`tsc`) and Frontend (`tsc -b && vite build`) pass cleanly.
-- **`npm test`:** **`93 / 93` tests passing across `21 / 21` suites** in `16` test files (`fail 0`, `skipped 0`), covering Branch A (`TDS ↔ KTOC`) and hardened Branch B (`Compare GADs` V2, centralized rule pack, 4-way triage, tiled OCR, MS2 safety checks & generalization stress suite).
+- **`npm test`:** **`99 / 99` tests passing across `22 / 22` suites** in `17` test files (`fail 0`, `skipped 0`), covering Branch A (`TDS ↔ KTOC` stateless + workspaces) and hardened Branch B (`Compare GADs` V2, centralized rule pack, 4-way triage, tiled OCR, MS2 safety checks & generalization stress suite).
 - **`npm run eval:corpus`:** Local corpus evaluation harness (`backend/scripts/evalCorpus.ts`) computes `FMR`, `Discrepancy Recall`, `Missing Rate`, `Verification Burden`, `Sheet Class Accuracy`, and runtime (exits `0` gracefully when no local `eval_corpus/` folder is present).
 - **Development Log:** See [`CHANGELOG.md`](CHANGELOG.md) for the complete chronological change history.

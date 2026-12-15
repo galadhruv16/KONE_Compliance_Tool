@@ -9,7 +9,7 @@ os.environ.setdefault("OMP_NUM_THREADS", "2")
 import fitz  # PyMuPDF  # noqa: E402
 import numpy as np  # noqa: E402
 
-from pdf_utils import create_rapidocr  # noqa: E402
+from pdf_utils import create_rapidocr, extract_slot_lift_ids  # noqa: E402
 
 from discovery.classifiers import (
     classify_sheet_category,
@@ -20,6 +20,7 @@ from discovery.classifiers import (
 from discovery.equipment import (
     collect_trusted_slot_lift_vocab,
     extract_equipment_and_towers,
+    extract_sap_equipment_numbers,
     extract_similar_to_and_exceptions,
 )
 from discovery.ocr_regions import (
@@ -55,6 +56,8 @@ def discover_pages(spec_path: Path) -> Dict[str, Any]:
     try:
         pass1_records: List[Dict[str, Any]] = []
         project_lift_vocab: Set[str] = set()
+        sap_to_lift_alias: Dict[str, str] = {}
+        all_packet_sap_nums: Set[str] = set()
 
         # Pass 1: Extract text/annotations, classify pages, and build the project-wide
         # lift identifier vocabulary from trusted structural slots across all sheets.
@@ -166,6 +169,19 @@ def discover_pages(spec_path: Path) -> Dict[str, Any]:
                 spec_hdr_lines = ocr_crop(engine, spec_hdr_crop)
 
             prelim_similar_rules, _ = extract_similar_to_and_exceptions(all_joined)
+            page_sap_nums = (
+                extract_sap_equipment_numbers(tb_lines)
+                or extract_sap_equipment_numbers(panel_lines)
+                or extract_sap_equipment_numbers(all_lines)
+            )
+            all_packet_sap_nums.update(page_sap_nums)
+            if sheet_cat == "G_SHEET" and page_sap_nums:
+                spec_src_lines = top_lines if use_native_only else spec_hdr_lines
+                spec_lifts = extract_slot_lift_ids(" ".join(spec_src_lines))
+                if spec_lifts and len(spec_lifts) == len(page_sap_nums):
+                    for sap, lift in zip(page_sap_nums, spec_lifts):
+                        sap_to_lift_alias[sap] = lift
+
             project_lift_vocab.update(
                 collect_trusted_slot_lift_vocab(
                     sheet_category=sheet_cat,
@@ -197,9 +213,21 @@ def discover_pages(spec_path: Path) -> Dict[str, Any]:
                 }
             )
 
+        # Prune bare tower/suffix fragments when prefixed IDs (e.g. T4-PE04) exist in project_lift_vocab.
+        prefixed_towers = {t.split("-", 1)[0] for t in project_lift_vocab if "-" in t}
+        prefixed_tails = {t.split("-", 1)[1] for t in project_lift_vocab if "-" in t}
+        project_lift_vocab = {
+            t
+            for t in project_lift_vocab
+            if "-" in t or (t not in prefixed_towers and t not in prefixed_tails)
+        }
+        if not sap_to_lift_alias and len(all_packet_sap_nums) == 1 and len(project_lift_vocab) == 1:
+            sap_to_lift_alias[next(iter(all_packet_sap_nums))] = next(iter(project_lift_vocab))
+
         # Pass 2: Resolve per-page lift ownership and Similar To rules using project_lift_vocab.
         discovered: List[Dict[str, Any]] = []
         vocab_arg: Optional[Set[str]] = project_lift_vocab if project_lift_vocab else None
+        alias_arg: Optional[Dict[str, str]] = sap_to_lift_alias if sap_to_lift_alias else None
         for rec in pass1_records:
             sheet_cat = rec["sheetCategory"]
             tb_lines = rec["tb_lines"]
@@ -224,6 +252,7 @@ def discover_pages(spec_path: Path) -> Dict[str, Any]:
                 mid_lines=mid_lines,
                 top_lines=top_lines,
                 project_lift_vocab=vocab_arg,
+                sap_to_lift_alias=alias_arg,
             )
             if sheet_cat == "G_SHEET" and spec_hdr_lines:
                 equipment_raw2, tower_tags2, elevator_ids2, contract2 = extract_equipment_and_towers(
@@ -236,6 +265,7 @@ def discover_pages(spec_path: Path) -> Dict[str, Any]:
                     mid_lines=[],
                     top_lines=spec_hdr_lines,
                     project_lift_vocab=vocab_arg,
+                    sap_to_lift_alias=alias_arg,
                 )
                 if elevator_ids2:
                     equipment_raw = equipment_raw2 or equipment_raw

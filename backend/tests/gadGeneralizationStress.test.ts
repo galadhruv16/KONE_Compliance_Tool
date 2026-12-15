@@ -1017,4 +1017,118 @@ print(json.dumps({"ok": True}))
     assert.ok(csv.includes('RULE_PACK_VERSION'));
     assert.ok(csv.includes(getRulePack().version));
   });
+
+  it('9. prunes prefixed tower fragments, stops trusted slot vocab at FL ref/Issue Pa9, aliases SAP IDs, and classifies B-sheet Floor Charts', async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'kone-gh9-sap-fc-'));
+    tempRoots.push(tmpDir);
+    const pyExe = await resolvePythonExecutable();
+    const pythonDir = path.resolve(__dirname, '../python');
+
+    // Unit checks for extract_slot_lift_ids, collect_trusted_slot_lift_vocab, and B-2 Floor Chart classification
+    const unitScript = [
+      'import json, sys',
+      `sys.path.insert(0, ${JSON.stringify(pythonDir)})`,
+      'from pdf_utils import extract_slot_lift_ids',
+      'from discovery.equipment import collect_trusted_slot_lift_vocab, extract_equipment_and_towers',
+      'from discovery.classifiers import classify_sheet_category, extract_drawing_and_sheet_code',
+      'slot_ids = extract_slot_lift_ids("TECHNICAL SPECIFICATION FOR ELEVATOR T4-PE04")',
+      'tb_lines = ["Equpment number(s)", "46261723", "FL ref, number", "Drg no", "Issue Pa9"]',
+      'vocab = sorted(collect_trusted_slot_lift_vocab("LAYOUT_A_SHEET", tb_lines, [], [], [], [], []))',
+      '_, _, unknown_lifts, _ = extract_equipment_and_towers([], [], [], fallback_filename="T4 PE4 Approved.pdf", sheet_category="UNKNOWN_NEEDS_REVIEW", project_lift_vocab={"T4-PE04"})',
+      'drg, code = extract_drawing_and_sheet_code("LAYOUT FOR BUILDER\\nT-000940925-10-20-8-2")',
+      'fc_cat, fc_conf, _ = classify_sheet_category(',
+      '    "LAYOUT FOR BUILDER\\nEquipment number(s)\\nT4-PE04",',
+      '    "1 2 3 4 5",',
+      '    "Floor NO\\nFloor Mark\\nFloor Distance (mm)\\nKDS330\\nVIEW FROM LANDING\\nFOR LANDING CALL",',
+      '    code,',
+      ')',
+      'print(json.dumps({"slotIds": slot_ids, "vocab": vocab, "unknownLifts": unknown_lifts, "drg": drg, "code": code, "fcCat": fc_cat, "fcConf": fc_conf}))',
+    ].join('\n');
+
+    const { stdout } = await execFileAsync(pyExe, ['-c', unitScript], { timeout: 30000, windowsHide: true });
+    const unitData = JSON.parse(stdout.trim()) as {
+      slotIds: string[];
+      vocab: string[];
+      unknownLifts: string[];
+      drg: string | null;
+      code: string | null;
+      fcCat: string;
+      fcConf: number;
+    };
+    assert.deepStrictEqual(unitData.slotIds, ['T4-PE04']);
+    assert.deepStrictEqual(unitData.vocab, []);
+    assert.deepStrictEqual(unitData.unknownLifts, []);
+    assert.strictEqual(unitData.code, 'B-2');
+    assert.strictEqual(unitData.fcCat, 'FLOOR_CHART');
+    assert.ok(unitData.fcConf >= 0.9);
+
+    // End-to-end synthetic multi-page VariPDM-like PDF: G-1 has T4-PE04 + SAP 46261723; I-1 & B-2 have SAP 46261723 only
+    const pdfPath = path.join(tmpDir, 'sap_alias_floor_chart.pdf');
+    const buildPdfScript = `
+import fitz
+doc = fitz.open()
+
+# Page 1: G-1 (G-sheet header has T4-PE04, TB has SAP 46261723)
+p1 = doc.new_page(width=1190, height=842)
+p1.draw_rect(fitz.Rect(24, 24, 1166, 818), width=2)
+p1.draw_rect(fitz.Rect(830, 650, 1166, 818), width=1.5)
+p1.insert_text((45, 58), "TECHNICAL SPECIFICATION FOR ELEVATOR", fontsize=14)
+p1.insert_text((260, 58), "T4-PE04", fontsize=14)
+p1.insert_text((45, 92), "Safety code  EN81-20:2020", fontsize=12)
+p1.insert_text((45, 118), "Rated load   1972 kg", fontsize=12)
+p1.insert_text((850, 690), "GENERAL DRAWING", fontsize=13)
+p1.insert_text((850, 725), "Equipment number(s)", fontsize=11)
+p1.insert_text((850, 750), "46261723", fontsize=12)
+p1.insert_text((850, 785), "T-0009440925-15-10-G-1", fontsize=11)
+
+# Page 2: I-1 (SAP 46261723 in title block + view caption)
+p2 = doc.new_page(width=1190, height=842)
+p2.draw_rect(fitz.Rect(24, 24, 1166, 818), width=2)
+p2.draw_rect(fitz.Rect(830, 650, 1166, 818), width=1.5)
+p2.insert_text((180, 320), "CAR AND SHAFT PLAN: 46261723", fontsize=14)
+p2.insert_text((180, 520), "MACHINE ROOM PLAN: 46261723", fontsize=14)
+p2.insert_text((850, 690), "INSTALLATION LAYOUT", fontsize=13)
+p2.insert_text((850, 725), "Equipment number(s)", fontsize=11)
+p2.insert_text((850, 750), "46261723", fontsize=12)
+p2.insert_text((850, 785), "T-0009440925-15-10-I-1", fontsize=11)
+
+# Page 3: B-2 with Floor Chart table + Landing Opening views (SAP 46261723 in TB)
+p3 = doc.new_page(width=1190, height=842)
+p3.draw_rect(fitz.Rect(24, 24, 1166, 818), width=2)
+p3.draw_rect(fitz.Rect(830, 650, 1166, 818), width=1.5)
+p3.insert_text((120, 420), "VIEW FROM LANDING, FLOOR G, Side A STRUCTURAL OPENING", fontsize=13)
+p3.insert_text((120, 600), "FOR LANDING CALL FLOOR G, Side A", fontsize=13)
+p3.insert_text((860, 120), "KDS330", fontsize=12)
+p3.insert_text((950, 120), "Floor NO  Floor Mark  Floor Distance (mm)", fontsize=12)
+p3.insert_text((950, 155), "1  G  4100", fontsize=12)
+p3.insert_text((950, 185), "2  1  3050", fontsize=12)
+p3.insert_text((850, 690), "LAYOUT FOR BUILDER", fontsize=13)
+p3.insert_text((850, 725), "Equipment number(s)", fontsize=11)
+p3.insert_text((850, 750), "46261723", fontsize=12)
+p3.insert_text((850, 785), "T-0009440925-15-10-B-2", fontsize=11)
+
+doc.save(${JSON.stringify(pdfPath)})
+doc.close()
+`;
+    await execFileAsync(pyExe, ['-c', buildPdfScript], { timeout: 45000, windowsHide: true });
+
+    const discWorker = new PythonSheetDiscoveryWorker();
+    const discovered = await discWorker.discoverPages({
+      pdfPath,
+      originalName: 'T4 PE4 SL.pdf',
+      pages: [
+        { pageNumber: 1, rotationDeg: 0, skewDeg: 0 },
+        { pageNumber: 2, rotationDeg: 0, skewDeg: 0 },
+        { pageNumber: 3, rotationDeg: 0, skewDeg: 0 },
+      ],
+    });
+    assert.strictEqual(discovered.length, 3);
+    assert.strictEqual(discovered[0]!.sheetCategory, 'G_SHEET');
+    assert.strictEqual(discovered[1]!.sheetCategory, 'I_SHEET');
+    assert.strictEqual(discovered[2]!.sheetCategory, 'FLOOR_CHART');
+    assert.strictEqual(discovered[2]!.sheetCode, 'B-2 (Floor Chart)');
+    for (const pg of discovered) {
+      assert.deepStrictEqual(pg.elevatorIds, ['T4-PE04']);
+    }
+  });
 });

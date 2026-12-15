@@ -248,11 +248,11 @@ _SLOT_SHORT_RE = re.compile(
     r"(?<![A-Za-z0-9-])([A-Z]\d{1,2})(?![A-Za-z0-9-])"
 )
 _SLOT_PREFIXED_NUM_RE = re.compile(
-    r"\b(?:LIFT|ELEV)\s*[-]?\s*(\d{1,2})\b",
+    r"\b(?:LIFT|ELEV)\s*[-]?\s*(\d{1,2})(?![A-Za-z0-9-])",
     re.IGNORECASE,
 )
 _SLOT_PREFIXED_CODE_RE = re.compile(
-    r"\b(?:LIFT|ELEVATOR)\s*[-#:]?\s*([A-Z]\d{1,2})\b",
+    r"\b(?:LIFT|ELEVATOR)\s*[-#:]?\s*([A-Z]\d{1,2})(?![A-Za-z0-9-])",
     re.IGNORECASE,
 )
 
@@ -286,12 +286,15 @@ def extract_slot_lift_ids(raw_text: str) -> List[str]:
 
     existing_upper = {item.upper() for item in found}
     prefixed_suffixes = {item.split("-", 1)[1].upper() for item in found if "-" in item}
+    prefixed_towers = {item.split("-", 1)[0].upper() for item in found if "-" in item}
 
     def _add(tok: str) -> None:
         up = tok.strip().upper()
-        if not up or up in existing_upper or up in prefixed_suffixes:
+        if not up or up in existing_upper or up in prefixed_suffixes or up in prefixed_towers:
             return
-        if "-" not in up and any(item.endswith("-" + up) for item in existing_upper):
+        if "-" not in up and any(
+            item.endswith("-" + up) or item.startswith(up + "-") for item in existing_upper
+        ):
             return
         existing_upper.add(up)
         found.append(up)
@@ -321,8 +324,13 @@ def extract_slot_lift_ids(raw_text: str) -> List[str]:
             continue
         _add(tok)
 
-    prefixed_after = {item.split("-", 1)[1] for item in found if "-" in item}
-    return [item for item in found if "-" in item or item not in prefixed_after]
+    prefixed_after_suffixes = {item.split("-", 1)[1] for item in found if "-" in item}
+    prefixed_after_towers = {item.split("-", 1)[0] for item in found if "-" in item}
+    return [
+        item
+        for item in found
+        if "-" in item or (item not in prefixed_after_suffixes and item not in prefixed_after_towers)
+    ]
 
 
 def rotate_bgr_clockwise(img: np.ndarray, deg: int) -> np.ndarray:

@@ -120,6 +120,37 @@ def _extract_word_line_crops_bgr(gray_upright: np.ndarray, max_crops: int = 16) 
     return crops
 
 
+_TB_ORIENTATION_KEYWORDS = (
+    "kone",
+    "drawing",
+    "layout",
+    "general",
+    "install",
+    "builder",
+    "authority",
+    "equipment",
+    "project",
+    "version",
+    "date",
+    "scale",
+    "sheet",
+    "elevator",
+    "lift",
+    "floor",
+)
+
+
+def _count_tb_orientation_hits(ocr_engine: Any, gray_img: np.ndarray) -> int:
+    uh, uw = gray_img.shape[:2]
+    roi = gray_img[int(uh * 0.72) :, int(uw * 0.62) :]
+    if roi.size == 0:
+        return 0
+    out = ocr_engine(cv2.cvtColor(roi, cv2.COLOR_GRAY2BGR))
+    txts = getattr(out, "txts", None) or []
+    joined = " ".join(str(t).lower() for t in txts)
+    return sum(1 for kw in _TB_ORIENTATION_KEYWORDS if kw in joined)
+
+
 def detect_coarse_rotation_deg(
     gray: np.ndarray,
     pdf_rotation_deg: int,
@@ -224,10 +255,30 @@ def detect_coarse_rotation_deg(
                     cls_0_votes += 1
 
         valid_cls_votes = cls_0_votes + cls_180_votes
-        if valid_cls_votes > 0 and (
-            cls_180_votes >= max(2, int(0.65 * valid_cls_votes))
-            or (cls_180_votes > cls_0_votes and tl_density >= max(0.002, br_density * 1.4))
-        ):
+        _, has_tb_0 = detect_cad_frame_and_title_block(upright_cand)
+        upright_180 = rotate_bgr_clockwise(upright_cand, 180)
+        _, has_tb_180 = detect_cad_frame_and_title_block(upright_180)
+
+        should_flip_180 = False
+        if valid_cls_votes > 0:
+            if has_tb_0 and not has_tb_180:
+                should_flip_180 = valid_cls_votes >= 6 and cls_180_votes >= int(0.85 * valid_cls_votes)
+            elif br_density > tl_density:
+                should_flip_180 = cls_180_votes >= max(4, int(0.75 * valid_cls_votes))
+            else:
+                should_flip_180 = (
+                    cls_180_votes >= max(2, int(0.65 * valid_cls_votes))
+                    or (cls_180_votes > cls_0_votes and tl_density >= max(0.002, br_density * 1.4))
+                )
+
+        if should_flip_180 and has_tb_0:
+            ocr_engine = _get_triage_ocr_engine()
+            hits_0 = _count_tb_orientation_hits(ocr_engine, upright_cand)
+            hits_180 = _count_tb_orientation_hits(ocr_engine, upright_180)
+            if hits_0 > hits_180:
+                should_flip_180 = False
+
+        if should_flip_180:
             cand_deg = (cand_deg + 180) % 360
             reasons.append("Text-orientation classifier detected 180° inversion; flipped upright")
 

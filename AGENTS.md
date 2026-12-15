@@ -29,9 +29,9 @@ Before inspecting, modifying, or designing any feature, you **MUST** read the wo
 
 This repository is a strictly local/offline modular monolith supporting two active workflows (`DEC-012`):
 
-- **Branch A — Compare KTOC Document with TDS (`/ktoc-tds`, Stateless per `DEC-003`):**
-  - Compares a Customer Excel TDS (`.xlsx`/`.xls`) against a KONE ERP KTOC PDF (`.pdf`) via `POST /api/v1/compliance/compare`.
-  - Uses deterministic parameter mapping, unit conversion, exact normalized numeric equality, offline elevator alias resolution (`MockGroqProvider`), and CSV report export.
+- **Branch A — Compare KTOC Document with TDS (`/ktoc-tds`, Isolated Workspaces per `DEC-017` + Stateless `/compare`):**
+  - Compares a Customer Excel TDS (`.xlsx`/`.xls`) against a KONE ERP KTOC PDF (`.pdf`) inside isolated local project workspaces at `backend/ktoc_workspaces/<projectId>/` (`GET/POST/DELETE /api/v1/compliance/projects`, `POST /api/v1/compliance/projects/:id/compare`), while preserving stateless `POST /api/v1/compliance/compare` for backward compatibility.
+  - Uses deterministic parameter mapping, unit conversion, exact normalized numeric equality, offline elevator alias resolution (`MockGroqProvider`), and persisted report dashboards.
 - **Branch B — Compare GADs (`/gads`, Isolated Project Workspaces per `DEC-012`):**
   - Compares two compiled multi-page PDFs (Supply-Line VariPDM PDF vs. Customer-Approved red-pen/scanned PDF) stored inside isolated per-project folders at `backend/workspaces/<projectId>/`.
   - **Pipeline stages:**
@@ -64,7 +64,7 @@ npm start            # Auto-provisions setup if needed, builds, and launches bac
 npm run dev          # Starts backend + Vite dev frontend concurrently
 npm run setup        # Installs npm dependencies + provisions backend/python/.venv + caches English RapidOCR ONNX model
 npm run build        # Type-checks and builds backend (tsc) and frontend (tsc -b && vite build)
-npm test             # Runs backend automated tests (16 test files / 21 suites / 93 tests)
+npm test             # Runs backend automated tests (17 test files / 22 suites / 99 tests)
 npm run eval:corpus  # Benchmarks offline accuracy/metrics against eval_corpus/ (or --corpus <dir>)
 ```
 
@@ -82,7 +82,7 @@ npm run eval:corpus  # Benchmarks offline accuracy/metrics against eval_corpus/ 
 2. **Never Track Private Docs, Uploads, Workspaces, or Secrets in Git:**
    - The following must **ALWAYS** remain gitignored and excluded from Git commits/pushes:
      - `Docs/` and `docs/` (private documentation, reference PDFs/PPTX)
-     - `uploads/`, `backend/uploads/`, `drawings/`, `workspaces/`, `backend/workspaces/`, `eval_corpus/`, `test_fixtures/`, `reports/`
+     - `uploads/`, `backend/uploads/`, `drawings/`, `workspaces/`, `backend/workspaces/`, `ktoc_workspaces/`, `backend/ktoc_workspaces/`, `eval_corpus/`, `test_fixtures/`, `reports/`
      - `.env`, `.env.*`, `backend/.env*`, `frontend/.env*` (only `.env.example` templates are tracked)
      - `.pdf`, `.xlsx`, `.xls`, `.xlsm`, `.csv`, `.docx`, `.dwg`, `.dxf`, `.pptx`, `.ppt`, `.zip`
    - Before every commit or push, verify `git status -s` and `git ls-files` contain **zero** private files, uploads, `Docs/` entries, or credentials.

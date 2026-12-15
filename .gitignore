@@ -64,6 +64,8 @@ backend/uploads/
 drawings/
 workspaces/
 backend/workspaces/
+ktoc_workspaces/
+backend/ktoc_workspaces/
 eval_corpus/
 reports/
 *.pdf

@@ -123,19 +123,19 @@ export const ModeSelectorPage: React.FC<ModeSelectorPageProps> = ({
                     <line x1="8" y1="17" x2="16" y2="17" />
                   </svg>
                 </div>
-                <span style={styles.tagNeutral}>Specification Check</span>
+                <span style={styles.tagBlue}>Project Workspaces</span>
               </div>
 
               <div style={styles.cardContent}>
                 <h2 style={styles.cardTitle}>Compare KTOC Document with TDS</h2>
                 <p style={styles.cardDesc}>
-                  Compare a customer Excel Technical Data Sheet against a KONE KTOC order form PDF
-                  to spot specification mismatches per elevator.
+                  Create a project workspace, upload a customer Excel Technical Data Sheet and KONE
+                  KTOC order form PDF, and save specification comparison results per elevator.
                 </p>
               </div>
 
               <div style={styles.cardFooter}>
-                <span style={styles.cardInputHint}>Excel TDS + KTOC PDF</span>
+                <span style={styles.cardInputHint}>Excel TDS + KTOC PDF • Saved Results</span>
                 <span style={styles.cardCta}>
                   <span>Open TDS–KTOC</span>
                   <svg

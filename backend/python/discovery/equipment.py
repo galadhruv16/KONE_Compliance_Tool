@@ -1,7 +1,102 @@
 import re
 from typing import Any, Dict, List, Optional, Set, Tuple
 
-from pdf_utils import expand_lift_token_or_range, extract_slot_lift_ids
+from pdf_utils import _NON_LIFT_PREFIX_PAT, expand_lift_token_or_range, extract_slot_lift_ids
+
+
+_EQUIP_NUM_LABEL_RE = re.compile(
+    r"equ[iprnuaewlm]{0,6}(?:m[aeo](?:nt|m|n|t)|rnent)\s*[nmr]um[bpoe]",
+    re.IGNORECASE,
+)
+_SLOT_STOP_KEYWORDS = (
+    "fl ref",
+    "fl. ref",
+    "fl rel",
+    "fl. rel",
+    "f. rel",
+    "drg",
+    "dng",
+    "0xg",
+    "drawing",
+    "issue",
+    "imue",
+    "page",
+    "poge",
+    "pa9",
+    "cust",
+    "camos",
+    "tender",
+    "all the items",
+    "rated",
+    "safety code",
+    "actual",
+    "minimum",
+    "maximum reaction",
+    "load",
+    "kn",
+    "guide rail force",
+)
+_SAP_EQUIP_NUM_RE = re.compile(r"(?<![A-Za-z0-9-])(\d{7,10})(?![A-Za-z0-9-])")
+_VIEW_CAPTION_SAP_RE = re.compile(
+    r"(?:machine room plan|car and shaft plan|plumbing|guides|forces on pit|refuge space|for landing call|view from|dividing beam|accessories|roping)[^:\n]*:\s*(\d{7,10})\b",
+    re.IGNORECASE,
+)
+_DRG_NUMBER_LINE_RE = re.compile(r"T[-−]\d|-\d{2}-", re.IGNORECASE)
+
+
+def _slice_until_slot_stop(lines: List[str], start_idx: int, max_len: int = 6) -> List[str]:
+    sliced: List[str] = [lines[start_idx]]
+    end_idx = min(len(lines), start_idx + max_len)
+    for j in range(start_idx + 1, end_idx):
+        low = lines[j].lower()
+        if any(stop in low for stop in _SLOT_STOP_KEYWORDS):
+            break
+        sliced.append(lines[j])
+    return sliced
+
+
+def _dedupe_prefixed_lifts(items: List[str]) -> List[str]:
+    prefixed_tails = {lid.split("-", 1)[1] for lid in items if "-" in lid}
+    prefixed_towers = {lid.split("-", 1)[0] for lid in items if "-" in lid}
+    return [
+        lid
+        for lid in items
+        if "-" in lid or (lid not in prefixed_tails and lid not in prefixed_towers)
+    ]
+
+
+def extract_sap_equipment_numbers(lines_src: List[str]) -> List[str]:
+    """
+    Extract 7-10 digit SAP numeric equipment IDs (e.g., 46261723) from Equipment Number
+    title-block slots or explicit view captions while skipping drawing numbers and pin codes.
+    """
+    found: List[str] = []
+
+    def _add_sap(val: str) -> None:
+        if val not in found:
+            found.append(val)
+
+    for idx, line in enumerate(lines_src):
+        m_lbl = _EQUIP_NUM_LABEL_RE.search(line)
+        if m_lbl:
+            after_lbl = re.sub(
+                r"^[a-z]*(?:\([a-z0-9]?\))?\s*[:|-]*",
+                "",
+                line[m_lbl.end() :],
+                flags=re.IGNORECASE,
+            )
+            segments = [after_lbl] + _slice_until_slot_stop(lines_src, idx, 6)[1:]
+            for seg in segments:
+                if not seg or _DRG_NUMBER_LINE_RE.search(seg):
+                    continue
+                for m_num in _SAP_EQUIP_NUM_RE.finditer(seg):
+                    _add_sap(m_num.group(1))
+
+        m_view = _VIEW_CAPTION_SAP_RE.search(line)
+        if m_view and not _DRG_NUMBER_LINE_RE.search(line):
+            _add_sap(m_view.group(1))
+
+    return found
 
 
 def _match_vocab_tokens(text: str, project_lift_vocab: Optional[Set[str]]) -> List[str]:
@@ -125,20 +220,25 @@ def _extract_scoped_lift_candidates(
     top_lines: List[str],
     similar_rules: List[Dict[str, Any]],
     project_lift_vocab: Optional[Set[str]] = None,
+    sap_to_lift_alias: Optional[Dict[str, str]] = None,
 ) -> Tuple[Optional[str], List[str]]:
     """
     Extract lift ownership strictly from explicit per-sheet / per-table headers rather
     than the bottom-right contract title block (which repeats all contract lifts on single-lift sheets).
     """
     scoped_texts: List[str] = []
+    panel_slot_re = re.compile(
+        rf"(?:for\s*elevator|{_EQUIP_NUM_LABEL_RE.pattern}|headroom\s*&\s*pit|floor\s*chart)",
+        re.I,
+    )
     for idx, line in enumerate(panel_lines):
-        if re.search(r"(?:for\s*elevator|equ[iprnuaewlm]*m[aeo]nt\s*numb|headroom\s*&\s*pit|floor\s*chart)", line, re.I):
-            scoped_texts.append(" ".join(panel_lines[idx : min(len(panel_lines), idx + 5)]))
+        if panel_slot_re.search(line):
+            scoped_texts.append(" ".join(_slice_until_slot_stop(panel_lines, idx, 5)))
 
     if sheet_category in {"I_SHEET", "LAYOUT_A_SHEET", "LAYOUT_B_SHEET", "CAR_INTERIOR_DRAWING", "COP_DRAWING", "LANDING_DRAWING", "FLOOR_CHART"}:
         for line in mid_lines + top_lines:
             if re.search(
-                r"(?:car and shaft plan|plumbing|guides|clearances|forces on pit|dividing beam|accessories|car interior|cop drawing|landing drawing|floor chart)\s*[:\-]?\s*(?:[A-Z]\d?-)?[A-Z]{1,4}\d",
+                r"(?:machine room plan|car and shaft plan|plumbing|guides|clearances|forces on pit|refuge space|dividing beam|accessories|car interior|cop drawing|landing drawing|floor chart|for landing call|view from)\s*[:\-]?\s*(?:(?:[A-Z]\d?-)?[A-Z]{1,4}\d|\d{7,10})",
                 line,
                 re.I,
             ):
@@ -155,6 +255,13 @@ def _extract_scoped_lift_candidates(
         if raw_scope
         else []
     )
+    if sap_to_lift_alias:
+        scoped_sap_nums = extract_sap_equipment_numbers(scoped_texts + panel_lines + mid_lines)
+        for sap in scoped_sap_nums:
+            alias = sap_to_lift_alias.get(sap)
+            if alias and alias not in lifts:
+                lifts.append(alias)
+
     if not lifts and project_lift_vocab:
         scoped_region_text = "\n".join(panel_lines + mid_lines + top_lines)
         lifts = _match_vocab_tokens(scoped_region_text, project_lift_vocab)
@@ -164,7 +271,7 @@ def _extract_scoped_lift_candidates(
             if lid not in lifts:
                 lifts.append(lid)
 
-    return raw_scope, lifts
+    return raw_scope, _dedupe_prefixed_lifts(lifts)
 
 
 def collect_trusted_slot_lift_vocab(
@@ -186,14 +293,14 @@ def collect_trusted_slot_lift_vocab(
     if sheet_category == "G_SHEET" and spec_hdr_lines:
         slot_chunks.append(" ".join(spec_hdr_lines))
 
+    slot_trigger_re = re.compile(
+        rf"(?:for\s*elevator|{_EQUIP_NUM_LABEL_RE.pattern}|headroom\s*&\s*pit|floor\s*chart\s*(?:for|:)|similar\s+(?:of|to)|same\s+as)",
+        re.I,
+    )
     for src in (title_block_lines, panel_lines, top_lines, mid_lines):
         for idx, line in enumerate(src):
-            if re.search(
-                r"(?:for\s*elevator|equ[iprnuaewlm]*m[aeo]nt\s*numb|headroom\s*&\s*pit|floor\s*chart\s*(?:for|:)|similar\s+(?:of|to)|same\s+as)",
-                line,
-                re.I,
-            ):
-                slot_chunks.append(" ".join(src[idx : min(len(src), idx + 6)]))
+            if slot_trigger_re.search(line):
+                slot_chunks.append(" ".join(_slice_until_slot_stop(src, idx, 6)))
 
     for rule in similar_rules:
         for lid in rule.get("coveredLiftIds") or []:
@@ -217,30 +324,41 @@ def extract_equipment_and_towers(
     mid_lines: Optional[List[str]] = None,
     top_lines: Optional[List[str]] = None,
     project_lift_vocab: Optional[Set[str]] = None,
+    sap_to_lift_alias: Optional[Dict[str, str]] = None,
 ) -> Tuple[Optional[str], List[str], List[str], List[str]]:
     equipment_raw: Optional[str] = None
     tower_tags: List[str] = []
 
     def scan_equipment_lines(lines_src: List[str]) -> Optional[str]:
         for idx, line in enumerate(lines_src):
-            if re.search(r"equ[iprnuaewlm]*m[aeo]nt\s*numb", line, re.IGNORECASE):
-                window = lines_src[idx : min(len(lines_src), idx + 7)]
+            m_lbl = _EQUIP_NUM_LABEL_RE.search(line)
+            if m_lbl:
+                window = _slice_until_slot_stop(lines_src, idx, 7)
                 candidates: List[str] = []
-                inline_after = re.split(r"equ[iprnuaewlm]*m[aeo]nt\s*numb[a-z]*(?:\(s\))?\s*[:|-]*", line, flags=re.IGNORECASE)
-                if len(inline_after) > 1 and inline_after[1].strip():
-                    for tok in re.split(r"[,;/|\s]+", inline_after[1].strip()):
-                        if re.fullmatch(r"(?:[A-Z]{1,3}\d{0,2}-)?(?:[A-Z]{1,4}\d{1,2})", tok, re.IGNORECASE):
-                            candidates.append(tok.upper())
+                after_lbl = re.sub(
+                    r"^[a-z]*(?:\([a-z0-9]?\))?\s*[:|-]*",
+                    "",
+                    line[m_lbl.end() :],
+                    flags=re.IGNORECASE,
+                ).strip()
+                if after_lbl:
+                    for tok in re.split(r"[,;/|\s]+", after_lbl):
+                        up_tok = tok.upper()
+                        if re.fullmatch(r"(?:[A-Z]{1,3}\d{0,2}-)?(?:[A-Z]{1,4}\d{1,2})", up_tok):
+                            if not _NON_LIFT_PREFIX_PAT.match(up_tok.split("-")[-1]):
+                                candidates.append(up_tok)
                 pre_start = max(0, idx - 4)
                 for cand in lines_src[pre_start:idx]:
                     if re.fullmatch(r"\s*(?:[A-Z]{1,3}\d{0,2}-)?(?:[A-Z]{1,4}0?\d{1,2})\s*", cand, re.IGNORECASE):
-                        candidates.append(cand.strip())
+                        up_c = cand.strip().upper()
+                        if not _NON_LIFT_PREFIX_PAT.match(up_c.split("-")[-1]):
+                            candidates.append(cand.strip())
                 for cand in window[1:]:
-                    clow = cand.lower()
-                    if any(stop in clow for stop in ("fl ref", "fl ret", "drg", "drawing", "issue", "page", "all the items", "rated", "safety code")):
-                        break
-                    if re.search(r"\b(?:[A-Z]{1,3}\d{0,2}-)?(?:[A-Z]{2,4}0?\d{1,2}|[A-Z]\d{1,2})\b", cand, re.IGNORECASE):
-                        candidates.append(cand.strip())
+                    m_cand = re.search(r"\b((?:[A-Z]{1,3}\d{0,2}-)?(?:[A-Z]{2,4}0?\d{1,2}|[A-Z]\d{1,2}))\b", cand, re.IGNORECASE)
+                    if m_cand:
+                        up_c = m_cand.group(1).upper()
+                        if not _NON_LIFT_PREFIX_PAT.match(up_c.split("-")[-1]):
+                            candidates.append(cand.strip())
                 if candidates:
                     return ", ".join(candidates)
         return None
@@ -275,10 +393,23 @@ def extract_equipment_and_towers(
     )
     if not contract_lifts and project_lift_vocab:
         contract_lifts = _match_vocab_tokens("\n".join(title_block_lines), project_lift_vocab)
+
+    tb_sap_nums = extract_sap_equipment_numbers(title_block_lines) or extract_sap_equipment_numbers(all_lines)
+    if tb_sap_nums and not equipment_raw:
+        equipment_raw = ", ".join(tb_sap_nums)
+    for sap in tb_sap_nums:
+        alias = sap_to_lift_alias.get(sap) if sap_to_lift_alias else None
+        if alias:
+            if alias not in contract_lifts:
+                contract_lifts.append(alias)
+        elif not contract_lifts and sap not in contract_lifts:
+            contract_lifts.append(sap)
+
     for rule in similar_rules:
         for lid in rule.get("coveredLiftIds") or []:
             if lid not in contract_lifts:
                 contract_lifts.append(lid)
+    contract_lifts = _dedupe_prefixed_lifts(contract_lifts)
 
     scoped_raw, scoped_lifts = _extract_scoped_lift_candidates(
         sheet_category,
@@ -287,6 +418,7 @@ def extract_equipment_and_towers(
         top_lines or [],
         similar_rules,
         project_lift_vocab=project_lift_vocab,
+        sap_to_lift_alias=sap_to_lift_alias,
     )
 
     if scoped_lifts and sheet_category in {
@@ -307,14 +439,17 @@ def extract_equipment_and_towers(
             if lid not in lifts:
                 lifts.append(lid)
 
-    if not lifts and fallback_filename:
-        lifts = _extract_lifts_with_vocab(fallback_filename, project_lift_vocab=project_lift_vocab)
-    prefixed_tails = {lid.split("-", 1)[1] for lid in lifts if "-" in lid}
-    lifts = [lid for lid in lifts if "-" in lid or lid not in prefixed_tails]
-    if not lifts and mid_lines:
-        lifts = _extract_lifts_with_vocab("\n".join(mid_lines), project_lift_vocab=project_lift_vocab)
     if not lifts and project_lift_vocab:
         lifts = _match_vocab_tokens("\n".join(all_lines), project_lift_vocab)
+    if not lifts and not contract_lifts and fallback_filename:
+        if project_lift_vocab:
+            lifts = _match_vocab_tokens(fallback_filename, project_lift_vocab)
+        else:
+            lifts = _extract_lifts_with_vocab(fallback_filename, project_lift_vocab=project_lift_vocab)
+    lifts = _dedupe_prefixed_lifts(lifts)
+    if not lifts and not contract_lifts and mid_lines and not project_lift_vocab:
+        lifts = _extract_lifts_with_vocab("\n".join(mid_lines), project_lift_vocab=project_lift_vocab)
+    lifts = _dedupe_prefixed_lifts(lifts)
     if not contract_lifts:
         contract_lifts = list(lifts)
 

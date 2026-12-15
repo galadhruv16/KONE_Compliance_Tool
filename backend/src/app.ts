@@ -3,7 +3,7 @@ import cors from 'cors';
 import { requestContext } from './middleware/requestContext.js';
 import { errorHandler } from './middleware/errorHandler.js';
 import healthRoutes from './routes/health.routes.js';
-import { complianceRouter } from './routes/compliance.routes.js';
+import { createComplianceRouter } from './routes/compliance.routes.js';
 import { createGadWorkspacesRouter } from './routes/gadWorkspaces.routes.js';
 import {
   PageTriageWorker,
@@ -30,8 +30,10 @@ import {
   VisionReader,
 } from './services/gads/visionReader.service.js';
 import { GadWorkspaceStore } from './services/gads/workspace.store.js';
+import { ComplianceWorkspaceStore } from './services/compliance/workspace.store.js';
 
 export interface CreateAppOptions {
+  complianceWorkspaceStore?: ComplianceWorkspaceStore;
   gadWorkspaceStore?: GadWorkspaceStore;
   gadPdfInspector?: PdfInventoryInspector;
   gadPageTriageWorker?: PageTriageWorker;
@@ -65,6 +67,7 @@ function buildCorsOriginHandler(rawCorsOrigin?: string) {
 
 export function createApp(options: CreateAppOptions = {}): Express {
   const app = express();
+  const complianceStore = options.complianceWorkspaceStore ?? new ComplianceWorkspaceStore();
   const gadStore = options.gadWorkspaceStore ?? new GadWorkspaceStore();
   const gadInspector = options.gadPdfInspector ?? new PythonPdfInventoryInspector();
   const gadTriageWorker = options.gadPageTriageWorker ?? new PythonPageTriageWorker();
@@ -84,7 +87,7 @@ export function createApp(options: CreateAppOptions = {}): Express {
 
   // Mount API v1 routes
   app.use('/api/v1', healthRoutes);
-  app.use('/api/v1/compliance', complianceRouter);
+  app.use('/api/v1/compliance', createComplianceRouter(complianceStore));
   app.use(
     '/api/v1/gads',
     createGadWorkspacesRouter(

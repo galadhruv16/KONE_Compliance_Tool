@@ -187,4 +187,61 @@ out.close()
     assert.ok(data.qualLowDpi.effectiveDpi !== null && data.qualLowDpi.effectiveDpi < 110);
     assert.ok(data.qualLowDpi.warning);
   });
+
+  it('does not falsely flip an upright CAD page 180 degrees when a bottom-right title block is present', async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'kone-upright-tb-guard-'));
+    tempDirs.push(tmpDir);
+
+    const pdfPath = path.join(tmpDir, 'upright_cad_guard.pdf');
+    const normDir = path.join(tmpDir, 'norm');
+    const pyExe = await resolvePythonExecutable();
+
+    await execFileAsync(
+      pyExe,
+      [
+        '-c',
+        `
+import sys, fitz, cv2, numpy as np
+
+def render_upright_cad(w_pt=1190, h_pt=842):
+    tmp = fitz.open()
+    pg = tmp.new_page(width=w_pt, height=h_pt)
+    pg.draw_rect(fitz.Rect(24, 24, w_pt - 24, h_pt - 24), width=2)
+    tb_x0, tb_y0 = w_pt - 340, h_pt - 200
+    pg.draw_rect(fitz.Rect(tb_x0, tb_y0, w_pt - 24, h_pt - 24), width=1.5)
+    for gy in (tb_y0 + 45, tb_y0 + 90, tb_y0 + 135):
+        pg.draw_line((tb_x0, gy), (w_pt - 24, gy), width=1)
+    for gx in (tb_x0 + 110, tb_x0 + 210):
+        pg.draw_line((gx, tb_y0), (gx, h_pt - 24), width=1)
+    pg.insert_text((100, 120), "LAYOUT FOR BUILDER", fontsize=18)
+    pg.insert_text((tb_x0 + 14, tb_y0 + 30), "B-3", fontsize=14)
+    pg.insert_text((tb_x0 + 14, tb_y0 + 75), "T4-PE04", fontsize=13)
+    pix = pg.get_pixmap(matrix=fitz.Matrix(2.0, 2.0), alpha=False)
+    arr = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width, 3).copy()
+    tmp.close()
+    return cv2.cvtColor(arr, cv2.COLOR_RGB2BGR)
+
+base = render_upright_cad()
+# Inject ambiguous inverted-looking small marks in upper-left that might trigger <6 CLS 180 votes
+cv2.putText(base, "3050", (180, 300), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (20, 20, 20), 2)
+out = fitz.open()
+for img in (base, cv2.rotate(base, cv2.ROTATE_180)):
+    ok, enc = cv2.imencode(".png", img)
+    assert ok
+    pg = out.new_page(width=1190, height=842)
+    pg.insert_image(fitz.Rect(0, 0, 1190, 842), stream=enc.tobytes())
+out.save(sys.argv[1])
+out.close()
+`,
+        pdfPath,
+      ],
+      { windowsHide: true }
+    );
+
+    const worker = new PythonPageTriageWorker();
+    const pages = await worker.triagePdf(pdfPath, normDir);
+    assert.equal(pages.length, 2);
+    assert.equal(pages[0]!.detectedRotationFixDeg, 0);
+    assert.equal(pages[1]!.detectedRotationFixDeg, 180);
+  });
 });

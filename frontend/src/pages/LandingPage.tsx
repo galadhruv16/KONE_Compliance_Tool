@@ -1,5 +1,6 @@
 import React, { useState, useRef } from 'react';
 import { AppHeader } from '../components/common/AppHeader.js';
+import type { ComplianceUploadedFileMeta } from '../types/ktocTds.js';
 import { formatFileSize } from '../utils/formatters.js';
 
 export interface FileState {
@@ -11,9 +12,27 @@ export interface FileState {
 }
 
 export const LandingPage: React.FC<{
-  onStartComparison: (tdsFile: File, ktocFile: File) => void;
+  onStartComparison: (tdsFile: File | null, ktocFile: File | null) => void;
   onSwitchMode?: () => void;
-}> = ({ onStartComparison, onSwitchMode }) => {
+  projectName?: string;
+  projectSubtitle?: string;
+  existingFiles?: {
+    tdsFile: ComplianceUploadedFileMeta | null;
+    ktocFile: ComplianceUploadedFileMeta | null;
+  };
+  hasSavedResults?: boolean;
+  onBackToWorkspaces?: () => void;
+  onViewSavedResults?: () => void;
+}> = ({
+  onStartComparison,
+  onSwitchMode,
+  projectName,
+  projectSubtitle,
+  existingFiles,
+  hasSavedResults,
+  onBackToWorkspaces,
+  onViewSavedResults,
+}) => {
   const [tdsState, setTdsState] = useState<FileState>({ file: null, name: '', size: '', isValid: false });
   const [ktocState, setKtocState] = useState<FileState>({ file: null, name: '', size: '', isValid: false });
   const [isTdsDragging, setIsTdsDragging] = useState(false);
@@ -67,15 +86,57 @@ export const LandingPage: React.FC<{
     });
   };
 
-  const canSubmit = tdsState.isValid && ktocState.isValid && tdsState.file && ktocState.file;
+  const hasTds = (tdsState.isValid && Boolean(tdsState.file)) || Boolean(existingFiles?.tdsFile);
+  const hasKtoc = (ktocState.isValid && Boolean(ktocState.file)) || Boolean(existingFiles?.ktocFile);
+  const canSubmit = hasTds && hasKtoc && !tdsState.error && !ktocState.error;
+
+  const displayTds = tdsState.isValid && tdsState.file
+    ? { name: tdsState.name, meta: `${tdsState.size} • Ready for analysis` }
+    : existingFiles?.tdsFile
+      ? {
+          name: existingFiles.tdsFile.originalName,
+          meta: `${formatFileSize(existingFiles.tdsFile.sizeBytes)} • Saved in workspace`,
+        }
+      : null;
+
+  const displayKtoc = ktocState.isValid && ktocState.file
+    ? { name: ktocState.name, meta: `${ktocState.size} • Ready for analysis` }
+    : existingFiles?.ktocFile
+      ? {
+          name: existingFiles.ktocFile.originalName,
+          meta: `${formatFileSize(existingFiles.ktocFile.sizeBytes)} • Saved in workspace`,
+        }
+      : null;
 
   return (
     <div style={styles.container}>
       <AppHeader
-        title="Specification Compliance Studio"
-        subtitle="Automated TDS ↔ KTOC Verification"
+        title={projectName || 'Specification Compliance Studio'}
+        subtitle={projectSubtitle || 'Automated TDS ↔ KTOC Verification'}
         onSwitchMode={onSwitchMode}
-        rightContent={<span style={styles.statusBadge}>Ready</span>}
+        rightContent={
+          <div style={styles.headerActions}>
+            {hasSavedResults && onViewSavedResults && (
+              <button
+                type="button"
+                style={styles.savedResultsBtn}
+                onClick={onViewSavedResults}
+              >
+                View Saved Results
+              </button>
+            )}
+            {onBackToWorkspaces && (
+              <button
+                type="button"
+                style={styles.backBtn}
+                onClick={onBackToWorkspaces}
+              >
+                ← All KTOC–TDS Projects
+              </button>
+            )}
+            <span style={styles.statusBadge}>Ready</span>
+          </div>
+        }
       />
 
       {/* Main Split Studio Workspace */}
@@ -113,7 +174,7 @@ export const LandingPage: React.FC<{
           </div>
 
           <div style={styles.bayBody}>
-            {tdsState.isValid ? (
+            {displayTds ? (
               <div style={styles.fileCard}>
                 <div style={styles.fileCardIconWrap}>
                   <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="#059669" strokeWidth="2">
@@ -122,8 +183,8 @@ export const LandingPage: React.FC<{
                   </svg>
                 </div>
                 <div style={styles.fileCardDetails}>
-                  <span style={styles.fileCardName}>{tdsState.name}</span>
-                  <span style={styles.fileCardMeta}>{tdsState.size} • Ready for analysis</span>
+                  <span style={styles.fileCardName}>{displayTds.name}</span>
+                  <span style={styles.fileCardMeta}>{displayTds.meta}</span>
                 </div>
                 <button
                   type="button"
@@ -201,7 +262,7 @@ export const LandingPage: React.FC<{
           </div>
 
           <div style={styles.bayBody}>
-            {ktocState.isValid ? (
+            {displayKtoc ? (
               <div style={styles.fileCard}>
                 <div style={styles.fileCardIconWrap}>
                   <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="#059669" strokeWidth="2">
@@ -210,8 +271,8 @@ export const LandingPage: React.FC<{
                   </svg>
                 </div>
                 <div style={styles.fileCardDetails}>
-                  <span style={styles.fileCardName}>{ktocState.name}</span>
-                  <span style={styles.fileCardMeta}>{ktocState.size} • Ready for analysis</span>
+                  <span style={styles.fileCardName}>{displayKtoc.name}</span>
+                  <span style={styles.fileCardMeta}>{displayKtoc.meta}</span>
                 </div>
                 <button
                   type="button"
@@ -285,12 +346,12 @@ export const LandingPage: React.FC<{
             }}
             disabled={!canSubmit}
             onClick={() => {
-              if (canSubmit && tdsState.file && ktocState.file) {
+              if (canSubmit) {
                 onStartComparison(tdsState.file, ktocState.file);
               }
             }}
           >
-            <span>Compare Specifications</span>
+            <span>{hasSavedResults ? 'Re-run Comparison' : 'Compare Specifications'}</span>
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
               <line x1="5" y1="12" x2="19" y2="12" />
               <polyline points="12 5 19 12 12 19" />
@@ -319,6 +380,33 @@ const styles: Record<string, React.CSSProperties> = {
     border: '1px solid #D1FAE5',
     padding: '4px 10px',
     borderRadius: '12px',
+  },
+  headerActions: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: '10px',
+  },
+  savedResultsBtn: {
+    backgroundColor: '#EFF6FF',
+    border: '1px solid #BFDBFE',
+    color: '#0055D4',
+    fontSize: '12px',
+    fontWeight: 600,
+    padding: '7px 14px',
+    borderRadius: '6px',
+    cursor: 'pointer',
+    whiteSpace: 'nowrap',
+  },
+  backBtn: {
+    backgroundColor: '#FFFFFF',
+    border: '1px solid #CBD5E1',
+    color: '#334155',
+    fontSize: '12px',
+    fontWeight: 600,
+    padding: '7px 14px',
+    borderRadius: '6px',
+    cursor: 'pointer',
+    whiteSpace: 'nowrap',
   },
   workspace: {
     flex: 1,
