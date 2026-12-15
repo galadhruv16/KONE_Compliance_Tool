@@ -11,12 +11,14 @@ import { PageTriageWorker } from '../src/services/gads/pageTriage.service.js';
 import {
   PdfInspectionResult,
   PdfInventoryInspector,
+  PdfValidationError,
 } from '../src/services/gads/pdfInventory.service.js';
 import {
   SheetDiscoveryInput,
   SheetDiscoveryWorker,
 } from '../src/services/gads/sheetDiscovery.service.js';
 import {
+  computeSpecExtractionTimeoutMs,
   PythonSpecExtractionWorker,
   SpecExtractionInput,
   SpecExtractionWorker,
@@ -948,6 +950,7 @@ for req_k in (
     assert req_k in by_key, f"Missing {req_k}: {list(by_key.keys())}"
 assert "rated_speed" not in by_key, by_key
 assert by_key["car_entrances"]["numericValue"] == 1.0, by_key["car_entrances"]
+assert by_key["car_entrances"]["verificationStatus"] == "NEEDS_VERIFICATION", by_key["car_entrances"]
 travel_entries = [s for s in specs if s["canonicalKey"] == "travel"]
 assert len(travel_entries) == 1, travel_entries
 assert travel_entries[0]["rawValue"] == "157800 mm", travel_entries[0]
@@ -993,10 +996,248 @@ cands = extract_dimension_and_hardware_callouts(dim_toks, 2, ["T1-FE01"], "RAPID
 verified = verify_and_recover_page_dimensions(
     pg, dim_toks, cands, 2, ["T1-FE01"], 0, 0.0, _LazyRapidOCR(), "RAPIDOCR_CROP", "I_SHEET"
 )
-keys = {c["canonicalKey"]: c["rawValue"] for c in verified}
-assert keys.get("car_width_bb") == "2100 BB", verified
-assert keys.get("car_depth_dd") == "1600 DD", verified
+by_key = {c["canonicalKey"]: c for c in verified}
+assert by_key.get("car_width_bb", {}).get("rawValue") == "2100 BB", verified
+assert by_key.get("car_width_bb", {}).get("verificationStatus") == "NEEDS_VERIFICATION", verified
+assert by_key.get("car_depth_dd", {}).get("rawValue") == "1600 DD", verified
+assert by_key.get("car_depth_dd", {}).get("verificationStatus") == "NEEDS_VERIFICATION", verified
 doc.close()
+`;
+    await execFileAsync(pyExe, ['-c', pyScript, pdfPath]);
+  });
+
+  it('merges adjacent G-sheet fragments, resolves sub-line conflicts deterministically, enforces anchor-relative bounds & EN81-20 stops, and handles gridlines/OCR failures (F3/F7/F9/F10)', async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'kone-f3-f7-f9-f10-'));
+    tempRoots.push(tmpDir);
+    const pdfPath = path.join(tmpDir, 'spec_table_review.pdf');
+
+    const pyExe = path.resolve(process.cwd(), 'python/.venv/Scripts/python.exe');
+    const pyScript = `
+import fitz, sys, numpy as np, cv2
+sys.path.insert(0, ${JSON.stringify(path.resolve(process.cwd(), 'python'))})
+from extractors.tokens import SpatialToken, strip_table_gridlines, has_cell_ink
+from extractors.spec_tables import parse_spec_table_from_tokens
+
+# F9: anti-aliased gridline only -> stripped & no ink; line + digit '1' -> ink present
+img_line = np.full((60, 60, 3), 255, dtype=np.uint8)
+img_line[:, 58] = 120
+img_line[:, 57] = 205  # anti-aliased edge inside threshold 215
+clean_line, stripped_1 = strip_table_gridlines(img_line)
+assert stripped_1 is True
+assert has_cell_ink(clean_line) is False, "Anti-aliased gridline-only cell must have no ink after strip"
+
+img_digit = img_line.copy()
+cv2.putText(img_digit, "1", (20, 42), cv2.FONT_HERSHEY_SIMPLEX, 1.0, (0, 0, 0), 2)
+clean_digit, stripped_2 = strip_table_gridlines(img_digit)
+assert stripped_2 is True
+assert has_cell_ink(clean_digit) is True, "Line + digit '1' must still detect ink"
+
+# F3: fragment merging (157800 + mm, EN81-20: + 2020) and sub-line conflict deterministic primary
+frag_toks = [
+    SpatialToken(0.030, 0.055, 0.110, 0.067, "Equipment number", "RAPIDOCR_CROP"),
+    SpatialToken(0.160, 0.055, 0.205, 0.067, "T1-PE01", "RAPIDOCR_CROP"),
+    SpatialToken(0.030, 0.080, 0.100, 0.092, "Safety code", "RAPIDOCR_CROP"),
+    SpatialToken(0.155, 0.080, 0.186, 0.092, "EN81-20:", "RAPIDOCR_CROP", confidence=0.95),
+    SpatialToken(0.188, 0.080, 0.210, 0.092, "2020", "RAPIDOCR_CROP", confidence=0.95),
+    SpatialToken(0.030, 0.115, 0.075, 0.127, "Travel", "RAPIDOCR_CROP"),
+    SpatialToken(0.160, 0.115, 0.190, 0.127, "157800", "RAPIDOCR_CROP", confidence=0.93),
+    SpatialToken(0.194, 0.115, 0.210, 0.127, "mm", "RAPIDOCR_CROP", confidence=0.93),
+    SpatialToken(0.030, 0.145, 0.095, 0.157, "Rated load", "RAPIDOCR_CROP"),
+    SpatialToken(0.160, 0.142, 0.202, 0.150, "1600 kg", "RAPIDOCR_CROP", confidence=0.96),
+    SpatialToken(0.160, 0.151, 0.202, 0.159, "1800 kg", "RAPIDOCR_CROP", confidence=0.82),
+    # F7: EN81-20 section header must stop parsing lower rows
+    SpatialToken(0.030, 0.190, 0.150, 0.202, "EN81-20 HEADROOM & PIT CLEARANCE", "RAPIDOCR_CROP"),
+    SpatialToken(0.030, 0.220, 0.095, 0.232, "Door width", "RAPIDOCR_CROP"),
+    SpatialToken(0.160, 0.220, 0.202, 0.232, "1000 mm", "RAPIDOCR_CROP"),
+]
+frag_specs = parse_spec_table_from_tokens(frag_toks, 1, ["T1-PE01"], "RAPIDOCR_CROP")
+by_f = {s["canonicalKey"]: s for s in frag_specs}
+assert by_f["safety_code"]["rawValue"] == "EN81-20:2020" and by_f["safety_code"]["verificationStatus"] == "VERIFIED", by_f["safety_code"]
+assert by_f["travel"]["rawValue"] == "157800 mm" and by_f["travel"]["verificationStatus"] == "VERIFIED", by_f["travel"]
+assert by_f["rated_load"]["rawValue"] == "1600 kg" and by_f["rated_load"]["verificationStatus"] == "NEEDS_VERIFICATION", by_f["rated_load"]
+assert by_f["rated_load"].get("alternateValues") == ["1800 kg"], by_f["rated_load"]
+assert "door_width" not in by_f, by_f
+
+# F7: right-shifted (+0.20) single-column G-sheet still detects Motor stop section
+shifted_toks = [
+    SpatialToken(t.x0 + 0.20, t.y0, t.x1 + 0.20, t.y1, t.text, t.source)
+    for t in [
+        SpatialToken(0.030, 0.055, 0.110, 0.067, "Equipment number", "RAPIDOCR_CROP"),
+        SpatialToken(0.160, 0.055, 0.205, 0.067, "T1-PE01", "RAPIDOCR_CROP"),
+        SpatialToken(0.030, 0.115, 0.075, 0.127, "Travel", "RAPIDOCR_CROP"),
+        SpatialToken(0.160, 0.115, 0.205, 0.127, "157800 mm", "RAPIDOCR_CROP"),
+        SpatialToken(0.030, 0.200, 0.130, 0.212, "MOTOR / TRACTION MACHINE", "RAPIDOCR_CROP"),
+        SpatialToken(0.030, 0.230, 0.095, 0.242, "Rated speed", "RAPIDOCR_CROP"),
+        SpatialToken(0.160, 0.230, 0.205, 0.242, "2.5 m/s", "RAPIDOCR_CROP"),
+    ]
+]
+shifted_specs = {s["canonicalKey"]: s for s in parse_spec_table_from_tokens(shifted_toks, 1, ["T1-PE01"], "RAPIDOCR_CROP")}
+assert "travel" in shifted_specs and "rated_speed" not in shifted_specs, shifted_specs
+
+# F7: multi-column (>=3 lifts) G-sheet with 'Key plan' at x~0.25 above table keeps all 3 columns
+multi_toks = [
+    SpatialToken(0.245, 0.020, 0.310, 0.032, "Key plan", "NATIVE_TEXT"),
+    SpatialToken(0.030, 0.060, 0.110, 0.072, "Equipment number", "NATIVE_TEXT"),
+    SpatialToken(0.160, 0.060, 0.210, 0.072, "T1-PE01", "NATIVE_TEXT"),
+    SpatialToken(0.250, 0.060, 0.300, 0.072, "T1-PE02", "NATIVE_TEXT"),
+    SpatialToken(0.340, 0.060, 0.390, 0.072, "T1-PE03", "NATIVE_TEXT"),
+    SpatialToken(0.030, 0.100, 0.095, 0.112, "Rated load", "NATIVE_TEXT"),
+    SpatialToken(0.160, 0.100, 0.210, 0.112, "1600 kg", "NATIVE_TEXT"),
+    SpatialToken(0.250, 0.100, 0.300, 0.112, "1800 kg", "NATIVE_TEXT"),
+    SpatialToken(0.340, 0.100, 0.390, 0.112, "2000 kg", "NATIVE_TEXT"),
+]
+multi_specs = parse_spec_table_from_tokens(multi_toks, 1, ["T1-PE01", "T1-PE02", "T1-PE03"], "NATIVE_TEXT")
+load_by_lift = {s["elevatorScope"][0]: s["numericValue"] for s in multi_specs if s["canonicalKey"] == "rated_load"}
+assert load_by_lift == {"T1-PE01": 1600.0, "T1-PE02": 1800.0, "T1-PE03": 2000.0}, load_by_lift
+
+# F10: raising OCR engine during cell re-crop emits redacted warning, never crashes, restores OCR flags
+doc = fitz.open()
+pg = doc.new_page(width=1190, height=842)
+pg.insert_text((212, 130), "1", fontsize=11)
+doc.save(sys.argv[1])
+
+class _RaisingOcrMock:
+    def __init__(self):
+        self.use_det = True
+        self.use_cls = True
+        self.use_rec = False
+    def __call__(self, img, **kwargs):
+        if "use_det" in kwargs:
+            self.use_det = kwargs["use_det"]
+        raise RuntimeError("simulated rapidocr failure")
+
+raising_ocr = _RaisingOcrMock()
+warns = []
+err_toks = [
+    SpatialToken(0.030, 0.055, 0.110, 0.067, "Equipment number", "RAPIDOCR_CROP"),
+    SpatialToken(0.160, 0.055, 0.210, 0.067, "T1-PE01", "RAPIDOCR_CROP"),
+    SpatialToken(0.030, 0.145, 0.105, 0.157, "Car entrances", "RAPIDOCR_CROP"),
+]
+parse_spec_table_from_tokens(err_toks, 2, ["T1-PE01"], "RAPIDOCR_CROP", cell_recrop_ctx=(pg, 0, 0.0, raising_ocr), warnings=warns)
+assert raising_ocr.use_det is True and raising_ocr.use_cls is True and raising_ocr.use_rec is False, "OCR flags must restore to prior values"
+assert len(warns) == 1 and "cell re-crop failed for car_entrances" in warns[0] and "RuntimeError" in warns[0], warns
+doc.close()
+`;
+    await execFileAsync(pyExe, ['-c', pyScript, pdfPath]);
+  });
+
+  it('skips SHX OCR fallback on FLOOR_CHART, keeps native confidence 0.94, filters BB suspects, prioritizes DD over 8-crop cap, and recovers mirrored DD (F5/F6/F11)', async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'kone-f5-f6-f11-'));
+    tempRoots.push(tmpDir);
+    const pdfPath = path.join(tmpDir, 'shx_fc_and_mirrored_dd.pdf');
+
+    const pyExe = path.resolve(process.cwd(), 'python/.venv/Scripts/python.exe');
+    const pyScript = `
+import fitz, sys
+sys.path.insert(0, ${JSON.stringify(path.resolve(process.cwd(), 'python'))})
+import extractors.pipeline as pl
+import extractors.callouts_and_msl as cm
+from extractors.tokens import SpatialToken
+
+# F5a: dense CAD FLOOR_CHART with 0 dims must NOT call ocr_bgr_dual_orientation
+fc_doc = fitz.open()
+fpg = fc_doc.new_page(width=1190, height=842)
+for idx in range(30):
+    fpg.insert_text((60 + (idx % 5) * 120, 120 + (idx // 5) * 40), f"FC ITEM {idx}", fontsize=10)
+orig_dual = pl.ocr_bgr_dual_orientation
+called = {"count": 0}
+def _spy_dual(*args, **kwargs):
+    called["count"] += 1
+    return orig_dual(*args, **kwargs)
+pl.ocr_bgr_dual_orientation = _spy_dual
+try:
+    fc_res = pl.extract_page_structured(
+        fpg,
+        {"pageNumber": 1, "sheetCategory": "FLOOR_CHART", "sheetCode": "B-9", "rotationDeg": 0, "skewDeg": 0.0, "elevatorIds": ["T1-PE01"]},
+        "slPdf",
+        pl._LazyRapidOCR(),
+    )
+    assert called["count"] == 0, "FLOOR_CHART must not invoke SHX dual-orientation OCR fallback"
+    assert fc_res["extractionMethod"] == "NATIVE_TEXT", fc_res["extractionMethod"]
+    assert fc_res.get("dimOcrFallbackUsed") is False, fc_res
+finally:
+    pl.ocr_bgr_dual_orientation = orig_dual
+    fc_doc.close()
+
+# F5b: dense I_SHEET with 3 native callouts -> fallback runs, native callouts keep 0.94 confidence
+i_doc = fitz.open()
+ipg = i_doc.new_page(width=1190, height=842)
+ipg.insert_text((200, 160), "2775 WW", fontsize=12)
+ipg.insert_text((200, 220), "2475 WD", fontsize=12)
+ipg.insert_text((200, 280), "5500 SH", fontsize=12)
+for idx in range(26):
+    ipg.insert_text((50, 400 + idx * 12), f"CAD NOTE {idx}", fontsize=8)
+pl.ocr_bgr_dual_orientation = lambda eng, bgr, region_box=(0.0, 0.0, 1.0, 1.0): [
+    SpatialToken(0.25, 0.40, 0.30, 0.42, "4550 PH", "RAPIDOCR_90", confidence=0.89),
+]
+try:
+    i_res = pl.extract_page_structured(
+        ipg,
+        {"pageNumber": 1, "sheetCategory": "I_SHEET", "sheetCode": "I-1", "rotationDeg": 0, "skewDeg": 0.0, "elevatorIds": ["T1-PE01"]},
+        "slPdf",
+        None,
+    )
+    assert i_res.get("dimOcrFallbackUsed") is True
+    by_key = {c["canonicalKey"]: c for c in i_res["dimensionCallouts"]}
+    assert by_key["shaft_width_ww"]["confidence"] == 0.94, by_key["shaft_width_ww"]
+    assert by_key["pit_depth_ph"]["confidence"] == 0.88, by_key["pit_depth_ph"]
+finally:
+    pl.ocr_bgr_dual_orientation = orig_dual
+    i_doc.close()
+
+# F6a: 2100 LL directly below DBG must NOT become BB
+doc = fitz.open()
+pg = doc.new_page(width=1190, height=842)
+ll_toks = [
+    SpatialToken(0.60, 0.10, 0.63, 0.112, "2230 DBG", "RAPIDOCR_CROP"),
+    SpatialToken(0.60, 0.12, 0.63, 0.132, "2100 LL", "RAPIDOCR_CROP"),
+]
+ll_cands = cm.extract_dimension_and_hardware_callouts(ll_toks, 1, ["T1-PE01"], "RAPIDOCR_CROP", "I_SHEET")
+ll_ver = cm.verify_and_recover_page_dimensions(pg, ll_toks, ll_cands, 1, ["T1-PE01"], 0, 0.0, None, "RAPIDOCR_CROP", "I_SHEET")
+assert not any(c["canonicalKey"] == "car_width_bb" for c in ll_ver), ll_ver
+
+# F6b: >=8 generic out-of-bounds suspects + missing DD -> synthetic DD box still re-cropped
+busy_toks = [
+    SpatialToken(0.665, 0.098, 0.695, 0.110, "2230 DBG", "RAPIDOCR_CROP"),
+    SpatialToken(0.665, 0.350, 0.695, 0.365, "1000 LL", "RAPIDOCR_CROP"),
+]
+for i in range(10):
+    busy_toks.append(SpatialToken(0.10 + (i % 5) * 0.11, 0.20 + (i // 5) * 0.15, 0.14 + (i % 5) * 0.11, 0.22 + (i // 5) * 0.15, "99 SH", "RAPIDOCR_CROP"))
+busy_cands = cm.extract_dimension_and_hardware_callouts(busy_toks, 1, ["T1-PE01"], "RAPIDOCR_CROP", "I_SHEET")
+recrop_calls = []
+orig_recrop = cm.recrop_verify_token
+def _spy_recrop(p, box, rot, sk, eng, **kw):
+    recrop_calls.append(box)
+    return []
+cm.recrop_verify_token = _spy_recrop
+try:
+    cm.verify_and_recover_page_dimensions(pg, busy_toks, busy_cands, 1, ["T1-PE01"], 0, 0.0, object(), "RAPIDOCR_CROP", "I_SHEET")
+    assert any(b[0] < 0.65 and b[2] <= 0.64 for b in recrop_calls), f"Synthetic DD box starved: {recrop_calls}"
+finally:
+    cm.recrop_verify_token = orig_recrop
+doc.close()
+
+# F11: Mirrored I-sheet layout (DD on right side of car plan) -> recovered as NEEDS_VERIFICATION
+vec_doc = fitz.open()
+vpg = vec_doc.new_page(width=1190, height=842)
+vpg.insert_text((930, 232), "1600 DD", fontsize=14, rotate=90)
+pix = vpg.get_pixmap(matrix=fitz.Matrix(2.0, 2.0), alpha=False)
+mdoc = fitz.open()
+mpg = mdoc.new_page(width=1190, height=842)
+mpg.insert_image(mpg.rect, pixmap=pix)
+mdoc.save(sys.argv[1])
+vec_doc.close()
+
+m_toks = [
+    SpatialToken(0.665, 0.098, 0.695, 0.110, "2230 DBG", "RAPIDOCR_CROP"),
+    SpatialToken(0.665, 0.350, 0.695, 0.365, "1000 LL", "RAPIDOCR_CROP"),
+]
+m_cands = cm.extract_dimension_and_hardware_callouts(m_toks, 2, ["T1-FE01"], "RAPIDOCR_CROP", "I_SHEET")
+m_ver = cm.verify_and_recover_page_dimensions(mpg, m_toks, m_cands, 2, ["T1-FE01"], 0, 0.0, pl._LazyRapidOCR(), "RAPIDOCR_CROP", "I_SHEET")
+dd_item = next((c for c in m_ver if c["canonicalKey"] == "car_depth_dd"), None)
+assert dd_item is not None and dd_item["rawValue"] == "1600 DD", m_ver
+assert dd_item["verificationStatus"] == "NEEDS_VERIFICATION", dd_item
+mdoc.close()
 `;
     await execFileAsync(pyExe, ['-c', pyScript, pdfPath]);
   });
@@ -1011,7 +1252,7 @@ describe('GAD-F7 Extraction Gate & REST API (/api/v1/gads/projects/:id/extract)'
     );
   });
 
-  async function buildMockedApp() {
+  async function buildMockedApp(specWorkerOverride?: SpecExtractionWorker) {
     const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'kone-gad-f7-api-'));
     tempRoots.push(tempRoot);
     const store = new GadWorkspaceStore(tempRoot);
@@ -1156,7 +1397,7 @@ describe('GAD-F7 Extraction Gate & REST API (/api/v1/gads/projects/:id/extract)'
       gadPdfInspector: inspector,
       gadPageTriageWorker: triageWorker,
       gadSheetDiscoveryWorker: discoveryWorker,
-      gadSpecExtractionWorker: specWorker,
+      gadSpecExtractionWorker: specWorkerOverride ?? specWorker,
     });
 
     return { app };
@@ -1244,5 +1485,51 @@ describe('GAD-F7 Extraction Gate & REST API (/api/v1/gads/projects/:id/extract)'
       `/api/v1/gads/projects/${projectId}/extraction`
     );
     assert.strictEqual(postUnlockExt.status, 404);
+  });
+
+  it('computes bounded extraction timeouts (180s floor, 1800s ceiling) and returns structured 504 GAD_EXTRACTION_TIMEOUT with correlationId (F8)', async () => {
+    assert.strictEqual(computeSpecExtractionTimeoutMs(2), 180_000);
+    assert.strictEqual(computeSpecExtractionTimeoutMs(100), 1_800_000);
+
+    const timeoutWorker: SpecExtractionWorker = {
+      async extractSpecs() {
+        throw new PdfValidationError(
+          'GAD_EXTRACTION_TIMEOUT',
+          'Local Python worker (spec_extractor.py) timed out after 180s.',
+          504
+        );
+      },
+    };
+    const { app } = await buildMockedApp(timeoutWorker);
+
+    const createRes = await request(app)
+      .post('/api/v1/gads/projects')
+      .send({ projectName: 'Tower Timeout Test', towerOrScope: 'TE1' });
+    assert.strictEqual(createRes.status, 201);
+    const projectId = createRes.body.data.project.projectId as string;
+
+    await request(app)
+      .post(`/api/v1/gads/projects/${projectId}/files`)
+      .attach('slPdf', makeFakePdfBuffer(), 'sl.pdf')
+      .attach('approvedPdf', makeFakePdfBuffer(), 'app.pdf');
+    await request(app).post(`/api/v1/gads/projects/${projectId}/triage`);
+    await request(app).post(`/api/v1/gads/projects/${projectId}/discover`);
+    const propRes = await request(app).post(
+      `/api/v1/gads/projects/${projectId}/mapping/propose`
+    );
+    const mapping = propRes.body.data.mapping;
+    await request(app)
+      .put(`/api/v1/gads/projects/${projectId}/mapping`)
+      .send({ elevators: mapping.elevators, sheetPairs: mapping.sheetPairs, lock: true });
+
+    const timeoutRes = await request(app)
+      .post(`/api/v1/gads/projects/${projectId}/extract`)
+      .set('x-correlation-id', 'req-timeout-504-test');
+
+    assert.strictEqual(timeoutRes.status, 504);
+    assert.strictEqual(timeoutRes.body.success, false);
+    assert.strictEqual(timeoutRes.body.error.code, 'GAD_EXTRACTION_TIMEOUT');
+    assert.strictEqual(typeof timeoutRes.body.error.message, 'string');
+    assert.strictEqual(timeoutRes.body.error.correlationId, 'req-timeout-504-test');
   });
 });

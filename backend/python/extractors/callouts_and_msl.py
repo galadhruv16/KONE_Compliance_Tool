@@ -1,6 +1,6 @@
 import math
 import re
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, NamedTuple, Optional, Tuple
 
 import cv2
 import fitz  # PyMuPDF
@@ -13,6 +13,34 @@ from extractors.tokens import (
     render_crop_bgr,
 )
 from pdf_utils import expand_lift_token_or_range
+
+MAX_RECROPS_PER_PAGE = 8
+MAX_RECROPS_PER_KEY = 2
+
+_BB_MISREAD_RE = re.compile(
+    r"([1-3]\d{3})\s+(88|B8|8B|BB|日日|8日|日8|ВВ)",
+    re.IGNORECASE,
+)
+_NORMALIZED_MISREAD_TOKEN_RE = re.compile(
+    r"\b(?:0D|D0|OD|B8|8B|D8G|88|日日|8日|日8|ВВ)\b",
+    re.IGNORECASE,
+)
+
+# Relative car-plan DD geometry proportions anchored to DBG -> door vertical span (span = rcy - dcy)
+# and DBG callout width, enabling both standard (left-edge) and mirrored (right-edge) DD recovery.
+_DD_MIN_VERTICAL_SPAN = 0.12
+_DD_MAX_X_ALIGN_DELTA = 0.045
+_DD_Y_TOP_FRAC = 0.24
+_DD_Y_BOT_MARGIN_FRAC = 0.12
+_DD_X_INNER_SPAN_FRAC = 0.28
+_DD_X_OUTER_SPAN_FRAC = 0.58
+
+
+class Suspect(NamedTuple):
+    code: str
+    token: SpatialToken
+    priority: int
+    synthetic: bool
 
 
 DIM_KEY_MAP = {
@@ -282,7 +310,13 @@ def extract_dimension_and_hardware_callouts(
         re.IGNORECASE,
     )
 
-    for tok in work_tokens:
+    ordered_tokens = sorted(
+        work_tokens,
+        key=lambda t: 0 if t.source in {"NATIVE_TEXT", "CAD_ANNOT_TEXT"} else 1,
+    )
+    native_by_key_scope: Dict[Tuple[str, Tuple[str, ...]], Dict[str, Any]] = {}
+
+    for tok in ordered_tokens:
         txt = tok.text
         if len(txt) > 140:
             continue
@@ -291,6 +325,7 @@ def extract_dimension_and_hardware_callouts(
         if _EXCLUDE_NON_DIM_TEXT_RE.search(txt):
             continue
         scope = nearest_lifts(tok)
+        is_native = tok.source in {"NATIVE_TEXT", "CAD_ANNOT_TEXT"}
 
         for m in dim_pat.finditer(txt):
             if m.group(1) and m.group(2):
@@ -306,6 +341,7 @@ def extract_dimension_and_hardware_callouts(
             else:
                 code, num_str = "TRAVEL", m.group(11)
 
+            raw_code = code
             if code in {"B8", "8B"}:
                 code = "BB"
             elif code in {"0D", "D0", "OD"}:
@@ -331,28 +367,44 @@ def extract_dimension_and_hardware_callouts(
             if val_int < lo or val_int > hi:
                 continue
 
+            raw_val = f"{num_str} {code}" if code != "TRAVEL" else f"{num_str} mm"
             key = (canon, num_str, tuple(scope))
             if key in seen:
                 continue
+
+            if not is_native and canon != "guide_rail_dbg":
+                native_match = native_by_key_scope.get((canon, tuple(scope)))
+                if native_match is not None and native_match.get("numericValue") != float(val_int):
+                    native_match["verificationStatus"] = "NEEDS_VERIFICATION"
+                    native_match["verificationNote"] = (
+                        f"Native callout '{native_match['rawValue']}' conflicts with OCR '{raw_val}'"
+                    )
+                    seen.add(key)
+                    continue
+
             seen.add(key)
             pname, comp = DIM_COMPONENT_META.get(canon, (f"{code} Dimension", "General CAD"))
-            callouts.append(
-                {
-                    "parameterName": pname,
-                    "canonicalKey": canon,
-                    "component": comp,
-                    "elevatorScope": scope,
-                    "rawValue": f"{num_str} {code}" if code != "TRAVEL" else f"{num_str} mm",
-                    "numericValue": float(val_int),
-                    "unit": "mm",
-                    "sourcePage": page_number,
-                    "sourceRegion": "DIMENSION_CALLOUT",
-                    "extractionMethod": tok.source if tok.source in {"NATIVE_TEXT", "CAD_ANNOT_TEXT"} else extraction_method,
-                    "confidence": 0.94 if extraction_method != "RAPIDOCR_CROP" else 0.88,
-                    "rectNorm": [round(tok.x0, 4), round(tok.y0, 4), round(tok.x1, 4), round(tok.y1, 4)],
-                    "verificationStatus": "VERIFIED",
-                }
-            )
+            was_normalized = raw_code != code
+            entry: Dict[str, Any] = {
+                "parameterName": pname,
+                "canonicalKey": canon,
+                "component": comp,
+                "elevatorScope": scope,
+                "rawValue": raw_val,
+                "numericValue": float(val_int),
+                "unit": "mm",
+                "sourcePage": page_number,
+                "sourceRegion": "DIMENSION_CALLOUT",
+                "extractionMethod": tok.source if is_native else extraction_method,
+                "confidence": 0.94 if is_native or extraction_method != "RAPIDOCR_CROP" else 0.88,
+                "rectNorm": [round(tok.x0, 4), round(tok.y0, 4), round(tok.x1, 4), round(tok.y1, 4)],
+                "verificationStatus": "NEEDS_VERIFICATION" if was_normalized else "VERIFIED",
+            }
+            if was_normalized:
+                entry["verificationNote"] = f"Normalized OCR label '{raw_code}' -> '{code}'"
+            callouts.append(entry)
+            if is_native and (canon, tuple(scope)) not in native_by_key_scope:
+                native_by_key_scope[(canon, tuple(scope))] = entry
 
         if sheet_category in ("UNKNOWN", "G_SHEET", "LANDING_DRAWING", "CAR_INTERIOR_DRAWING", "COP_DRAWING") and hw_pat.search(txt):
             clean_val = txt.strip()
@@ -421,7 +473,7 @@ def verify_and_recover_page_dimensions(
         re.IGNORECASE,
     )
     existing_keys = {c["canonicalKey"] for c in callouts}
-    suspect_boxes: List[Tuple[str, SpatialToken]] = []
+    suspect_boxes: List[Suspect] = []
 
     for tok in all_tokens:
         if tok.cx >= 0.72 and tok.cy >= 0.72:
@@ -443,19 +495,17 @@ def verify_and_recover_page_dimensions(
             lo, hi = DIM_BOUNDS.get(code, (100, 600000))
             val = int(num_s)
             if val < lo or val > hi:
-                suspect_boxes.append((code, tok))
+                suspect_boxes.append(Suspect(code, tok, priority=2, synthetic=False))
                 break
 
         txt_up = tok.text.strip().upper()
         if "car_depth_dd" not in existing_keys and txt_up in {"DD", "0D", "D0", "OD"}:
-            suspect_boxes.append(("DD", tok))
-        if "car_width_bb" not in existing_keys and re.search(
-            r"\b([1-3]\d{3})\s*(?:88|B8|8B|日日|BB)\b", tok.text, re.IGNORECASE
-        ):
-            suspect_boxes.append(("BB", tok))
+            suspect_boxes.append(Suspect("DD", tok, priority=2, synthetic=False))
+        if "car_width_bb" not in existing_keys and _BB_MISREAD_RE.search(tok.text):
+            suspect_boxes.append(Suspect("BB", tok, priority=1, synthetic=False))
         if "door_clear_width_ll" not in existing_keys:
             if re.search(r"\b1\d{2}[^\w\s]?\s*L\b|\b\d{3,4}\s*[μu]\b", tok.text, re.IGNORECASE):
-                suspect_boxes.append(("LL", tok))
+                suspect_boxes.append(Suspect("LL", tok, priority=2, synthetic=False))
 
     if "car_width_bb" not in existing_keys:
         dbg_centers = [
@@ -465,12 +515,12 @@ def verify_and_recover_page_dimensions(
         ]
         if dbg_centers:
             for tok in all_tokens:
-                if re.fullmatch(r"([1-3]\d{3})\s+([^\d\s]{1,3}|88|B8|8B)", tok.text.strip()):
+                if _BB_MISREAD_RE.fullmatch(tok.text.strip()):
                     if any(
                         abs(tok.cx - dcx) <= 0.025 and 0.004 <= (tok.cy - dcy) <= 0.045
                         for dcx, dcy in dbg_centers
                     ):
-                        suspect_boxes.append(("BB", tok))
+                        suspect_boxes.append(Suspect("BB", tok, priority=1, synthetic=False))
 
     if "door_clear_width_ll" not in existing_keys:
         lr_cands = [c for c in callouts if c["canonicalKey"] == "door_raw_width_lr" and c.get("rectNorm")]
@@ -484,7 +534,7 @@ def verify_and_recover_page_dimensions(
                 "LL",
                 "RAPIDOCR_CROP",
             )
-            suspect_boxes.append(("LL", synth_tok))
+            suspect_boxes.append(Suspect("LL", synth_tok, priority=0, synthetic=True))
 
     if sheet_category == "I_SHEET" and "car_depth_dd" not in existing_keys:
         dbg_cands = [
@@ -499,33 +549,54 @@ def verify_and_recover_page_dimensions(
         for dc in dbg_cands:
             dcx = 0.5 * (dc["rectNorm"][0] + dc["rectNorm"][2])
             dcy = 0.5 * (dc["rectNorm"][1] + dc["rectNorm"][3])
+            dbg_w = max(0.01, abs(dc["rectNorm"][2] - dc["rectNorm"][0]))
             for dr in door_cands:
                 rcx = 0.5 * (dr["rectNorm"][0] + dr["rectNorm"][2])
                 rcy = 0.5 * (dr["rectNorm"][1] + dr["rectNorm"][3])
-                if abs(dcx - rcx) <= 0.045 and (rcy - dcy) >= 0.14:
-                    synth_dd = SpatialToken(
-                        max(0.0, dcx - 0.145),
-                        max(0.0, dcy + 0.06),
-                        max(0.02, dcx - 0.075),
-                        min(1.0, rcy - 0.03),
-                        "DD",
-                        "RAPIDOCR_CROP",
-                    )
-                    suspect_boxes.append(("DD", synth_dd))
+                span = rcy - dcy
+                if abs(dcx - rcx) <= _DD_MAX_X_ALIGN_DELTA and span >= _DD_MIN_VERTICAL_SPAN:
+                    ref_span = max(span, dbg_w * 2.5)
+                    y_top = max(0.0, dcy + span * _DD_Y_TOP_FRAC)
+                    y_bot = min(1.0, rcy - span * _DD_Y_BOT_MARGIN_FRAC)
+                    inner = ref_span * _DD_X_INNER_SPAN_FRAC
+                    outer = ref_span * _DD_X_OUTER_SPAN_FRAC
+                    for x_left, x_right in [
+                        (max(0.0, dcx - outer), max(0.02, dcx - inner)),
+                        (min(0.98, dcx + inner), min(1.0, dcx + outer)),
+                    ]:
+                        if x_right > x_left + 0.01 and y_bot > y_top + 0.01:
+                            synth_dd = SpatialToken(
+                                x_left,
+                                y_top,
+                                x_right,
+                                y_bot,
+                                "DD",
+                                "RAPIDOCR_CROP",
+                            )
+                            suspect_boxes.append(Suspect("DD", synth_dd, priority=0, synthetic=True))
                     added_dd_box = True
                     break
             if added_dd_box:
                 break
 
+    suspect_boxes.sort(key=lambda s: s.priority)
+
     recovered_tokens: List[SpatialToken] = []
+    recrop_regions: List[Tuple[Tuple[float, float, float, float], bool, str]] = []
     if ocr_engine is not None:
         seen_rects: List[Tuple[float, float]] = []
-        for _, stok in suspect_boxes:
-            if len(seen_rects) >= 8:
+        per_key_counts: Dict[str, int] = {}
+        pad = 0.035
+        for suspect in suspect_boxes:
+            if len(seen_rects) >= MAX_RECROPS_PER_PAGE:
                 break
+            if per_key_counts.get(suspect.code, 0) >= MAX_RECROPS_PER_KEY:
+                continue
+            stok = suspect.token
             if any(abs(stok.cx - sx) <= 0.04 and abs(stok.cy - sy) <= 0.04 for sx, sy in seen_rects):
                 continue
             seen_rects.append((stok.cx, stok.cy))
+            per_key_counts[suspect.code] = per_key_counts.get(suspect.code, 0) + 1
             pad_box = (stok.x0, stok.y0, stok.x1, stok.y1)
             rec_toks = recrop_verify_token(
                 page,
@@ -534,9 +605,16 @@ def verify_and_recover_page_dimensions(
                 skew_deg,
                 ocr_engine,
                 try_vertical=True,
-                pad=0.035,
+                pad=pad,
             )
             recovered_tokens.extend(rec_toks)
+            padded_box = (
+                max(0.0, pad_box[0] - pad),
+                max(0.0, pad_box[1] - pad),
+                min(1.0, pad_box[2] + pad),
+                min(1.0, pad_box[3] + pad),
+            )
+            recrop_regions.append((padded_box, suspect.synthetic, suspect.code))
 
     if recovered_tokens:
         merged_toks = all_tokens + recovered_tokens
@@ -555,7 +633,33 @@ def verify_and_recover_page_dimensions(
                 continue
             rk = (rc["canonicalKey"], rc["rawValue"], tuple(rc["elevatorScope"]))
             if rk not in old_keys:
-                rc["verificationNote"] = "Recovered via 4.5x CLAHE verification loop"
+                rect = rc.get("rectNorm") or [0.0, 0.0, 0.0, 0.0]
+                rcx = 0.5 * (rect[0] + rect[2])
+                rcy = 0.5 * (rect[1] + rect[3])
+                from_synthetic = any(
+                    is_synth
+                    and (rbox[0] <= rcx <= rbox[2] and rbox[1] <= rcy <= rbox[3])
+                    and (
+                        DIM_KEY_MAP.get(rcode) == rc["canonicalKey"]
+                        or (rcode == "DBG" and rc["canonicalKey"] in {"car_dbg", "cwt_dbg", "guide_rail_dbg"})
+                    )
+                    for rbox, is_synth, rcode in recrop_regions
+                )
+                code_normalized = rc.get("verificationStatus") == "NEEDS_VERIFICATION" or any(
+                    abs(rt.cx - rcx) <= 0.02
+                    and abs(rt.cy - rcy) <= 0.02
+                    and bool(_NORMALIZED_MISREAD_TOKEN_RE.search(rt.text))
+                    for rt in recovered_tokens
+                )
+                if from_synthetic or code_normalized:
+                    rc["verificationStatus"] = "NEEDS_VERIFICATION"
+                    rc["verificationNote"] = (
+                        "Recovered from synthetic crop box via 4.5x CLAHE verification loop"
+                        if from_synthetic
+                        else "Recovered via 4.5x CLAHE verification loop (normalized OCR label)"
+                    )
+                else:
+                    rc["verificationNote"] = "Recovered via 4.5x CLAHE verification loop"
                 callouts.append(rc)
                 old_keys.add(rk)
         existing_keys = {c["canonicalKey"] for c in callouts}
@@ -583,11 +687,7 @@ def verify_and_recover_page_dimensions(
                 if expand_lift_token_or_range(t.text)
             ]
             for tok in all_scan_toks:
-                m88 = re.fullmatch(
-                    r"([1-3]\d{3})\s+(?:88|B8|8B|日日|BB)",
-                    tok.text.strip(),
-                    re.IGNORECASE,
-                )
+                m88 = _BB_MISREAD_RE.fullmatch(tok.text.strip())
                 if not m88:
                     continue
                 val_int = int(m88.group(1))
@@ -608,6 +708,7 @@ def verify_and_recover_page_dimensions(
                             best_d = d
                             bb_scope = l_ids
                     pname, comp = DIM_COMPONENT_META["car_width_bb"]
+                    has_literal_bb = bool(re.search(r"\bBB\b", tok.text, re.IGNORECASE))
                     callouts.append(
                         {
                             "parameterName": pname,
@@ -620,10 +721,14 @@ def verify_and_recover_page_dimensions(
                             "sourcePage": page_number,
                             "sourceRegion": "DIMENSION_CALLOUT",
                             "extractionMethod": extraction_method,
-                            "confidence": 0.88,
+                            "confidence": 0.88 if has_literal_bb else 0.75,
                             "rectNorm": [round(tok.x0, 4), round(tok.y0, 4), round(tok.x1, 4), round(tok.y1, 4)],
-                            "verificationStatus": "VERIFIED",
-                            "verificationNote": "Recovered BB from car-plan DBG stack",
+                            "verificationStatus": "VERIFIED" if has_literal_bb else "NEEDS_VERIFICATION",
+                            "verificationNote": (
+                                "Recovered BB from car-plan DBG stack"
+                                if has_literal_bb
+                                else f"Recovered BB from car-plan DBG stack (label read as '{tok.text.strip()}')"
+                            ),
                         }
                     )
                     break

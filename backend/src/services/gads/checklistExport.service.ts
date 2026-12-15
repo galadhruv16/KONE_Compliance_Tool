@@ -1,10 +1,66 @@
 import ExcelJS from 'exceljs';
 import {
+  GadActionSummaryBucket,
+  GadActionSummaryItem,
+  GadActionSummarySource,
   GadComparisonFinding,
   GadMs2Classification,
+  GadProjectActionSummary,
   GadProjectComparisonResult,
   GadProjectWorkspace,
 } from '../../types/gad.js';
+import { buildProjectActionSummary } from './comparison/actionSummaryBuilder.js';
+
+const ACTION_BUCKET_META: Record<
+  GadActionSummaryBucket,
+  { label: string; fillHex: string }
+> = {
+  SL_CHANGE: { label: 'SL Change Required', fillHex: 'FFFEE2E2' },
+  MISSING_VALUE: { label: 'Missing / Not Detected', fillHex: 'FFF1F5F9' },
+  NEEDS_VERIFICATION: { label: 'Needs Verification', fillHex: 'FFFEF3C7' },
+  LOCAL_NOTE: { label: 'Local Note', fillHex: 'FFEFF6FF' },
+};
+
+const ACTION_SOURCE_LABELS: Record<GadActionSummarySource, string> = {
+  G_SHEET_CORE: 'G-Sheet Core',
+  STRUCTURAL_DIM: 'Structural Dim',
+  MSL_ITEMS: 'M/S/L Items',
+  FLOOR_CHART: 'Floor Chart',
+  NATIVE_ANNOTATION: 'PDF Annotation',
+  COVERAGE: 'Coverage / Sheet',
+};
+
+function resolveExportActionSummary(
+  results: GadProjectComparisonResult
+): GadProjectActionSummary | null {
+  if (results.actionSummary) {
+    return results.actionSummary;
+  }
+  if (results.elevatorTables && results.elevatorTables.length > 0) {
+    return buildProjectActionSummary(results);
+  }
+  return null;
+}
+
+function formatSheetPageCell(sheetCode: string | null, pageNumber: number | null): string {
+  if (pageNumber === null) return sheetCode ?? '';
+  return sheetCode ? `${sheetCode} p.${pageNumber}` : `p.${pageNumber}`;
+}
+
+function collectCleanElevatorIds(summary: GadProjectActionSummary): string[] {
+  return summary.elevators
+    .filter(
+      (e) =>
+        e.counts.slChanges === 0 &&
+        e.counts.missingValues === 0 &&
+        e.counts.needsVerification === 0
+    )
+    .map((e) => e.elevatorId);
+}
+
+function collectAllSummaryItems(summary: GadProjectActionSummary): GadActionSummaryItem[] {
+  return [...summary.elevators.flatMap((e) => e.items), ...summary.projectWideItems];
+}
 
 function effectiveClassificationOf(finding: GadComparisonFinding): GadMs2Classification {
   return finding.signOff ? finding.signOff.effectiveClassification : finding.classification;
@@ -180,6 +236,56 @@ export function buildGadChecklistCsv(
     }
   }
 
+  const actionSummary = resolveExportActionSummary(results);
+  if (actionSummary) {
+    const cleanIds = collectCleanElevatorIds(actionSummary);
+    const items = collectAllSummaryItems(actionSummary);
+    lines.push('');
+    lines.push(
+      [
+        'Action Summary Elevator',
+        'Category',
+        'Source',
+        'Parameter',
+        'SL Sheet / Page',
+        'Approved Sheet / Page',
+        'Action Summary Sentence',
+      ]
+        .map(csvEscape)
+        .join(',')
+    );
+    for (const item of items) {
+      lines.push(
+        [
+          item.elevatorId === 'PROJECT_WIDE' ? 'Project-Wide' : item.elevatorId,
+          ACTION_BUCKET_META[item.bucket].label,
+          ACTION_SOURCE_LABELS[item.source],
+          item.parameterLabel,
+          formatSheetPageCell(item.slSheetCode, item.slPageNumber),
+          formatSheetPageCell(item.approvedSheetCode, item.approvedPageNumber),
+          item.sentence,
+        ]
+          .map(csvEscape)
+          .join(',')
+      );
+    }
+    if (cleanIds.length > 0) {
+      lines.push(
+        [
+          'CLEAN LIFTS',
+          'No Changes Required',
+          'Summary',
+          `${cleanIds.length} lift(s)`,
+          '',
+          '',
+          `No Changes Required: ${cleanIds.join(', ')}`,
+        ]
+          .map(csvEscape)
+          .join(',')
+      );
+    }
+  }
+
   return lines.join('\r\n');
 }
 
@@ -211,7 +317,62 @@ export async function buildGadChecklistWorkbookBuffer(
   ]);
   summarySheet.getRow(1).font = { bold: true };
 
-  // Sheet 2 (when elevatorTables present): Elevator Dimension Matrix
+  // Sheet 2 (when actionSummary or elevatorTables present): Action Summary
+  const actionSummary = resolveExportActionSummary(results);
+  if (actionSummary) {
+    const actionSheet = wb.addWorksheet('Action Summary');
+    actionSheet.columns = [
+      { header: 'Elevator', key: 'elevator', width: 14 },
+      { header: 'Category', key: 'category', width: 22 },
+      { header: 'Source', key: 'source', width: 18 },
+      { header: 'Parameter', key: 'parameter', width: 28 },
+      { header: 'SL Sheet / Page', key: 'slSheetPage', width: 16 },
+      { header: 'Approved Sheet / Page', key: 'appSheetPage', width: 20 },
+      { header: 'Action Summary Sentence', key: 'sentence', width: 78 },
+    ];
+    actionSheet.getRow(1).font = { bold: true };
+
+    const allItems = collectAllSummaryItems(actionSummary);
+    for (const item of allItems) {
+      const bucketMeta = ACTION_BUCKET_META[item.bucket];
+      const added = actionSheet.addRow({
+        elevator: item.elevatorId === 'PROJECT_WIDE' ? 'Project-Wide' : item.elevatorId,
+        category: bucketMeta.label,
+        source: ACTION_SOURCE_LABELS[item.source],
+        parameter: item.parameterLabel,
+        slSheetPage: formatSheetPageCell(item.slSheetCode, item.slPageNumber),
+        appSheetPage: formatSheetPageCell(item.approvedSheetCode, item.approvedPageNumber),
+        sentence: item.sentence,
+      });
+      added.getCell('category').fill = {
+        type: 'pattern',
+        pattern: 'solid',
+        fgColor: { argb: bucketMeta.fillHex },
+      };
+      added.getCell('sentence').alignment = { wrapText: true, vertical: 'top' };
+    }
+
+    const cleanIds = collectCleanElevatorIds(actionSummary);
+    if (cleanIds.length > 0) {
+      const cleanRow = actionSheet.addRow({
+        elevator: 'CLEAN LIFTS',
+        category: 'No Changes Required',
+        source: 'Summary',
+        parameter: `${cleanIds.length} lift(s)`,
+        slSheetPage: '',
+        appSheetPage: '',
+        sentence: `No Changes Required: ${cleanIds.join(', ')}`,
+      });
+      cleanRow.getCell('category').fill = {
+        type: 'pattern',
+        pattern: 'solid',
+        fgColor: { argb: 'FFD1FAE5' },
+      };
+      cleanRow.getCell('sentence').alignment = { wrapText: true, vertical: 'top' };
+    }
+  }
+
+  // Sheet 3 (when elevatorTables present): Elevator Dimension Matrix
   if (results.elevatorTables && results.elevatorTables.length > 0) {
     const matrixSheet = wb.addWorksheet('Elevator Dimension Matrix');
     matrixSheet.columns = [

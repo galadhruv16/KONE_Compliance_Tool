@@ -16,7 +16,7 @@ import {
   normalizeDimKey,
   STRUCTURAL_DIM_KEYS,
 } from './specDiff.js';
-import { areSpecValuesEquivalent } from './specEquivalence.js';
+import { areSpecValuesEquivalent, hasUnverifiedSide } from './specEquivalence.js';
 
 const G_SHEET_CORE_ORDER: Array<{ key: string; label: string; component: string }> = [
   { key: 'safety_code', label: 'Safety Code', component: 'Regulation' },
@@ -86,16 +86,13 @@ function computeRowStatus(
   appParam: GadSpecParamEntry | undefined
 ): GadTableRowStatus {
   if (slParam && appParam) {
-    if (
-      slParam.verificationStatus === 'NEEDS_VERIFICATION' ||
-      appParam.verificationStatus === 'NEEDS_VERIFICATION'
-    ) {
+    if (hasUnverifiedSide(slParam, appParam)) {
       return 'VERIFY';
     }
     return areSpecValuesEquivalent(canonKey, slParam, appParam) ? 'MATCH' : 'MISMATCH';
   }
   const present = slParam ?? appParam;
-  if (present?.verificationStatus === 'NEEDS_VERIFICATION') {
+  if (hasUnverifiedSide(present, undefined)) {
     return 'VERIFY';
   }
   return 'MISSING';

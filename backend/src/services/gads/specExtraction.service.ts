@@ -39,6 +39,22 @@ interface SpecExtractRawOutput {
   approvedPages?: GadPageExtractionResult[];
 }
 
+export function computeSpecExtractionTimeoutMs(
+  totalPages: number,
+  ceilingMs?: number
+): number {
+  const envRaw = process.env.GAD_EXTRACTION_TIMEOUT_CEILING_MS;
+  const parsedEnv = envRaw ? parseInt(envRaw, 10) : NaN;
+  const ceiling =
+    ceilingMs !== undefined && Number.isFinite(ceilingMs) && ceilingMs > 0
+      ? ceilingMs
+      : Number.isFinite(parsedEnv) && parsedEnv >= 180_000
+        ? parsedEnv
+        : 1_800_000;
+  const safePages = Number.isFinite(totalPages) && totalPages > 0 ? totalPages : 0;
+  return Math.min(ceiling, Math.max(180_000, safePages * 45_000));
+}
+
 export class PythonSpecExtractionWorker implements SpecExtractionWorker {
   private readonly scriptPath: string;
 
@@ -55,7 +71,7 @@ export class PythonSpecExtractionWorker implements SpecExtractionWorker {
     try {
       await fs.writeFile(tmpInputPath, JSON.stringify(input), 'utf8');
       const totalPages = input.slPages.length + input.approvedPages.length;
-      const timeoutMs = Math.min(1_800_000, Math.max(600_000, totalPages * 45_000));
+      const timeoutMs = computeSpecExtractionTimeoutMs(totalPages);
       const parsed = await runPythonWorkerJson<SpecExtractRawOutput>(
         this.scriptPath,
         ['--input', tmpInputPath],
@@ -77,8 +93,12 @@ export class PythonSpecExtractionWorker implements SpecExtractionWorker {
     } catch (err) {
       if (err instanceof PdfValidationError) throw err;
       if (err instanceof PythonWorkerError) {
+        const code =
+          err.httpStatus === 504 || err.code === 'PDF_WORKER_TIMEOUT'
+            ? 'GAD_EXTRACTION_TIMEOUT'
+            : err.code;
         throw new PdfValidationError(
-          err.code,
+          code,
           err.message || 'Spec extraction worker failed.',
           err.httpStatus
         );

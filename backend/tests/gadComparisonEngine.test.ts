@@ -2237,6 +2237,166 @@ describe('GAD-F9 Fleet Normalization, 3-Layer Diff & MS2 Gate Engine', () => {
     assert.strictEqual(feTbl?.rows.find((r) => r.parameterKey === 'floors_stops')?.status, 'MISMATCH');
     assert.strictEqual(peTbl?.rows.find((r) => r.parameterKey === 'floors_stops')?.status, 'MATCH');
   });
+
+  it('surfaces NEEDS_VERIFICATION entries as REQUIRES_ENGINEERING_REVIEW even when primary values match (F1) and handles slash-pair edge cases (F4)', () => {
+    const slDisc: GadPageDiscovery[] = [
+      makeDiscoveryPage(1, 'G_SHEET', { sheetCode: 'G-1', elevatorIds: ['T1-FE01', 'T1-PE01', 'T1-PE02'] }),
+    ];
+    const appDisc: GadPageDiscovery[] = [
+      makeDiscoveryPage(1, 'G_SHEET', { sheetCode: 'G-1', elevatorIds: ['T1-FE01', 'T1-PE01', 'T1-PE02'] }),
+    ];
+    const mapping: GadProjectMapping = {
+      version: 1,
+      locked: true,
+      generatedAt: new Date().toISOString(),
+      lockedAt: new Date().toISOString(),
+      elevators: [
+        { elevatorId: 'T1-FE01', inSl: true, inApproved: true, status: 'MATCHED', similarToElevatorId: null, notes: '' },
+        { elevatorId: 'T1-PE01', inSl: true, inApproved: true, status: 'MATCHED', similarToElevatorId: null, notes: '' },
+        { elevatorId: 'T1-PE02', inSl: true, inApproved: true, status: 'MATCHED', similarToElevatorId: null, notes: '' },
+      ],
+      sheetPairs: [
+        {
+          pairId: 'pair-g1',
+          pairKind: 'EXACT_MATCH',
+          sheetCategory: 'G_SHEET',
+          label: 'G-1',
+          slPageNumbers: [1],
+          approvedPageNumbers: [1],
+          coveredElevators: ['T1-FE01', 'T1-PE01', 'T1-PE02'],
+          resolutionStatus: 'CONFIRMED',
+          notes: '',
+        },
+      ],
+    };
+
+    const mkParam = (
+      lift: string,
+      canonicalKey: string,
+      parameterName: string,
+      rawValue: string,
+      numericValue: number | null,
+      unit: string | null,
+      extra?: { verificationStatus?: 'VERIFIED' | 'NEEDS_VERIFICATION'; verificationNote?: string }
+    ) => ({
+      parameterName,
+      canonicalKey,
+      elevatorScope: [lift],
+      rawValue,
+      numericValue,
+      unit,
+      sourcePage: 1,
+      sourceRegion: 'SPEC_TABLE' as const,
+      extractionMethod: 'RAPIDOCR_CROP' as const,
+      confidence: 0.9,
+      ...extra,
+    });
+
+    const extraction: GadProjectExtractionData = {
+      version: 1,
+      mappingVersion: 1,
+      extractedAt: new Date().toISOString(),
+      slPages: [
+        {
+          slot: 'slPdf',
+          pageNumber: 1,
+          sheetCategory: 'G_SHEET',
+          sheetCode: 'G-1',
+          extractionMethod: 'RAPIDOCR_CROP',
+          specParams: [
+            // F1: equal primary values, SL marked NEEDS_VERIFICATION -> must produce REQUIRES_ENGINEERING_REVIEW
+            mkParam('T1-FE01', 'travel', 'Travel', '157800 mm', 157800, 'mm', {
+              verificationStatus: 'NEEDS_VERIFICATION',
+              verificationNote: 'Multiple values detected in cell: 157800 mm | 162450mm',
+            }),
+            // F1: both VERIFIED & equal -> zero findings
+            mkParam('T1-PE01', 'rated_load', 'Rated load', '1600 kg', 1600, 'kg', {
+              verificationStatus: 'VERIFIED',
+            }),
+            // F4: '53/52' vs '53 / 52 nos' -> equivalent (zero findings)
+            mkParam('T1-PE01', 'floors_stops', 'No. of floors/No. of stops', '53/52', 53, null),
+            // F4: '53/52' vs '53 floors' (unparseable) -> REQUIRES_ENGINEERING_REVIEW
+            mkParam('T1-PE02', 'floors_stops', 'No. of floors/No. of stops', '53/52', 53, null),
+          ],
+          dimensionCallouts: [],
+          floorCharts: [],
+          digitalAnnotations: [],
+          warnings: [],
+        },
+      ],
+      approvedPages: [
+        {
+          slot: 'approvedPdf',
+          pageNumber: 1,
+          sheetCategory: 'G_SHEET',
+          sheetCode: 'G-1',
+          extractionMethod: 'CAD_ANNOT_TEXT',
+          specParams: [
+            mkParam('T1-FE01', 'travel', 'Travel', '157800 mm', 157800, 'mm', {
+              verificationStatus: 'VERIFIED',
+            }),
+            mkParam('T1-PE01', 'rated_load', 'Rated load', '1600 kg', 1600, 'kg', {
+              verificationStatus: 'VERIFIED',
+            }),
+            mkParam('T1-PE01', 'floors_stops', 'No. of floors/No. of stops', '53 / 52 nos', 53, null),
+            mkParam('T1-PE02', 'floors_stops', 'No. of floors/No. of stops', '53 floors', 53, null),
+          ],
+          dimensionCallouts: [],
+          floorCharts: [],
+          digitalAnnotations: [],
+          warnings: [],
+        },
+      ],
+      summary: {
+        extractedAt: new Date().toISOString(),
+        mappingVersion: 1,
+        slPagesExtracted: 1,
+        approvedPagesExtracted: 1,
+        specParamCount: 8,
+        dimensionCalloutCount: 0,
+        floorChartCount: 0,
+        digitalAnnotationCount: 0,
+      },
+    };
+
+    const res = runDeterministicComparison({
+      mapping,
+      extraction,
+      redlines: null,
+      slDiscovery: slDisc,
+      approvedDiscovery: appDisc,
+    });
+
+    // F1: verdict must not be clear
+    assert.strictEqual(res.ms2Verdict, 'REQUIRES_REVIEW');
+
+    // F1: travel NEEDS_VERIFICATION with equal value -> exactly 1 REQUIRES_ENGINEERING_REVIEW finding
+    const feTravelFindings = res.findings.filter(
+      (f) => f.parameterKey === 'travel' && f.elevatorIds.includes('T1-FE01')
+    );
+    assert.strictEqual(feTravelFindings.length, 1);
+    assert.strictEqual(feTravelFindings[0]!.classification, 'REQUIRES_ENGINEERING_REVIEW');
+    assert.ok(feTravelFindings[0]!.rationale.includes('162450mm'));
+
+    // F1: linkedFindingId populated on VERIFY row
+    const feTbl = res.elevatorTables?.find((t) => t.elevatorId === 'T1-FE01');
+    const feTravelRow = feTbl?.rows.find((r) => r.parameterKey === 'travel');
+    assert.strictEqual(feTravelRow?.status, 'VERIFY');
+    assert.strictEqual(feTravelRow?.linkedFindingId, feTravelFindings[0]!.findingId);
+
+    // F1 & F4: verified equal rated_load and '53/52' vs '53 / 52 nos' produce zero findings
+    assert.strictEqual(
+      res.findings.some((f) => f.elevatorIds.includes('T1-PE01')),
+      false
+    );
+
+    // F4: unparseable floors_stops -> REQUIRES_ENGINEERING_REVIEW (not SUPPLY_LINE_IMPACT)
+    const pe02Floors = res.findings.find(
+      (f) => f.parameterKey === 'floors_stops' && f.elevatorIds.includes('T1-PE02')
+    );
+    assert.ok(pe02Floors);
+    assert.strictEqual(pe02Floors.classification, 'REQUIRES_ENGINEERING_REVIEW');
+  });
 });
 
 describe('GAD-F9 Comparison REST API (/api/v1/gads/projects/:id/compare)', () => {

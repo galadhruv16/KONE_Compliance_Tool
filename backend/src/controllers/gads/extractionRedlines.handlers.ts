@@ -26,6 +26,11 @@ export function createExtractionRedlineHandlers(
           specWorker
         );
 
+        const dimOcrFallbackPages = [
+          ...extraction.slPages,
+          ...extraction.approvedPages,
+        ].filter((p) => p.dimOcrFallbackUsed).length;
+
         logger.info('Completed structured CAD spec & floor-chart extraction', {
           event: 'gad.workspace.specs_extracted',
           correlationId: req.correlationId,
@@ -36,6 +41,7 @@ export function createExtractionRedlineHandlers(
           dimensionCalloutCount: extraction.summary.dimensionCalloutCount,
           floorChartCount: extraction.summary.floorChartCount,
           digitalAnnotationCount: extraction.summary.digitalAnnotationCount,
+          dimOcrFallbackPages,
           durationMs: Date.now() - startedAt,
         });
 

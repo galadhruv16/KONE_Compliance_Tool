@@ -30,8 +30,10 @@ from extractors.tokens import (
     SpatialToken,
     cluster_1d_centers,
     collect_native_and_annot_tokens,
+    merge_ocr_tokens_without_native_overlap,
     ocr_bgr_dual_orientation,
     ocr_bgr_to_tokens,
+    ocr_flags,
     render_crop_bgr,
 )
 
@@ -48,12 +50,8 @@ class _LazyRapidOCR:
         use_det = kwargs.pop("use_det", True)
         use_cls = kwargs.pop("use_cls", False)
         use_rec = kwargs.pop("use_rec", True)
-        try:
+        with ocr_flags(self._engine, use_det=use_det, use_cls=use_cls, use_rec=use_rec):
             return self._engine(img, use_det=use_det, use_cls=use_cls, use_rec=use_rec, **kwargs)
-        finally:
-            self._engine.use_det = True
-            self._engine.use_cls = False
-            self._engine.use_rec = True
 
 
 _FC_HINT_RE = re.compile(
@@ -95,7 +93,7 @@ def extract_page_structured(
         if has_dense_cad_tokens:
             spec_method = "CAD_ANNOT_TEXT" if bulk_cad_square else "NATIVE_TEXT"
             spec_params = parse_spec_table_from_tokens(
-                native_tokens, page_number, default_elevators, spec_method
+                native_tokens, page_number, default_elevators, spec_method, warnings=warnings
             )
         else:
             used_ocr = True
@@ -112,6 +110,7 @@ def extract_page_structured(
                 default_elevators,
                 "RAPIDOCR_CROP",
                 cell_recrop_ctx=(page, rotation_deg, skew_deg, ocr_engine),
+                warnings=warnings,
             )
             rest_box = (0.48, 0.02, 0.99, 0.96)
             rest_bgr = render_crop_bgr(
@@ -277,7 +276,7 @@ def extract_page_structured(
     needs_dim_ocr_fallback = (
         has_dense_cad_tokens
         and not full_page_ocr_done
-        and sheet_category in ("I_SHEET", "LAYOUT_A_SHEET", "LAYOUT_B_SHEET", "FLOOR_CHART")
+        and sheet_category in ("I_SHEET", "LAYOUT_A_SHEET", "LAYOUT_B_SHEET")
         and len(dimension_callouts) < min_expected_dims
     )
     if needs_dim_ocr_fallback:
@@ -287,7 +286,11 @@ def extract_page_structured(
             page, (0.0, 0.0, 1.0, 1.0), rotation_deg, skew_deg, scale=2.4, max_side=2600
         )
         dim_fallback_tokens = ocr_bgr_dual_orientation(ocr_engine, dim_fallback_bgr)
-        all_tokens.extend(dim_fallback_tokens)
+        all_tokens.extend(
+            merge_ocr_tokens_without_native_overlap(
+                all_tokens, dim_fallback_tokens, iou_threshold=0.3
+            )
+        )
         callout_method = "RAPIDOCR_CROP"
         dimension_callouts = extract_dimension_and_hardware_callouts(
             all_tokens,
@@ -367,6 +370,7 @@ def extract_page_structured(
         "digitalAnnotations": digital_annotations,
         "landingEquipmentInventory": b_equip_inventory,
         "warnings": warnings,
+        "dimOcrFallbackUsed": bool(needs_dim_ocr_fallback),
     }
 
 

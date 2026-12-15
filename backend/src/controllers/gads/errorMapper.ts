@@ -19,7 +19,11 @@ export function handleKnownWorkspaceError(
     });
     const payload: ApiResponse = {
       success: false,
-      error: { code: err.code, message: err.message },
+      error: {
+        code: err.code,
+        message: err.message,
+        correlationId: req.correlationId,
+      },
     };
     res.status(400).json(payload);
     return true;
@@ -33,7 +37,11 @@ export function handleKnownWorkspaceError(
     });
     const payload: ApiResponse = {
       success: false,
-      error: { code: err.code, message: err.message },
+      error: {
+        code: err.code,
+        message: err.message,
+        correlationId: req.correlationId,
+      },
     };
     res.status(404).json(payload);
     return true;
@@ -48,7 +56,11 @@ export function handleKnownWorkspaceError(
     });
     const payload: ApiResponse = {
       success: false,
-      error: { code: err.code, message: err.message },
+      error: {
+        code: err.code,
+        message: err.message,
+        correlationId: req.correlationId,
+      },
     };
     res.status(err.httpStatus).json(payload);
     return true;

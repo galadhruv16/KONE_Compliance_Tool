@@ -7,6 +7,57 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added — Per-Elevator Action Summary & Supply-Line Email Generator (2026-12-14)
+- **Shared Action Summary Types (`backend/src/types/gad/comparison.types.ts`, `frontend/src/types/gad.ts`):**
+  - Added `GadActionSummaryBucket`, `GadActionSummarySource`, `GadActionSummaryItem`, `GadElevatorActionSummary`, and `GadProjectActionSummary`, plus optional `actionSummary?: GadProjectActionSummary` on `GadProjectComparisonResult`.
+- **100% Offline Deterministic Action Summary Builder (`backend/src/services/gads/comparison/actionSummaryBuilder.ts`):**
+  - Implemented `buildProjectActionSummary` and `formatProvenance` generating concise, provenance-cited action sentences per elevator across `G_SHEET_CORE`, `STRUCTURAL_DIM`, `MSL_ITEMS`, concise per-floor `FLOOR_CHART` schedules (Stop Count, Travel Sum, and every differing floor without duplicating `FLOOR_CHART_DIFF` findings), `NATIVE_ANNOTATION`, `COVERAGE` alerts (`elevators` vs `projectWideItems`), and orphaned `SPEC_DIMENSION_DIFF` findings with strict row-to-finding deduplication and deterministic `groupSignature` generation across `"Similar To"` lifts.
+  - Explicitly distinguishes `SL_CHANGE`, all three `MISSING_VALUE` scenarios (`Approved` missing, `SL` missing, both missing), `NEEDS_VERIFICATION`, and `LOCAL_NOTE`, while omitting clean `MATCH` and `CONFIRMED_MATCH_OCR_CORRECTED` rows.
+- **Pipeline, Live Reactivity & Export Integration (`comparisonEngine.service.ts`, `analysisStage.ts`, `comparisonExport.handlers.ts`, `checklistExport.service.ts`):**
+  - Wired `buildProjectActionSummary` into `runDeterministicComparison`, `verifyTableRowStage` (`PATCH /table-rows/:rowId/verify`), and `updateFindingSignOffStage` (`PATCH /findings/:findingId/sign-off`), and added a read-only in-memory hydration fallback in `GET /api/v1/gads/projects/:projectId/results` for legacy `results.json` workspaces.
+  - Updated `checklistExport.service.ts` to insert `Action Summary` as Sheet 2 (`6-sheet` `.xlsx` + matching CSV section) whenever `actionSummary` or `elevatorTables` exist, preserving the legacy `4-sheet` workbook when neither is present.
+- **Stage 4 Default Tab & Supply-Line Email Modal (`ActionSummaryView.tsx`, `SupplyLineEmailModal.tsx`, `actionSummaryEmail.ts`, `GadMs2DashboardPanel.tsx`, `GadMs2Dashboard.styles.ts`):**
+  - Made **Action Summary** the new default Stage 4 tab (keeping `Elevator Parameter & Dimension Table`, `Floor-Chart Diff Matrix`, `Native PDF Annotations`, and `Coverage & Sheet Alerts` one click away), defaulting to `SL_CHANGE` + `MISSING_VALUE` with count-badged toggles (`Include Missing Values`, `Include Needs Verification`, `Include Local Construction Notes`, `Group identical lifts`), clean-lift collapse strip, inline `View Proof` (2600px Hi-Res modal), and inline `Verify / Edit` wired to `onVerifyTableRow`.
+  - Built deterministic offline `buildSupplyLineEmailDraft` + `groupElevatorSummaries` and `<SupplyLineEmailModal />` supporting filter/grouping toggles, editable Subject & Body with manual-edit preservation/reset, 1-click clipboard copy (`Body`, `Subject`, `Subject + Body`), and `.txt` download.
+- **Verified (`gadActionSummary.test.ts`, `gadMs2DashboardExport.test.ts`, `npm run build`, `npm test`):**
+  - Added `backend/tests/gadActionSummary.test.ts` (`8` tests covering provenance formatting, sentence templates, missing-value variants, floor-chart diff summaries, annotation/coverage routing, `"Similar To"` `groupSignature` parity, live verify/sign-off reactivity, read-only legacy `GET /results`, orphaned finding fallback, and email grouping/drafting) and updated `backend/tests/gadMs2DashboardExport.test.ts` (`6-sheet` modern export alongside preserved `4-sheet` legacy test).
+  - `npm run build` (`backend tsc` + `frontend tsc -b && vite build`, `64` modules in `1.92s`): passed (`exit 0`).
+  - `npm test`: **`71 / 71` tests passed across `18 / 18` suites** in `13` test files (`fail 0`, `cancelled 0`, `skipped 0`, `176.30s`).
+
+### Fixed — Review Hardening for `37c7452` (F1–F12 — 2026-12-14)
+- **F1 — `NEEDS_VERIFICATION` Gate Across All Comparison Loops (`specEquivalence.ts`, `specDiff.ts`, `elevatorTableBuilder.ts`):**
+  - Added shared `hasUnverifiedSide(a, b)` helper and checked it **before** `areSpecValuesEquivalent` across all four comparison loops (Layer 1 per-sheet-pair, hierarchical structural, relocatable entity, and unmapped fallback) using distinct `verify|...` bucket keys. Even when primary values happen to match (e.g., `157800 mm` on both sides with a cell conflict), comparison now emits `REQUIRES_ENGINEERING_REVIEW` linked to the table `VERIFY` row so `ms2Verdict` never auto-clears.
+- **F2 — Recovered & Inferred Values Marked `NEEDS_VERIFICATION` (`callouts_and_msl.py`, `spec_tables.py`):**
+  - Geometric car-plan DBG-stack BB recovery now emits `NEEDS_VERIFICATION` (`confidence: 0.75`) unless the original token literally contains `BB`.
+  - `4.5×` CLAHE re-crop recovery emits `NEEDS_VERIFICATION` whenever the recovered callout comes from a synthetic crop box (`LL` above `LR`, left/right `DD`) or normalized OCR label (`0D/D0/OD`, `B8/8B`, `D8G`, `88`, `日日`).
+  - Recognizer-only (`use_det=False`) G-sheet cell re-crops emit `NEEDS_VERIFICATION` whenever the recovered value is single-digit, `score < 0.92`, or `strip_table_gridlines` stripped gridlines.
+- **F3 — G-Sheet Fragment Merging & Deterministic Conflict Primary (`spec_tables.py`, `extraction.types.ts`):**
+  - Added `_merge_cell_line_fragments` (vertical overlap `>= 50%`, horizontal gap `<= 0.012`, preserving separate unit-bearing values) before `_is_valid_g_spec_value` so split tokens (`157800` + `mm`, `EN81-20:` + `2020`) no longer cause false conflicts.
+  - Added deterministic conflict primary ranking (1: non-red printed ink via `_is_red_ink_crop` when crop rendering is available, 2: higher token confidence, 3: min `cy`, 4: min `x0`) and optional `alternateValues?: string[]` on `GadSpecParamEntry`.
+- **F4 — Exact Numeric Slash-Pair Parsing for `floors_stops` (`specEquivalence.ts`, `specDiff.ts`):**
+  - Added `parseSlashPair` (`(\d+)\s*\/\s*(\d+)`) so `53/52` vs `53 / 52 nos` matches by exact `[floors, stops]` integers while differing pairs (`53/51` vs `53/52`) remain `SUPPLY_LINE_IMPACT`, pure integer pairs (`52` vs `53`) remain comparable, and unparseable pairs (`53/52` vs `53 floors`) classify as `REQUIRES_ENGINEERING_REVIEW`.
+- **F5 — Scoped SHX OCR Fallback & Preserved Native Confidence (`pipeline.py`, `tokens.py`, `callouts_and_msl.py`, `extraction.types.ts`, `extractionRedlines.handlers.ts`):**
+  - Removed `FLOOR_CHART` from `needs_dim_ocr_fallback`, deduplicated fallback OCR tokens against native tokens via `merge_ocr_tokens_without_native_overlap` (`IoU >= 0.3` and same normalized text), emitted `dimOcrFallbackUsed` on page results + redacted `dimOcrFallbackPages` log metric, preserved native/SHX callout confidence at `0.94`, and flagged native-vs-OCR value collisions (excluding pre-disambiguation `guide_rail_dbg`) as `NEEDS_VERIFICATION`.
+- **F6 — Tightened BB Suspect Regex & Priority-Sorted Re-Crop Cap (`callouts_and_msl.py`):**
+  - Replaced the open `[^\d\s]{1,3}` BB suspect pattern with `_BB_MISREAD_RE` (`88|B8|8B|BB|日日|8日|日8|ВВ`), preventing `2100 LL` from matching as BB.
+  - Added `Suspect(code, token, priority, synthetic)` sorting (priority `0` synthetic targeted boxes -> `1` BB-stack -> `2` generic out-of-bounds) with `MAX_RECROPS_PER_PAGE = 8` and `MAX_RECROPS_PER_KEY = 2` so synthetic DD boxes are never starved.
+- **F7 — Anchor-Relative G-Sheet Bounds & EN81-20 Section Header Guard (`spec_tables.py`):**
+  - Replaced absolute `cx <= 0.16` and `0.22` right-bound coordinates with anchor-relative `label_col_x1` (90th percentile of matched label `x1`) and structure-derived right bounds (`>= 2` columns keep `max(table_right_bound, last_col + 0.04)` and `0.35` floor even if `"Key plan"` sits above at `x≈0.25`).
+  - Added `_EN81_SECTION_RE` (`EN81-20` + `headroom|pit|clearance|refuge`) stop detection in the label column while keeping the `Safety code` (`EN81-20:2020`) row, plus `_OUT_OF_SCOPE_LABEL_RE` row filtering.
+- **F8 — Request/Worker Timeout Semantics & Structured 504 (`server.ts`, `backend/.env.example`, `specExtraction.service.ts`, `pythonWorker.ts`, `types/api.ts`, `errorMapper.ts`):**
+  - Configured `REQUEST_TIMEOUT_MS` (default `600_000`), `server.headersTimeout = 65_000`, and `server.timeout = 0` in `server.ts`, and documented `REQUEST_TIMEOUT_MS` + `GAD_EXTRACTION_TIMEOUT_CEILING_MS` in `backend/.env.example`.
+  - Lowered worker extraction timeout floor from `600_000` to `180_000` (`computeSpecExtractionTimeoutMs`, ceiling `1_800_000`), mapped timeout-killed Python workers to HTTP `504` (`PDF_WORKER_TIMEOUT` -> `GAD_EXTRACTION_TIMEOUT`), and included `correlationId` in GAD error payloads (`errorMapper.ts`, `ApiError`). Documented async extraction jobs as **Proposed** (`DEC-015`).
+- **F9 & F10 — Shared Gridline Stripping, OCR Flag Context Manager & Warning Propagation (`tokens.py`, `spec_tables.py`, `pipeline.py`):**
+  - Extracted `INK_THRESHOLD = 215`, `strip_table_gridlines` (`±2px` dilation), `has_cell_ink` (single-channel grayscale), and `ocr_flags` context manager in `tokens.py`; reused `ocr_flags` in both `spec_tables.py` and `_LazyRapidOCR.__call__`.
+  - Replaced `except Exception: continue` in `spec_tables.py` with `(ValueError, RuntimeError, cv2.error)` catching that emits redacted warnings (`warnings` list) without crashing.
+- **F11 — Mirrored DD Synthetic Boxes (`callouts_and_msl.py`):**
+  - Replaced hardcoded left-edge DD offsets with DBG→door span-relative named constants (`_DD_*`) generating both left and right synthetic boxes so mirrored I-sheet plans recover `DD` (with `NEEDS_VERIFICATION`).
+- **F12 — Regression Tests & Verification (`gadComparisonEngine.test.ts`, `gadSpecExtraction.test.ts`):**
+  - Updated the two F2 assertions in `gadSpecExtraction.test.ts` (`2100 日日` BB recovery and single-digit border-stripped `car_entrances = 1` cell re-crop) from implicit/`VERIFIED` to `NEEDS_VERIFICATION` per `DEC-011` (inferred/re-cropped single-digit values must require engineer verification rather than silently matching).
+  - Added unit/integration regression tests for F1, F3, F4, F5, F6, F7, F8 (timeout formula + 504 `GAD_EXTRACTION_TIMEOUT` with `correlationId`), F9, F10, and F11.
+  - `npm run build` (`backend tsc` + `frontend tsc -b && vite build`, `61` modules in `2.27s`): passed (`exit 0`).
+  - `npm test`: **`63 / 63` tests passed across `17 / 17` suites** (`fail 0`, `cancelled 0`, `skipped 0`, `177.53s`).
+
 ### Fixed & Hardened (SHX Vector-Dimension OCR Fallback, Single-Column G-Sheet Cutoff, I-Sheet `BB`/`DD` Recovery & `floors_stops` Equivalence — 2026-12-13)
 - **AutoCAD SHX Vector-Dimension OCR Fallback (`backend/python/extractors/pipeline.py`):**
   - Added dual-orientation `RapidOCR` fallback (`ocr_bgr_dual_orientation`) on `I_SHEET`, `LAYOUT_A_SHEET`, `LAYOUT_B_SHEET`, and `FLOOR_CHART` pages when dense SHX/native CAD tokens yield sparse vector dimension callouts (`< 4` on `I_SHEET`, `< 1` on `LAYOUT_A_SHEET`/`LAYOUT_B_SHEET`/`FLOOR_CHART`), leaving `verify_and_recover_page_dimensions` scoped cleanly and updating `page_method` to `"HYBRID"` whenever `used_ocr` ran on dense CAD pages.

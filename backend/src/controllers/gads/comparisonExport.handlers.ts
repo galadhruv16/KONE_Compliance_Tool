@@ -5,6 +5,7 @@ import {
   buildGadChecklistCsv,
   buildGadChecklistWorkbookBuffer,
 } from '../../services/gads/checklistExport.service.js';
+import { buildProjectActionSummary } from '../../services/gads/comparison/actionSummaryBuilder.js';
 import {
   GadWorkspaceStore,
   ProjectNotFoundError,
@@ -66,9 +67,16 @@ export function createComparisonExportHandlers(store: GadWorkspaceStore) {
           return;
         }
 
+        const hydratedResults = results.actionSummary
+          ? results
+          : {
+              ...results,
+              actionSummary: buildProjectActionSummary(results),
+            };
+
         res.status(200).json({
           success: true,
-          data: { results },
+          data: { results: hydratedResults },
         });
       } catch (err) {
         if (handleKnownWorkspaceError(err, req, res)) return;

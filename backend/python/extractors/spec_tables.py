@@ -1,13 +1,17 @@
 import re
 from typing import Any, Dict, List, Optional, Set, Tuple
 
+import cv2
 import numpy as np
 
 from extractors.tokens import (
     SpatialToken,
     cluster_1d_centers,
+    has_cell_ink,
+    ocr_flags,
     parse_numeric_and_unit,
     render_crop_bgr,
+    strip_table_gridlines,
 )
 from pdf_utils import expand_lift_token_or_range
 
@@ -35,6 +39,18 @@ _STOP_SECTION_RE = re.compile(
     r"\b(?:motor|traction\s*mach|electrical\s*(?:req|data|spec|param)|power\s*supply|shaft\s*light|pit\s*light|hoistway\s*light|lighting\s*circuit|main\s*switch|reaction\s*load)\b",
     re.IGNORECASE,
 )
+
+_EN81_SECTION_RE = re.compile(
+    r"\ben\s*81[- ]?20\b.*\b(?:headroom|pit|clearance|refuge)\b",
+    re.IGNORECASE,
+)
+
+_OUT_OF_SCOPE_LABEL_RE = re.compile(
+    r"\b(?:headroom|pit\s*depth|clearance|refuge)\b",
+    re.IGNORECASE,
+)
+
+_UNIT_END_RE = re.compile(r"(?:mm|kg|m/s[2²]?|m[2²]|m|deg|°|%)$", re.IGNORECASE)
 
 _G_SPEC_BOUNDS: Dict[str, Tuple[float, float]] = {
     "rated_load": (100.0, 25000.0),
@@ -92,104 +108,215 @@ def match_spec_canonical_key(label: str) -> Optional[str]:
     return None
 
 
+def _is_red_ink_crop(bgr: np.ndarray) -> bool:
+    """Detect red-pen markup dominance (R > 150 and R - max(G,B) > 60 covering > 5% of crop)."""
+    if bgr.size == 0 or bgr.ndim < 3:
+        return False
+    b_ch = bgr[:, :, 0].astype(np.int16)
+    g_ch = bgr[:, :, 1].astype(np.int16)
+    r_ch = bgr[:, :, 2].astype(np.int16)
+    red_mask = (r_ch > 150) & ((r_ch - np.maximum(g_ch, b_ch)) > 60)
+    return float(np.mean(red_mask)) > 0.05
+
+
+def _merge_cell_line_fragments(
+    col_toks: List[SpatialToken],
+) -> List[Tuple[str, Tuple[float, float, float, float], float, float]]:
+    """
+    Merge adjacent same-line OCR fragments (vertical overlap >= 50% and horizontal gap <= 0.012)
+    into a single candidate before validation, while keeping separate complete unit-bearing values apart.
+    Returns list of (merged_text, bbox, min_confidence, center_y).
+    """
+    if not col_toks:
+        return []
+    ordered = sorted(col_toks, key=lambda t: (t.x0, t.cy))
+    groups: List[List[SpatialToken]] = [[ordered[0]]]
+    for tok in ordered[1:]:
+        prev = groups[-1][-1]
+        prev_h = max(prev.y1 - prev.y0, 1e-6)
+        cur_h = max(tok.y1 - tok.y0, 1e-6)
+        v_overlap = max(0.0, min(prev.y1, tok.y1) - max(prev.y0, tok.y0))
+        h_gap = tok.x0 - prev.x1
+        both_complete_vals = bool(
+            _UNIT_END_RE.search(prev.text.strip()) and re.match(r"^\d", tok.text.strip())
+        )
+        if v_overlap >= 0.50 * min(prev_h, cur_h) and h_gap <= 0.012 and not both_complete_vals:
+            groups[-1].append(tok)
+        else:
+            groups.append([tok])
+
+    merged: List[Tuple[str, Tuple[float, float, float, float], float, float]] = []
+    for grp in groups:
+        parts: List[str] = []
+        for tok in grp:
+            t = tok.text.strip()
+            if not t:
+                continue
+            if not parts:
+                parts.append(t)
+            elif parts[-1].endswith((":", "/")) or t.startswith(("/", "%")):
+                parts[-1] = parts[-1] + t
+            else:
+                parts.append(t)
+        txt = " ".join(parts).strip()
+        if not txt:
+            continue
+        bbox = (
+            min(t.x0 for t in grp),
+            min(t.y0 for t in grp),
+            max(t.x1 for t in grp),
+            max(t.y1 for t in grp),
+        )
+        conf = min(getattr(t, "confidence", 1.0) for t in grp)
+        cy = sum(t.cy for t in grp) / len(grp)
+        merged.append((txt, bbox, conf, cy))
+    return merged
+
+
 def parse_spec_table_from_tokens(
     tokens: List[SpatialToken],
     page_number: int,
     default_elevators: List[str],
     extraction_method: str,
     cell_recrop_ctx: Optional[Tuple[Any, int, float, Any]] = None,
+    warnings: Optional[List[str]] = None,
 ) -> List[Dict[str, Any]]:
     """
     Parse KONE's TECHNICAL SPECIFICATION FOR ELEVATOR multi-column table dynamically.
-    Handles 1, 2, 3, or more columns cleanly by detecting the right neighbor block edge
-    instead of using a fixed column width cutoff.
+    Handles 1, 2, 3, or more columns cleanly using anchor-relative bounds and structural column centers.
+
+    Conflict primary selection rule (when a cell contains multiple distinct valid values):
+      1. Prefer non-red (printed/black) ink over red-pen markup when image crop inspection is available.
+      2. Otherwise prefer higher OCR/native token confidence.
+      3. Otherwise prefer the top-most value (min normalized cy), then left-most.
     """
-    equip_toks = [
-        t
-        for t in tokens
-        if re.search(r"equ[iprnuaewlmo]*m[aeo]nt\s*n[uv]mb", t.text, re.IGNORECASE)
-        and t.cx <= 0.25
-        and t.cy <= 0.25
-    ]
-    spec_title_toks = [
-        t
-        for t in tokens
-        if "technical specification" in t.text.lower() and t.cx <= 0.28 and t.cy <= 0.25
-    ]
+    equip_toks = sorted(
+        [
+            t
+            for t in tokens
+            if re.search(r"equ[iprnuaewlmo]*m[aeo]nt\s*n[uv]mb", t.text, re.IGNORECASE)
+            and t.cx <= 0.55
+            and t.cy <= 0.30
+        ],
+        key=lambda t: (t.cy, t.x0),
+    )
+    spec_title_toks = sorted(
+        [
+            t
+            for t in tokens
+            if "technical specification" in t.text.lower() and t.cx <= 0.58 and t.cy <= 0.30
+        ],
+        key=lambda t: (t.cy, t.x0),
+    )
     if not equip_toks and not spec_title_toks:
         return []
 
     anchor_y = equip_toks[0].cy if equip_toks else spec_title_toks[0].cy
     anchor_x0 = equip_toks[0].x0 if equip_toks else spec_title_toks[0].x0
 
+    max_scan_right = min(0.85, anchor_x0 + 0.55)
+    min_val_x = anchor_x0 + 0.09
+
+    _NEIGHBOR_RE = re.compile(
+        r"import[ao]nt\s*inform|all\s+the\s+items\s+mark|electrical\s+schem|key\s+plan",
+        re.IGNORECASE,
+    )
+
+    def _collect_headers(bound_right: float) -> List[SpatialToken]:
+        hdrs = [
+            t
+            for t in tokens
+            if t.cy <= 0.88
+            and abs(t.cy - anchor_y) <= 0.024
+            and t.cx > anchor_x0 + 0.08
+            and t.cx <= bound_right
+            and not (t.cy <= 0.045 and re.fullmatch(r"\d{1,2}|[A-H]", t.text.strip()))
+            and "technical specification" not in t.text.lower()
+            and not _NEIGHBOR_RE.search(t.text)
+        ]
+        if not hdrs and spec_title_toks:
+            hdrs = [
+                t
+                for t in tokens
+                if t.cy <= 0.88
+                and abs(t.cy - spec_title_toks[0].cy) <= 0.022
+                and t.cx > anchor_x0 + 0.08
+                and t.cx <= bound_right
+                and not (t.cy <= 0.045 and re.fullmatch(r"\d{1,2}|[A-H]", t.text.strip()))
+                and "technical specification" not in t.text.lower()
+                and not _NEIGHBOR_RE.search(t.text)
+            ]
+        return hdrs
+
+    provisional_hdrs = _collect_headers(max_scan_right)
+    provisional_lift_xs = [
+        t.cx
+        for t in provisional_hdrs
+        if t.cx >= min_val_x and expand_lift_token_or_range(t.text, from_equipment_field=True)
+    ]
+    provisional_val_xs = [
+        t.cx
+        for t in tokens
+        if anchor_y + 0.008 <= t.cy <= anchor_y + 0.32
+        and min_val_x <= t.cx <= max_scan_right
+        and not _NEIGHBOR_RE.search(t.text)
+    ]
+    provisional_hdr_xs = provisional_lift_xs or [
+        t.cx for t in provisional_hdrs if t.cx >= min_val_x
+    ]
+    provisional_cols = cluster_1d_centers(
+        provisional_hdr_xs if provisional_hdr_xs else provisional_val_xs, gap=0.038
+    )
+    if not provisional_cols:
+        return []
+
+    last_provisional_col = max(provisional_cols)
+    neighbor_min_x = (
+        max(anchor_x0 + 0.19, last_provisional_col + 0.02)
+        if provisional_lift_xs
+        else anchor_x0 + 0.19
+    )
     neighbor_toks = [
         t
         for t in tokens
-        if t.x0 >= 0.22
-        and t.cy <= anchor_y + 0.25
+        if t.x0 >= neighbor_min_x
+        and (anchor_y - 0.015) <= t.cy <= (anchor_y + 0.25)
         and "technical specification" not in t.text.lower()
-        and re.search(
-            r"import[ao]nt\s*inform|all\s+the\s+items\s+mark|electrical\s+schem|key\s+plan",
-            t.text,
-            re.IGNORECASE,
-        )
+        and _NEIGHBOR_RE.search(t.text)
     ]
-    table_right_bound = (
-        max(0.22, min(0.58, min(t.x0 for t in neighbor_toks) - 0.008))
-        if neighbor_toks
-        else 0.48
+
+    struct_floor = (
+        max(0.35, anchor_x0 + 0.32)
+        if len(provisional_cols) >= 2
+        else max(0.22, anchor_x0 + 0.19)
     )
+    if neighbor_toks:
+        table_right_bound = max(
+            struct_floor,
+            min(max_scan_right, min(t.x0 for t in neighbor_toks) - 0.008),
+        )
+    else:
+        table_right_bound = min(0.85, max(struct_floor, anchor_x0 + 0.45))
 
-    stop_section_ys = [
-        t.cy
-        for t in tokens
-        if t.cy > anchor_y + 0.05
-        and t.x0 <= anchor_x0 + 0.045
-        and t.cx <= 0.16
-        and not re.match(r"^\d+\.", t.text.strip())
-        and _STOP_SECTION_RE.search(t.text)
-    ]
-    max_table_y = min(min(stop_section_ys) - 0.005, 0.88) if stop_section_ys else 0.88
+    if len(provisional_cols) >= 2:
+        table_right_bound = max(table_right_bound, last_provisional_col + 0.04)
 
-    candidates = [t for t in tokens if t.cx <= table_right_bound + 0.015 and t.cy <= max_table_y]
-    if not candidates:
-        return []
-
-    header_row_toks = [
-        t
-        for t in candidates
-        if abs(t.cy - anchor_y) <= 0.024
-        and t.cx > 0.12
-        and t.cx <= table_right_bound - 0.004
-        and not (t.cy <= 0.045 and re.fullmatch(r"\d{1,2}|[A-H]", t.text.strip()))
-        and "technical specification" not in t.text.lower()
-        and "import" not in t.text.lower()
-    ]
-    if not header_row_toks and spec_title_toks:
-        header_row_toks = [
-            t
-            for t in candidates
-            if abs(t.cy - spec_title_toks[0].cy) <= 0.022
-            and t.cx > 0.12
-            and t.cx <= table_right_bound - 0.004
-            and not (t.cy <= 0.045 and re.fullmatch(r"\d{1,2}|[A-H]", t.text.strip()))
-            and "technical specification" not in t.text.lower()
-        ]
-
+    header_row_toks = _collect_headers(table_right_bound - 0.004)
     value_row_xs = [
         t.cx
-        for t in candidates
+        for t in tokens
         if anchor_y + 0.008 <= t.cy <= anchor_y + 0.32
-        and 0.13 <= t.cx <= table_right_bound - 0.004
+        and min_val_x <= t.cx <= table_right_bound - 0.004
+        and not _NEIGHBOR_RE.search(t.text)
     ]
     lift_header_xs = [
         t.cx
         for t in header_row_toks
-        if 0.13 <= t.cx <= table_right_bound - 0.004
+        if t.cx >= min_val_x
         and expand_lift_token_or_range(t.text, from_equipment_field=True)
     ]
     header_xs = lift_header_xs or [
-        t.cx for t in header_row_toks if 0.13 <= t.cx <= table_right_bound - 0.004
+        t.cx for t in header_row_toks if t.cx >= min_val_x
     ]
     col_centers = cluster_1d_centers(header_xs if header_xs else value_row_xs, gap=0.038)
     if not col_centers:
@@ -197,6 +324,36 @@ def parse_spec_table_from_tokens(
 
     max_col_x = min(table_right_bound + 0.01, max(col_centers) + 0.055)
     label_x_max = min(col_centers) - 0.032
+
+    label_x1s = sorted(
+        t.x1
+        for t in tokens
+        if t.cy >= (anchor_y - 0.01)
+        and t.cy <= 0.88
+        and t.x0 <= anchor_x0 + 0.045
+        and t.cx <= label_x_max
+        and match_spec_canonical_key(t.text) is not None
+    )
+    if label_x1s:
+        p90_idx = min(len(label_x1s) - 1, int(0.90 * len(label_x1s)))
+        label_col_x1 = min(label_x_max, label_x1s[p90_idx])
+    else:
+        label_col_x1 = label_x_max
+
+    stop_section_ys = [
+        t.cy
+        for t in tokens
+        if t.cy > anchor_y + 0.05
+        and t.x0 <= anchor_x0 + 0.045
+        and t.cx <= label_col_x1 + 0.01
+        and not re.match(r"^\d+\.", t.text.strip())
+        and (_STOP_SECTION_RE.search(t.text) or _EN81_SECTION_RE.search(t.text))
+    ]
+    max_table_y = min(min(stop_section_ys) - 0.005, 0.88) if stop_section_ys else 0.88
+
+    candidates = [t for t in tokens if t.cx <= table_right_bound + 0.015 and t.cy <= max_table_y]
+    if not candidates:
+        return []
 
     col_elevators_raw: List[List[str]] = [[] for _ in col_centers]
     for h_t in header_row_toks:
@@ -251,7 +408,7 @@ def parse_spec_table_from_tokens(
             continue
 
         canon_key = match_spec_canonical_key(raw_label)
-        if canon_key is None:
+        if canon_key is None or _OUT_OF_SCOPE_LABEL_RE.search(raw_label):
             continue
         if len(raw_label) > 65 or re.match(r"^\d+\.", raw_label):
             continue
@@ -259,7 +416,7 @@ def parse_spec_table_from_tokens(
         if not right_vals and cell_recrop_ctx is None:
             continue
 
-        col_valid_tokens: Dict[int, List[Tuple[float, str, Optional[float], Optional[str]]]] = {}
+        col_tok_buckets: Dict[int, List[SpatialToken]] = {}
         for val_tok in right_vals:
             nearest_idx = min(
                 range(len(col_centers)), key=lambda i: abs(val_tok.cx - col_centers[i])
@@ -267,26 +424,35 @@ def parse_spec_table_from_tokens(
             dist_x = abs(val_tok.cx - col_centers[nearest_idx])
             if dist_x > 0.055:
                 continue
-            raw_val = val_tok.text.strip()
-            if not raw_val:
+            if not val_tok.text.strip():
                 continue
-            if canon_key == "rated_speed":
-                raw_val = re.sub(r"\bm/s[A-Za-z]\b", "m/s", raw_val, flags=re.IGNORECASE)
-            num_val, unit = parse_numeric_and_unit(raw_val)
-            if not _is_valid_g_spec_value(canon_key, raw_label, raw_val, num_val, unit):
-                continue
-            col_valid_tokens.setdefault(nearest_idx, []).append((dist_x, raw_val, num_val, unit))
+            col_tok_buckets.setdefault(nearest_idx, []).append(val_tok)
+
+        col_valid_tokens: Dict[
+            int, List[Tuple[str, Optional[float], Optional[str], Tuple[float, float, float, float], float, float]]
+        ] = {}
+        for col_idx, bucket in col_tok_buckets.items():
+            for raw_val, bbox, conf, cy in _merge_cell_line_fragments(bucket):
+                if canon_key == "rated_speed":
+                    raw_val = re.sub(r"\bm/s[A-Za-z]\b", "m/s", raw_val, flags=re.IGNORECASE)
+                num_val, unit = parse_numeric_and_unit(raw_val)
+                if not _is_valid_g_spec_value(canon_key, raw_label, raw_val, num_val, unit):
+                    continue
+                col_valid_tokens.setdefault(col_idx, []).append(
+                    (raw_val, num_val, unit, bbox, conf, cy)
+                )
 
         matched_cols: Set[int] = set()
         for col_idx, items in col_valid_tokens.items():
-            items.sort(key=lambda item: item[0])
             matched_cols.add(col_idx)
             scope = col_elevators[col_idx] or list(default_elevators)
-            _, primary_raw, primary_num, primary_unit = items[0]
 
-            distinct_raws: List[str] = []
+            distinct_items: List[
+                Tuple[str, Optional[float], Optional[str], Tuple[float, float, float, float], float, float]
+            ] = []
             distinct_sigs: List[Tuple[Optional[float], str]] = []
-            for _, rv, nv, _ in items:
+            for item in items:
+                rv, nv, _, _, _, _ = item
                 compact = re.sub(r"\s+", "", rv.upper())
                 is_dup = any(
                     (
@@ -299,9 +465,35 @@ def parse_spec_table_from_tokens(
                 )
                 if not is_dup:
                     distinct_sigs.append((nv, compact))
-                    distinct_raws.append(rv)
+                    distinct_items.append(item)
 
-            has_conflict = len(distinct_sigs) > 1
+            has_conflict = len(distinct_items) > 1
+            if has_conflict:
+                def _primary_rank(
+                    cand: Tuple[str, Optional[float], Optional[str], Tuple[float, float, float, float], float, float],
+                ) -> Tuple[int, float, float, float]:
+                    _, _, _, bbox, conf, cy = cand
+                    is_red = 0
+                    if cell_recrop_ctx is not None:
+                        page_obj, rot_deg, sk_deg, _ = cell_recrop_ctx
+                        try:
+                            cand_bgr = render_crop_bgr(
+                                page_obj, bbox, rot_deg, sk_deg, scale=3.0, max_side=400
+                            )
+                            is_red = 1 if _is_red_ink_crop(cand_bgr) else 0
+                        except (ValueError, RuntimeError, cv2.error):
+                            is_red = 0
+                    return (is_red, -conf, cy, bbox[0])
+
+                ordered_cands = sorted(distinct_items, key=_primary_rank)
+                primary_item = ordered_cands[0]
+            else:
+                ordered_cands = distinct_items
+                primary_item = distinct_items[0]
+
+            primary_raw, primary_num, primary_unit, _, _, _ = primary_item
+            distinct_raws = [it[0] for it in ordered_cands]
+
             dedupe_key = (canon_key, tuple(scope))
             if dedupe_key in seen_entries:
                 continue
@@ -322,6 +514,7 @@ def parse_spec_table_from_tokens(
             }
             if has_conflict:
                 entry["verificationNote"] = f"Multiple values detected in cell: {' | '.join(distinct_raws)}"
+                entry["alternateValues"] = [rv for rv in distinct_raws if rv != primary_raw]
             extracted.append(entry)
 
         if cell_recrop_ctx is not None and len(matched_cols) < len(col_centers):
@@ -345,23 +538,11 @@ def parse_spec_table_from_tokens(
                     cell_bgr = render_crop_bgr(
                         page_obj, cell_box, rot_deg, sk_deg, scale=5.0, max_side=600
                     )
-                    gray_mask = np.min(cell_bgr, axis=2) < 200
-                    row_dark = np.mean(gray_mask, axis=1)
-                    col_dark = np.mean(gray_mask, axis=0)
-                    clean_bgr = cell_bgr.copy()
-                    clean_bgr[row_dark > 0.80, :] = 255
-                    clean_bgr[:, col_dark > 0.80] = 255
-                    if float(np.mean(clean_bgr < 230)) < 0.001:
+                    clean_bgr, stripped_any = strip_table_gridlines(cell_bgr)
+                    if not has_cell_ink(clean_bgr):
                         continue
-                    try:
+                    with ocr_flags(ocr_eng, use_det=False, use_cls=False, use_rec=True):
                         rec_out = ocr_eng(clean_bgr, use_det=False, use_cls=False, use_rec=True)
-                    finally:
-                        if hasattr(ocr_eng, "use_det"):
-                            ocr_eng.use_det = True
-                        if hasattr(ocr_eng, "use_cls"):
-                            ocr_eng.use_cls = False
-                        if hasattr(ocr_eng, "use_rec"):
-                            ocr_eng.use_rec = True
                     txts = getattr(rec_out, "txts", None)
                     scores = getattr(rec_out, "scores", None)
                     if not txts or not scores or float(scores[0]) < 0.80:
@@ -381,6 +562,9 @@ def parse_spec_table_from_tokens(
                     if dedupe_key in seen_entries:
                         continue
                     seen_entries.add(dedupe_key)
+                    rec_score = float(scores[0])
+                    is_single_digit = len(re.sub(r"\D", "", rec_val)) <= 1
+                    needs_verify = is_single_digit or rec_score < 0.92 or stripped_any
                     extracted.append(
                         {
                             "parameterName": raw_label,
@@ -392,12 +576,16 @@ def parse_spec_table_from_tokens(
                             "sourcePage": page_number,
                             "sourceRegion": "SPEC_TABLE",
                             "extractionMethod": "RAPIDOCR_CROP",
-                            "confidence": 0.88,
-                            "verificationStatus": "VERIFIED",
+                            "confidence": round(min(0.88, rec_score), 3),
+                            "verificationStatus": "NEEDS_VERIFICATION" if needs_verify else "VERIFIED",
                             "verificationNote": "Recovered via cell recognizer re-crop",
                         }
                     )
-                except Exception:
+                except (ValueError, RuntimeError, cv2.error) as exc:
+                    if warnings is not None:
+                        warnings.append(
+                            f"G-Sheet page {page_number}: cell re-crop failed for {canon_key} col {col_idx} ({type(exc).__name__})"
+                        )
                     continue
 
     return extracted

@@ -15,6 +15,7 @@ import {
   GadRowVerificationOverride,
   GadRowVerifyDecision,
 } from '../../../types/gad.js';
+import { buildProjectActionSummary } from '../comparison/actionSummaryBuilder.js';
 import { recomputeTableCounts } from '../comparison/elevatorTableBuilder.js';
 import {
   computeVerdictFromFindings,
@@ -433,11 +434,20 @@ export async function updateFindingSignOffStage(
 
   const { ms2Verdict, findingCounts } = computeVerdictFromFindings(updatedFindings);
 
-  const updatedResults: GadProjectComparisonResult = {
+  const baseUpdatedResults = {
     ...results,
     ms2Verdict,
     findingCounts,
     findings: updatedFindings,
+  };
+  const shouldPersistActionSummary =
+    Boolean(results.actionSummary) ||
+    Boolean(results.elevatorTables && results.elevatorTables.length > 0);
+  const updatedResults: GadProjectComparisonResult = {
+    ...baseUpdatedResults,
+    ...(shouldPersistActionSummary
+      ? { actionSummary: buildProjectActionSummary(baseUpdatedResults) }
+      : {}),
   };
 
   const now = new Date().toISOString();
@@ -645,12 +655,16 @@ export async function verifyTableRowStage(
 
   const { ms2Verdict, findingCounts } = computeVerdictFromFindings(updatedFindings);
 
-  const updatedResults: GadProjectComparisonResult = {
+  const baseUpdatedResults = {
     ...results,
     ms2Verdict,
     findingCounts,
     findings: updatedFindings,
     elevatorTables: updatedTables,
+  };
+  const updatedResults: GadProjectComparisonResult = {
+    ...baseUpdatedResults,
+    actionSummary: buildProjectActionSummary(baseUpdatedResults),
   };
 
   const updatedWorkspace: GadProjectWorkspace = {

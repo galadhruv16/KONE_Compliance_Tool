@@ -64,6 +64,23 @@ export function areUnitsCompatible(u1: string | null, u2: string | null): boolea
   return norm(u1) === norm(u2);
 }
 
+export function hasUnverifiedSide(
+  a?: GadSpecParamEntry,
+  b?: GadSpecParamEntry
+): boolean {
+  return (
+    a?.verificationStatus === 'NEEDS_VERIFICATION' ||
+    b?.verificationStatus === 'NEEDS_VERIFICATION'
+  );
+}
+
+const SLASH_PAIR_RE = /(\d+)\s*\/\s*(\d+)/;
+
+export function parseSlashPair(value: string): [number, number] | null {
+  const m = SLASH_PAIR_RE.exec(value);
+  return m ? [Number(m[1]), Number(m[2])] : null;
+}
+
 /** Compare SL vs Approved values strictly for codes/numbers while tolerating benign scan typos in prose. */
 export function areSpecValuesEquivalent(
   canonKey: string,
@@ -73,9 +90,13 @@ export function areSpecValuesEquivalent(
   const isPureSlashPair = (v: string) => /^\d+\s*\/\s*\d+$/.test(v.trim());
   if (
     canonKey === 'floors_stops' ||
-    isPureSlashPair(slParam.rawValue) ||
-    isPureSlashPair(appParam.rawValue)
+    (isPureSlashPair(slParam.rawValue) && isPureSlashPair(appParam.rawValue))
   ) {
+    const a = parseSlashPair(slParam.rawValue);
+    const b = parseSlashPair(appParam.rawValue);
+    if (a && b) {
+      return a[0] === b[0] && a[1] === b[1];
+    }
     const normSlash = (v: string) => normalizeText(v).replace(/\s*\/\s*/g, '/');
     return normSlash(slParam.rawValue) === normSlash(appParam.rawValue);
   }

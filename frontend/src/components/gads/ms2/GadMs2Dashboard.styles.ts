@@ -152,6 +152,7 @@ export const gadMs2DashboardStyles: Record<string, React.CSSProperties> = {
   },
   tabsRow: {
     display: 'flex',
+    flexWrap: 'wrap',
     gap: '8px',
     borderBottom: '1px solid #E2E8F0',
     paddingBottom: '8px',

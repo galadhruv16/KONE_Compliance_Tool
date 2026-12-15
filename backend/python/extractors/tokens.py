@@ -1,11 +1,14 @@
+from contextlib import contextmanager
 import re
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 import cv2
 import fitz  # PyMuPDF
 import numpy as np
 
 from pdf_utils import deskew_bgr, pixmap_to_bgr, rotate_bgr_clockwise
+
+INK_THRESHOLD = 215
 
 REV_MARKUP_SUBTYPES = {
     "FreeText",
@@ -25,7 +28,7 @@ REV_MARKUP_SUBTYPES = {
 
 
 class SpatialToken:
-    __slots__ = ("x0", "y0", "x1", "y1", "cx", "cy", "text", "source")
+    __slots__ = ("x0", "y0", "x1", "y1", "cx", "cy", "text", "source", "confidence")
 
     def __init__(
         self,
@@ -35,6 +38,7 @@ class SpatialToken:
         y1: float,
         text: str,
         source: str,
+        confidence: float = 1.0,
     ) -> None:
         self.x0 = x0
         self.y0 = y0
@@ -44,6 +48,7 @@ class SpatialToken:
         self.cy = (y0 + y1) * 0.5
         self.text = text.strip()
         self.source = source
+        self.confidence = float(confidence)
 
 
 def transform_norm_point(nx: float, ny: float, rotation_deg: int) -> Tuple[float, float]:
@@ -265,6 +270,96 @@ def render_crop_bgr(
     return bgr
 
 
+@contextmanager
+def ocr_flags(ocr_eng: Any, **overrides: Any) -> Iterator[None]:
+    """Temporarily apply OCR engine attribute overrides and restore prior values on exit."""
+    prev = {k: getattr(ocr_eng, k) for k in overrides if hasattr(ocr_eng, k)}
+    try:
+        for k, v in overrides.items():
+            if hasattr(ocr_eng, k):
+                setattr(ocr_eng, k, v)
+        yield
+    finally:
+        for k, v in prev.items():
+            setattr(ocr_eng, k, v)
+
+
+def strip_table_gridlines(
+    bgr: np.ndarray,
+    threshold: int = INK_THRESHOLD,
+    line_ratio: float = 0.80,
+    dilate_px: int = 2,
+) -> Tuple[np.ndarray, bool]:
+    """
+    Remove full-width horizontal and full-height vertical table gridlines from a cell crop,
+    dilating each stripped row/column mask by ±dilate_px to suppress anti-aliased edge remnants.
+    Returns (cleaned_bgr, stripped_any).
+    """
+    gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY) if bgr.ndim == 3 else bgr
+    dark_mask = gray < threshold
+    row_strip = np.mean(dark_mask, axis=1) > line_ratio
+    col_strip = np.mean(dark_mask, axis=0) > line_ratio
+    stripped_any = bool(np.any(row_strip) or np.any(col_strip))
+    if not stripped_any:
+        return bgr.copy(), False
+
+    if dilate_px > 0:
+        k = np.ones(2 * dilate_px + 1, dtype=np.int32)
+        if np.any(row_strip):
+            row_strip = np.convolve(row_strip.astype(np.int32), k, mode="same") > 0
+        if np.any(col_strip):
+            col_strip = np.convolve(col_strip.astype(np.int32), k, mode="same") > 0
+
+    clean_bgr = bgr.copy()
+    clean_bgr[row_strip, :] = 255
+    clean_bgr[:, col_strip] = 255
+    return clean_bgr, True
+
+
+def has_cell_ink(
+    bgr: np.ndarray,
+    threshold: int = INK_THRESHOLD,
+    min_ratio: float = 0.001,
+) -> bool:
+    """Check whether a cell crop has non-trivial dark ink using single-channel grayscale."""
+    gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY) if bgr.ndim == 3 else bgr
+    return float(np.mean(gray < threshold)) >= min_ratio
+
+
+def _bbox_iou(a: SpatialToken, b: SpatialToken) -> float:
+    ix0 = max(a.x0, b.x0)
+    iy0 = max(a.y0, b.y0)
+    ix1 = min(a.x1, b.x1)
+    iy1 = min(a.y1, b.y1)
+    if ix1 <= ix0 or iy1 <= iy0:
+        return 0.0
+    inter = (ix1 - ix0) * (iy1 - iy0)
+    area_a = max((a.x1 - a.x0) * (a.y1 - a.y0), 1e-9)
+    area_b = max((b.x1 - b.x0) * (b.y1 - b.y0), 1e-9)
+    return inter / max(area_a + area_b - inter, 1e-9)
+
+
+def merge_ocr_tokens_without_native_overlap(
+    native_tokens: List[SpatialToken],
+    ocr_tokens: List[SpatialToken],
+    iou_threshold: float = 0.3,
+) -> List[SpatialToken]:
+    """Return only OCR tokens not duplicating an overlapping native token with same normalized text."""
+    native_norm = [(nt, re.sub(r"\s+", " ", nt.text.strip().upper())) for nt in native_tokens]
+    extra: List[SpatialToken] = []
+    for ot in ocr_tokens:
+        ot_norm = re.sub(r"\s+", " ", ot.text.strip().upper())
+        if not ot_norm:
+            continue
+        is_dup = any(
+            nt_norm == ot_norm and _bbox_iou(nt, ot) >= iou_threshold
+            for nt, nt_norm in native_norm
+        )
+        if not is_dup:
+            extra.append(ot)
+    return extra
+
+
 def ocr_bgr_to_tokens(
     engine: Any,
     bgr: np.ndarray,
@@ -274,6 +369,7 @@ def ocr_bgr_to_tokens(
     out = engine(bgr)
     boxes = getattr(out, "boxes", None)
     txts = getattr(out, "txts", None)
+    scores = getattr(out, "scores", None)
     if not txts or boxes is None:
         return []
 
@@ -281,7 +377,7 @@ def ocr_bgr_to_tokens(
     rw = region_box[2] - region_box[0]
     rh = region_box[3] - region_box[1]
     tokens: List[SpatialToken] = []
-    for box, raw_txt in zip(boxes, txts):
+    for idx, (box, raw_txt) in enumerate(zip(boxes, txts)):
         txt = str(raw_txt).strip()
         if not txt or is_boilerplate_token(txt):
             continue
@@ -291,7 +387,12 @@ def ocr_bgr_to_tokens(
         x1 = region_box[0] + max(xs) * rw
         y0 = region_box[1] + min(ys) * rh
         y1 = region_box[1] + max(ys) * rh
-        tokens.append(SpatialToken(x0, y0, x1, y1, txt, source_tag))
+        conf = (
+            float(scores[idx])
+            if scores is not None and idx < len(scores) and scores[idx] is not None
+            else 0.85
+        )
+        tokens.append(SpatialToken(x0, y0, x1, y1, txt, source_tag, confidence=conf))
     return tokens
 
 
@@ -352,6 +453,7 @@ def ocr_bgr_dual_orientation(
             max(0.0, min(1.0, uy1)),
             rt.text,
             "RAPIDOCR_90",
+            confidence=rt.confidence,
         )
         is_dup = any(
             abs(mapped.cx - ex.cx) <= 0.025

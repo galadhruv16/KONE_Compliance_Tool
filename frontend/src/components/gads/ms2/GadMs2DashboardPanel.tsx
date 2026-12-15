@@ -9,12 +9,15 @@ import type {
   GadProjectWorkspace,
   GadRowVerifyDecision,
 } from '../../../types/gad.js';
+import type { ActionSummaryFilterOptions } from '../../../utils/actionSummaryEmail.js';
 import { HighResProofViewerModal } from '../../common/HighResProofViewerModal.js';
+import { ActionSummaryView } from './ActionSummaryView.js';
 import { ElevatorComparisonTableView } from './ElevatorComparisonTableView.js';
 import { FloorChartDiffMatrixView } from './FloorChartDiffMatrixView.js';
 import { gadMs2DashboardStyles as styles } from './GadMs2Dashboard.styles.js';
 import { Ms2FindingCard, ProofViewerRequest } from './Ms2FindingCard.js';
 import { Ms2VerdictBanner } from './Ms2VerdictBanner.js';
+import { SupplyLineEmailModal } from './SupplyLineEmailModal.js';
 
 export interface GadMs2DashboardPanelProps {
   project: GadProjectWorkspace;
@@ -42,7 +45,7 @@ function effectiveClassOf(f: GadComparisonFinding): GadMs2Classification {
   return f.signOff?.effectiveClassification ?? f.classification;
 }
 
-type DashboardTab = 'table' | 'matrix' | 'annotations' | 'coverage' | 'findings';
+type DashboardTab = 'summary' | 'table' | 'matrix' | 'annotations' | 'coverage' | 'findings';
 
 export const GadMs2DashboardPanel: React.FC<GadMs2DashboardPanelProps> = ({
   project,
@@ -55,9 +58,11 @@ export const GadMs2DashboardPanel: React.FC<GadMs2DashboardPanelProps> = ({
 }) => {
   const elevatorTables = results.elevatorTables ?? [];
   const hasElevatorTables = elevatorTables.length > 0;
+  const actionSummary = results.actionSummary ?? null;
+  const supportsActionSummary = Boolean(actionSummary) || hasElevatorTables;
 
   const [activeTab, setActiveTab] = useState<DashboardTab>(
-    hasElevatorTables ? 'table' : 'findings'
+    supportsActionSummary ? 'summary' : 'findings'
   );
   const [classFilter, setClassFilter] = useState<'ALL' | GadMs2Classification>('ALL');
   const [layerFilter, setLayerFilter] = useState<'ALL' | GadFindingLayer>('ALL');
@@ -77,6 +82,8 @@ export const GadMs2DashboardPanel: React.FC<GadMs2DashboardPanelProps> = ({
   const [downloadingFormat, setDownloadingFormat] = useState<'xlsx' | 'csv' | null>(null);
   const [exportError, setExportError] = useState<string | null>(null);
   const [proofViewer, setProofViewer] = useState<ProofViewerRequest | null>(null);
+  const [emailModalOptions, setEmailModalOptions] =
+    useState<ActionSummaryFilterOptions | null>(null);
 
   useEffect(() => {
     setDraftDecisions({});
@@ -84,16 +91,23 @@ export const GadMs2DashboardPanel: React.FC<GadMs2DashboardPanelProps> = ({
     setSignOffError(null);
     setExportError(null);
     setProofViewer(null);
+    setEmailModalOptions(null);
     setSelectedMatrixElevator(results.floorDiffMatrices[0]?.elevatorId ?? '');
   }, [project.projectId, results.version, results.floorDiffMatrices]);
 
   useEffect(() => {
+    setActiveTab(supportsActionSummary ? 'summary' : 'findings');
+    // Reset to default tab when switching between projects
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [project.projectId]);
+
+  useEffect(() => {
     setActiveTab((prev) => {
-      if (hasElevatorTables && prev === 'findings') return 'table';
-      if (!hasElevatorTables && prev !== 'findings' && prev !== 'matrix') return 'findings';
+      if (supportsActionSummary && prev === 'findings') return 'summary';
+      if (!supportsActionSummary && prev !== 'findings' && prev !== 'matrix') return 'findings';
       return prev;
     });
-  }, [project.projectId, hasElevatorTables]);
+  }, [supportsActionSummary]);
 
   const skippedAdminCount = useMemo(() => {
     const slSkipped = project.files.slPdf?.triage?.filter((t) => t.effectiveSkipped).length ?? 0;
@@ -216,18 +230,33 @@ export const GadMs2DashboardPanel: React.FC<GadMs2DashboardPanelProps> = ({
 
       {/* View Switcher Tabs */}
       <div style={styles.tabsRow}>
-        {hasElevatorTables ? (
+        {supportsActionSummary ? (
           <>
             <button
               type="button"
-              onClick={() => setActiveTab('table')}
+              onClick={() => setActiveTab('summary')}
               style={{
                 ...styles.tabBtn,
-                ...(activeTab === 'table' ? styles.tabBtnActive : {}),
+                ...(activeTab === 'summary' ? styles.tabBtnActive : {}),
               }}
             >
-              Elevator Parameter &amp; Dimension Table ({elevatorTables.length} lifts)
+              Action Summary
+              {actionSummary
+                ? ` (${actionSummary.totals.slChanges + actionSummary.totals.missingValues})`
+                : ''}
             </button>
+            {hasElevatorTables && (
+              <button
+                type="button"
+                onClick={() => setActiveTab('table')}
+                style={{
+                  ...styles.tabBtn,
+                  ...(activeTab === 'table' ? styles.tabBtnActive : {}),
+                }}
+              >
+                Elevator Parameter &amp; Dimension Table ({elevatorTables.length} lifts)
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setActiveTab('matrix')}
@@ -289,7 +318,23 @@ export const GadMs2DashboardPanel: React.FC<GadMs2DashboardPanelProps> = ({
         )}
       </div>
 
-      {activeTab === 'table' && hasElevatorTables ? (
+      {activeTab === 'summary' && supportsActionSummary ? (
+        actionSummary ? (
+          <ActionSummaryView
+            project={project}
+            results={results}
+            actionSummary={actionSummary}
+            cacheVersion={cacheVersion}
+            onOpenProofViewer={setProofViewer}
+            onVerifyRow={onVerifyTableRow}
+            onOpenEmailModal={(initialOptions) => setEmailModalOptions(initialOptions)}
+          />
+        ) : (
+          <div style={styles.emptyState}>
+            Action Summary is not available yet — re-run MS2 comparison or inspect the Elevator Parameter &amp; Dimension Table.
+          </div>
+        )
+      ) : activeTab === 'table' && hasElevatorTables ? (
         <ElevatorComparisonTableView
           projectId={project.projectId}
           cacheVersion={cacheVersion}
@@ -448,6 +493,16 @@ export const GadMs2DashboardPanel: React.FC<GadMs2DashboardPanelProps> = ({
           rightPane={proofViewer.rightPane}
           initialFocusPane={proofViewer.initialFocusPane}
           onClose={() => setProofViewer(null)}
+        />
+      )}
+
+      {/* Supply-Line Email Preview & Copy Modal */}
+      {emailModalOptions && actionSummary && (
+        <SupplyLineEmailModal
+          project={project}
+          actionSummary={actionSummary}
+          initialOptions={emailModalOptions}
+          onClose={() => setEmailModalOptions(null)}
         />
       )}
     </section>

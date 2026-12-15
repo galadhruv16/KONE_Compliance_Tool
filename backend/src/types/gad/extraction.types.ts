@@ -25,6 +25,7 @@ export interface GadSpecParamEntry {
   rectNorm?: [number, number, number, number];
   verificationStatus?: 'VERIFIED' | 'NEEDS_VERIFICATION';
   verificationNote?: string;
+  alternateValues?: string[];
 }
 
 export interface GadFloorStopRow {
@@ -88,6 +89,7 @@ export interface GadPageExtractionResult {
   digitalAnnotations: GadDigitalAnnotationRecord[];
   landingEquipmentInventory?: GadLandingEquipmentCount[];
   warnings: string[];
+  dimOcrFallbackUsed?: boolean;
 }
 
 export interface GadExtractionSummary {

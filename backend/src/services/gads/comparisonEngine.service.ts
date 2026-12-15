@@ -7,6 +7,7 @@ import {
   GadProjectMapping,
   GadProjectRedlineData,
 } from '../../types/gad.js';
+import { buildProjectActionSummary } from './comparison/actionSummaryBuilder.js';
 import { buildElevatorComparisonTables } from './comparison/elevatorTableBuilder.js';
 import {
   buildFloorDiffForLift,
@@ -158,6 +159,13 @@ export function runDeterministicComparison(input: {
   findings.push(...layer3Findings);
 
   const { findingCounts, ms2Verdict } = computeVerdictFromFindings(findings);
+  const actionSummary = buildProjectActionSummary({
+    hydratedElevators,
+    similarToExpansions,
+    elevatorTables,
+    floorDiffMatrices,
+    findings,
+  });
 
   return {
     version: (input.previousVersion ?? 0) + 1,
@@ -171,5 +179,6 @@ export function runDeterministicComparison(input: {
     findings,
     floorDiffMatrices,
     elevatorTables,
+    actionSummary,
   };
 }

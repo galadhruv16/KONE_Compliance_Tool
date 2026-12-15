@@ -335,7 +335,7 @@ describe('GAD-F10 MS2 Dashboard Sign-Off & Checklist Export', () => {
     assert.equal(badFormat.body.error.code, 'INVALID_EXPORT_FORMAT');
   });
 
-  it('verifies inline table rows with OCR correction, splits multi-lift findings, and exports 5-sheet XLSX with Elevator Dimension Matrix', async () => {
+  it('verifies inline table rows with OCR correction, splits multi-lift findings, and exports 6-sheet XLSX with Action Summary and Elevator Dimension Matrix', async () => {
     const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'kone-gad-row-verify-'));
     tempDirs.push(tempRoot);
 
@@ -507,7 +507,7 @@ describe('GAD-F10 MS2 Dashboard Sign-Off & Checklist Export', () => {
     assert.equal(l1Table.rows[1].approvedValue, '4200 PH');
     assert.equal(verifyL1PhRes.body.data.results.findingCounts.supplyLineImpact, 2);
 
-    // 5-sheet XLSX + CSV export
+    // 6-sheet XLSX + CSV export (MS2 Summary, Action Summary, Elevator Dimension Matrix, Red-Pen Findings, Floor-Chart Diff Matrix, Skipped Admin & Audit)
     const xlsxRes = await request(app)
       .get(`/api/v1/gads/projects/${project.projectId}/export?format=xlsx`)
       .buffer(true)
@@ -519,8 +519,9 @@ describe('GAD-F10 MS2 Dashboard Sign-Off & Checklist Export', () => {
     assert.equal(xlsxRes.status, 200);
     const wb = new ExcelJS.Workbook();
     await wb.xlsx.load(xlsxRes.body as unknown as Parameters<typeof wb.xlsx.load>[0]);
-    assert.equal(wb.worksheets.length, 5);
-    assert.equal(wb.worksheets[1].name, 'Elevator Dimension Matrix');
+    assert.equal(wb.worksheets.length, 6);
+    assert.equal(wb.worksheets[1].name, 'Action Summary');
+    assert.equal(wb.worksheets[2].name, 'Elevator Dimension Matrix');
 
     const csvRes = await request(app).get(
       `/api/v1/gads/projects/${project.projectId}/export?format=csv`
@@ -528,5 +529,7 @@ describe('GAD-F10 MS2 Dashboard Sign-Off & Checklist Export', () => {
     assert.equal(csvRes.status, 200);
     assert.ok(csvRes.text.includes('CONFIRMED_MATCH_OCR_CORRECTED'));
     assert.ok(csvRes.text.includes('1830 DBG'));
+    assert.ok(csvRes.text.includes('Action Summary Elevator'));
+    assert.ok(csvRes.text.includes('SL Change Required'));
   });
 });

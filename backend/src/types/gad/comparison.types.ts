@@ -133,6 +133,65 @@ export interface GadElevatorComparisonTable {
   rows: GadElevatorComparisonRow[];
 }
 
+export type GadActionSummaryBucket =
+  | 'SL_CHANGE'
+  | 'MISSING_VALUE'
+  | 'NEEDS_VERIFICATION'
+  | 'LOCAL_NOTE';
+
+export type GadActionSummarySource =
+  | 'G_SHEET_CORE'
+  | 'STRUCTURAL_DIM'
+  | 'MSL_ITEMS'
+  | 'FLOOR_CHART'
+  | 'NATIVE_ANNOTATION'
+  | 'COVERAGE';
+
+export interface GadActionSummaryItem {
+  itemId: string;
+  elevatorId: string;
+  bucket: GadActionSummaryBucket;
+  source: GadActionSummarySource;
+  parameterKey: string;
+  parameterLabel: string;
+  sheetCode: string | null;
+  slSheetCode: string | null;
+  slPageNumber: number | null;
+  approvedSheetCode: string | null;
+  approvedPageNumber: number | null;
+  slValue: string | null;
+  approvedValue: string | null;
+  sentence: string;
+  linkedRowId: string | null;
+  linkedFindingId: string | null;
+  groupSignature: string;
+}
+
+export interface GadElevatorActionSummary {
+  elevatorId: string;
+  inheritedFrom: string | null;
+  counts: {
+    slChanges: number;
+    missingValues: number;
+    needsVerification: number;
+    localNotes: number;
+  };
+  items: GadActionSummaryItem[];
+}
+
+export interface GadProjectActionSummary {
+  generatedAt: string;
+  elevators: GadElevatorActionSummary[];
+  projectWideItems: GadActionSummaryItem[];
+  totals: {
+    slChanges: number;
+    missingValues: number;
+    needsVerification: number;
+    localNotes: number;
+    cleanElevators: number;
+  };
+}
+
 export interface GadProjectComparisonResult {
   version: number;
   comparedAt: string;
@@ -149,4 +208,5 @@ export interface GadProjectComparisonResult {
   findings: GadComparisonFinding[];
   floorDiffMatrices: GadElevatorFloorDiffMatrix[];
   elevatorTables?: GadElevatorComparisonTable[];
+  actionSummary?: GadProjectActionSummary;
 }

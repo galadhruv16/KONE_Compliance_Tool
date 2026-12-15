@@ -77,7 +77,9 @@ export async function runPythonWorkerJson<T extends { ok: boolean; code?: string
     stdout = result.stdout;
   } catch (err) {
     const execErr = err as { message?: string; killed?: boolean; signal?: string; stderr?: string };
-    const isTimeout = Boolean(execErr?.killed && execErr?.signal === 'SIGTERM');
+    const isTimeout = Boolean(
+      execErr?.killed && (execErr?.signal === 'SIGTERM' || !execErr?.signal)
+    );
     const stderrTail = typeof execErr?.stderr === 'string' ? execErr.stderr.trim().slice(-300) : '';
     const scriptName = path.basename(scriptPath);
     logger.error('Python worker execution failed', {
@@ -90,7 +92,11 @@ export async function runPythonWorkerJson<T extends { ok: boolean; code?: string
     const detail = isTimeout
       ? `Local Python worker (${scriptName}) timed out after ${Math.round(timeoutMs / 1000)}s.`
       : `Local Python worker (${scriptName}) failed to complete.`;
-    throw new PythonWorkerError('PDF_WORKER_EXECUTION_FAILED', detail, 500);
+    throw new PythonWorkerError(
+      isTimeout ? 'PDF_WORKER_TIMEOUT' : 'PDF_WORKER_EXECUTION_FAILED',
+      detail,
+      isTimeout ? 504 : 500
+    );
   }
 
   let parsed: T;
