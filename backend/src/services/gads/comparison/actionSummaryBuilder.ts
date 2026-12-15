@@ -651,7 +651,12 @@ export function buildProjectActionSummary(
         projectWideItems.push(buildFindingActionItem(finding, 'PROJECT_WIDE'));
       } else {
         for (const liftId of finding.elevatorIds) {
-          if (floorChartCoveredLifts.has(liftId)) continue;
+          if (
+            floorChartCoveredLifts.has(liftId) &&
+            !finding.parameterKey.startsWith('floor_chart_vs_g_')
+          ) {
+            continue;
+          }
           ensureLiftItems(liftId).push(buildFindingActionItem(finding, liftId));
         }
       }

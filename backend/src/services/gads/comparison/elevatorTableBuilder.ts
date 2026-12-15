@@ -108,10 +108,10 @@ function findLinkedFindingId(
     (f) => f.parameterKey === canonKey && f.elevatorIds.includes(liftId)
   );
   if (matches.length === 0) return null;
-  if (canonKey === 'travel') {
-    if (section === 'G_SHEET_CORE') {
-      return matches.find((f) => f.sheetCategory === 'G_SHEET')?.findingId ?? null;
-    }
+  if (section === 'G_SHEET_CORE') {
+    return matches.find((f) => f.sheetCategory === 'G_SHEET')?.findingId ?? matches[0]!.findingId;
+  }
+  if (section === 'STRUCTURAL_DIM') {
     return matches.find((f) => f.sheetCategory !== 'G_SHEET')?.findingId ?? matches[0]!.findingId;
   }
   return matches[0]!.findingId;
@@ -203,6 +203,7 @@ export function buildElevatorComparisonTables(params: {
         status,
         initialStatus: status,
         verificationNote,
+        fallbackSource: slParam?.fallbackSource ?? appParam?.fallbackSource ?? null,
         slRectNorm: slParam?.rectNorm ?? null,
         approvedRectNorm: appParam?.rectNorm ?? null,
         linkedFindingId: findLinkedFindingId(specDiffFindings, liftId, section, parameterKey),

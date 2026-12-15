@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { after, describe, it } from 'node:test';
+import { promisify } from 'node:util';
 import request from 'supertest';
 import { createApp } from '../src/app.js';
+import { resolvePythonExecutable } from '../src/services/gads/pythonWorker.js';
 import {
   computeMappingSummary,
   proposeProjectMapping,
@@ -580,5 +583,135 @@ describe('GAD-F6 Interactive Mapping REST API', () => {
       `/api/v1/gads/projects/${projectId}/mapping`
     );
     assert.strictEqual(postInvalidateGet.status, 404);
+  });
+
+  it('GH-5 generalizes sheet classification, drawing IDs, abstention, and project-wide short lift ID vocab', async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'kone-gh5-discovery-'));
+    try {
+      const pyExe = await resolvePythonExecutable();
+      const pyDir = path.resolve(process.cwd(), 'python');
+      const execFileAsync = promisify(execFile);
+
+      const pdfPath = path.join(tmpDir, 'short_lift_vocab.pdf');
+      const specPath = path.join(tmpDir, 'discovery_spec.json');
+
+      const script = `
+import json, sys
+from pathlib import Path
+import fitz
+
+sys.path.insert(0, ${JSON.stringify(pyDir)})
+from pdf_utils import extract_slot_lift_ids, expand_lift_token_or_range
+from discovery.classifiers import classify_sheet_category, extract_drawing_and_sheet_code
+from discovery.pipeline import discover_pages
+
+# 1. Slot-only short lift IDs vs generic body text
+slot_ids = extract_slot_lift_ids("Equipment Number: L1, L2, P1-P3, Lift 4, G1, A1, B4, I2, R1, X1, Y1, E81, T1-PE01")
+assert set(slot_ids) == {"T1-PE01", "P1", "P2", "P3", "LIFT-4", "L1", "L2"}, f"Unexpected slot_ids: {slot_ids}"
+assert "L1" not in expand_lift_token_or_range("Wiring note L1 G1 B4")
+
+# 2. Generalized drawing number & sheet code extraction
+assert extract_drawing_and_sheet_code("T-0009493625-01-20-G-1") == ("T-0009493625-01-20-G-1", "G-1")
+assert extract_drawing_and_sheet_code("PRJ-202601-G-1") == ("PRJ-202601-G-1", "G-1")
+assert extract_drawing_and_sheet_code("KONE_12345_I2") == ("KONE_12345-I-2", "I-2")
+assert extract_drawing_and_sheet_code("Sheet No: A-3") == (None, "A-3")
+
+# 3. Weighted multi-signal sheet classification + abstention gate
+fc_cat, fc_conf, _ = classify_sheet_category(
+    "LAYOUT FOR BUILDER", "FLOOR CHART", "Floor No  Floor Mark  Floor Distance  Served Side", "B-4"
+)
+assert fc_cat == "FLOOR_CHART" and fc_conf >= 0.85
+
+# Bare sheet code alone (< 0.45) and tight conflict (< 0.85 with margin < 0.12) must abstain
+bare_cat, _, _ = classify_sheet_category("", "", "", "I-1")
+assert bare_cat == "UNKNOWN_NEEDS_REVIEW"
+ambig_cat, _, _ = classify_sheet_category("GENERAL", "", "Plan for hook at LMR", None)
+assert ambig_cat == "UNKNOWN_NEEDS_REVIEW"
+
+# 4. End-to-end 2-pass project_lift_vocab on SHX packet with short lift IDs L1 & L2
+doc = fitz.open()
+def add_shx(page, x, y, text):
+    annot = page.add_freetext_annot(fitz.Rect(x, y, x + 180, y + 18), text)
+    annot.set_info(title="AutoCAD SHX Text", content=text)
+    annot.update()
+
+p1 = doc.new_page(width=1190, height=842)
+add_shx(p1, 50, 40, "TECHNICAL SPECIFICATION FOR ELEVATOR")
+add_shx(p1, 50, 62, "Equipment Number")
+add_shx(p1, 210, 62, "L1")
+add_shx(p1, 270, 62, "L2")
+add_shx(p1, 700, 720, "GENERAL DRAWING")
+add_shx(p1, 700, 745, "PRJ-202601-G-1")
+add_shx(p1, 700, 770, "Equipment Number: L1, L2")
+for k in range(15):
+    add_shx(p1, 50, 120 + k * 25, f"Spec Item {k+1}")
+
+p2 = doc.new_page(width=1190, height=842)
+add_shx(p2, 50, 40, "CAR AND SHAFT PLAN")
+add_shx(p2, 50, 62, "FOR ELEVATOR(S): L1")
+add_shx(p2, 50, 88, "L2 is similar elevator of L1")
+add_shx(p2, 700, 720, "INSTALLATION LAYOUT")
+add_shx(p2, 700, 745, "PRJ-202601-I-1")
+add_shx(p2, 700, 770, "Equipment Number: L1, L2")
+for k in range(15):
+    add_shx(p2, 50, 140 + k * 25, f"Dim Callout {k+1}")
+
+p3 = doc.new_page(width=1190, height=842)
+add_shx(p3, 50, 40, "FORCES ON PIT")
+add_shx(p3, 50, 65, "PLUMBING: L1")
+add_shx(p3, 700, 720, "LAYOUT FOR BUILDER")
+add_shx(p3, 700, 745, "PRJ-202601-B-1")
+add_shx(p3, 700, 770, "Equipment Number: L1, L2")
+for k in range(15):
+    add_shx(p3, 50, 140 + k * 25, f"Builder Note {k+1}")
+
+pdf_file = Path(${JSON.stringify(pdfPath)})
+doc.save(str(pdf_file))
+doc.close()
+
+spec_file = Path(${JSON.stringify(specPath)})
+spec_file.write_text(json.dumps({
+    "pdfPath": str(pdf_file),
+    "originalName": "short_lift_packet.pdf",
+    "pages": [
+        {"pageNumber": 1, "rotationDeg": 0, "skewDeg": 0.0},
+        {"pageNumber": 2, "rotationDeg": 0, "skewDeg": 0.0},
+        {"pageNumber": 3, "rotationDeg": 0, "skewDeg": 0.0},
+    ],
+}), encoding="utf-8")
+
+res = discover_pages(spec_file)
+print(json.dumps(res))
+`;
+
+      const { stdout } = await execFileAsync(pyExe, ['-c', script], { timeout: 60000 });
+      const parsed = JSON.parse(stdout.trim());
+      assert.strictEqual(parsed.ok, true);
+      assert.strictEqual(parsed.pages.length, 3);
+
+      const gPage = parsed.pages.find((p: any) => p.pageNumber === 1);
+      const iPage = parsed.pages.find((p: any) => p.pageNumber === 2);
+      const bPage = parsed.pages.find((p: any) => p.pageNumber === 3);
+      assert.ok(gPage && iPage && bPage);
+      assert.strictEqual(gPage.sheetCategory, 'G_SHEET');
+      assert.strictEqual(gPage.drawingNumber, 'PRJ-202601-G-1');
+      assert.strictEqual(gPage.sheetCode, 'G-1');
+      assert.deepStrictEqual(gPage.elevatorIds, ['L1', 'L2']);
+
+      assert.strictEqual(iPage.sheetCategory, 'I_SHEET');
+      assert.strictEqual(iPage.drawingNumber, 'PRJ-202601-I-1');
+      assert.strictEqual(iPage.sheetCode, 'I-1');
+      assert.ok(iPage.elevatorIds.includes('L1'));
+      assert.ok(iPage.elevatorIds.includes('L2'));
+      const simRule = (iPage.similarToRules || []).find((r: any) => r.ruleType === 'SIMILAR_TO');
+      assert.ok(simRule);
+      assert.strictEqual(simRule.primaryLiftId, 'L1');
+      assert.ok(simRule.coveredLiftIds.includes('L2'));
+
+      assert.strictEqual(bPage.sheetCategory, 'LAYOUT_B_SHEET');
+      assert.deepStrictEqual(bPage.elevatorIds, ['L1']);
+    } finally {
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    }
   });
 });

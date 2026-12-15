@@ -1141,4 +1141,132 @@ describe('Per-Elevator Action Summary Builder & Live Reactivity', () => {
     assert.ok(draftWithVerify.body.includes('Items Requiring Engineer Verification:'));
     assert.ok(draftWithVerify.body.includes('Car Internal Width (BB)'));
   });
+
+  it('keeps one-sided MISSING rows in MISSING_VALUE without duplicating NEEDS_VERIFICATION and clears verdict after PATCH verify', async () => {
+    const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'kone-gad-missing-verify-'));
+    tempDirs.push(tempRoot);
+
+    const store = new GadWorkspaceStore(tempRoot);
+    const project = await store.createProject({
+      projectName: 'Missing-Blocks-MS2-ActionSummary',
+      towerOrScope: 'T1',
+      referenceNo: 'REF-MISS-01',
+    });
+
+    const mapping: GadProjectMapping = {
+      version: 1,
+      locked: true,
+      generatedAt: '2026-12-15T00:00:00.000Z',
+      lockedAt: '2026-12-15T00:01:00.000Z',
+      elevators: [
+        { elevatorId: 'L1', inSl: true, inApproved: true, status: 'MATCHED', similarToElevatorId: null, notes: '' },
+      ],
+      sheetPairs: [
+        {
+          pairId: 'pair-g1',
+          pairKind: 'EXACT_MATCH',
+          sheetCategory: 'G_SHEET',
+          label: 'G-1',
+          slPageNumbers: [1],
+          approvedPageNumbers: [1],
+          coveredElevators: ['L1'],
+          resolutionStatus: 'CONFIRMED',
+          notes: '',
+        },
+      ],
+    };
+
+    const extraction: GadProjectExtractionData = {
+      version: 1,
+      mappingVersion: 1,
+      extractedAt: '2026-12-15T00:02:00.000Z',
+      slPages: [
+        {
+          slot: 'slPdf',
+          pageNumber: 1,
+          sheetCategory: 'G_SHEET',
+          sheetCode: 'G-1',
+          extractionMethod: 'NATIVE_TEXT',
+          specParams: [
+            {
+              parameterName: 'Rated Load',
+              canonicalKey: 'rated_load',
+              elevatorScope: ['L1'],
+              rawValue: '1600 kg',
+              numericValue: 1600,
+              unit: 'kg',
+              sourcePage: 1,
+              sourceRegion: 'SPEC_TABLE',
+              extractionMethod: 'NATIVE_TEXT',
+              confidence: 0.96,
+            },
+          ],
+          dimensionCallouts: [],
+          floorCharts: [],
+          digitalAnnotations: [],
+          warnings: [],
+        },
+      ],
+      approvedPages: [
+        {
+          slot: 'approvedPdf',
+          pageNumber: 1,
+          sheetCategory: 'G_SHEET',
+          sheetCode: 'G-1',
+          extractionMethod: 'RAPIDOCR_CROP',
+          specParams: [],
+          dimensionCallouts: [],
+          floorCharts: [],
+          digitalAnnotations: [],
+          warnings: [],
+        },
+      ],
+      summary: {
+        extractedAt: '2026-12-15T00:02:00.000Z',
+        mappingVersion: 1,
+        slPagesExtracted: 1,
+        approvedPagesExtracted: 1,
+        specParamCount: 1,
+        dimensionCalloutCount: 0,
+        floorChartCount: 0,
+        digitalAnnotationCount: 0,
+      },
+    };
+
+    const comparison = runDeterministicComparison({
+      mapping,
+      extraction,
+      redlines: null,
+      slDiscovery: [],
+      approvedDiscovery: [],
+    });
+
+    assert.equal(comparison.ms2Verdict, 'REQUIRES_REVIEW');
+    assert.ok(comparison.actionSummary);
+    const l1Summary = comparison.actionSummary.elevators.find((e) => e.elevatorId === 'L1')!;
+    assert.equal(l1Summary.counts.missingValues, 1);
+    assert.equal(l1Summary.counts.needsVerification, 0);
+    assert.equal(l1Summary.items.length, 1);
+    assert.equal(l1Summary.items[0]!.bucket, 'MISSING_VALUE');
+
+    const projectDir = path.join(tempRoot, project.projectId);
+    const seededWorkspace = makeSampleWorkspace(project.projectId);
+    seededWorkspace.ms2Verdict = comparison.ms2Verdict;
+    seededWorkspace.findingCounts = comparison.findingCounts;
+    await fs.writeFile(path.join(projectDir, 'workspace.json'), JSON.stringify(seededWorkspace, null, 2), 'utf8');
+    await fs.writeFile(path.join(projectDir, 'results.json'), JSON.stringify(comparison, null, 2), 'utf8');
+
+    const app = createApp({ gadWorkspaceStore: store });
+    const rowId = comparison.elevatorTables![0]!.rows[0]!.rowId;
+    const verifyRes = await request(app)
+      .patch(`/api/v1/gads/projects/${project.projectId}/table-rows/${rowId}/verify`)
+      .send({
+        decision: 'CONFIRMED_MATCH_OCR_CORRECTED',
+        correctedApprovedValue: '1600 kg',
+        comment: 'Confirmed 1600 kg on Approved G-1',
+      });
+    assert.equal(verifyRes.status, 200);
+    assert.equal(verifyRes.body.data.results.ms2Verdict, 'CLEAR_WITH_LOCAL_NOTES');
+    assert.equal(verifyRes.body.data.results.actionSummary.totals.missingValues, 0);
+  });
 });

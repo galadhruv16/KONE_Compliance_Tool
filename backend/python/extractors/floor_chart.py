@@ -26,9 +26,6 @@ def expand_floor_range_tokens(spec: Optional[str]) -> List[str]:
         part = part.strip()
         if not part:
             continue
-        m_101 = re.fullmatch(r"101(\d{2})", part)
-        if m_101:
-            part = m_101.group(1)
         m_clip = re.match(r"^-\s*(\d{1,3})$", part)
         if m_clip:
             end_n = int(m_clip.group(1))
@@ -100,27 +97,32 @@ def verify_floor_chart_outliers(
         return
 
     typical_vals = sorted(
-        s["floorDistanceMm"]
+        int(s["floorDistanceMm"])
         for s in stops[1:]
-        if s.get("floorDistanceMm") is not None and 2200 <= int(s["floorDistanceMm"]) <= 6500
+        if s.get("floorDistanceMm") is not None and 1500 <= int(s["floorDistanceMm"]) <= 9000
     )
     median_h = typical_vals[len(typical_vals) // 2] if typical_vals else 3050
+    abs_devs = sorted(abs(v - median_h) for v in typical_vals)
+    mad = abs_devs[len(abs_devs) // 2] if abs_devs else 0
+    outlier_tol = max(1200, int(round(4.0 * mad)))
 
     recrops = 0
     for idx, stop in enumerate(stops):
         if idx == 0:
             continue
         cur = stop.get("floorDistanceMm")
+        cur_int = int(cur) if cur is not None else None
         is_outlier = (
-            cur is None
-            or cur < 2200
-            or cur > 9000
-            or (abs(cur - median_h) > 800 and cur < 2450)
+            cur_int is None
+            or cur_int < 1800
+            or cur_int > 12000
+            or abs(cur_int - median_h) > outlier_tol
         )
         if not is_outlier:
             continue
 
         row_y = unique_rows[idx].cy
+        resolved_cleanly = False
         if recrops < 6:
             recrops += 1
             cell_box = (
@@ -133,16 +135,18 @@ def verify_floor_chart_outliers(
                 page, cell_box, rotation_deg, skew_deg, ocr_engine, try_vertical=False, pad=0.008
             )
             cands = [
-                int(t.text.strip())
+                (int(t.text.strip()), float(getattr(t, "confidence", 0.0)))
                 for t in toks
-                if re.fullmatch(r"\d{4,5}", t.text.strip()) and 2100 <= int(t.text.strip()) <= 9000
+                if re.fullmatch(r"\d{4,5}", t.text.strip()) and 1500 <= int(t.text.strip()) <= 15000
             ]
             if cands:
-                best = min(cands, key=lambda v: abs(v - median_h))
-                stop["floorDistanceMm"] = best
-                cur = best
+                best_val, best_score = max(cands, key=lambda x: x[1])
+                stop["floorDistanceMm"] = best_val
+                cur_int = best_val
+                if best_score >= 0.90 and (cur is None or best_val == int(cur)):
+                    resolved_cleanly = True
 
-        if cur is None or cur < 2100 or cur > 9500:
+        if not resolved_cleanly or cur_int is None or cur_int < 1800 or cur_int > 15000:
             stop["distanceVerification"] = "NEEDS_VERIFICATION"
 
     running_mm = 0
@@ -215,17 +219,9 @@ def parse_single_floor_chart_strip(
 
     series = None
     strip_lifts: List[str] = []
-    prefix_hint = ""
-    for dl in default_elevators:
-        if "-" in dl:
-            prefix_hint = dl.split("-", 1)[0]
-            break
 
     def parse_fc_lifts(txt: str) -> List[str]:
-        norm_txt = txt
-        if prefix_hint:
-            norm_txt = re.sub(r"\b1[1I]-(?=(?:PE|PL|TE|FE)\d)", f"{prefix_hint}-", norm_txt, flags=re.I)
-        return expand_lift_token_or_range(norm_txt)
+        return expand_lift_token_or_range(txt)
 
     top_strip_tokens = sorted(
         [

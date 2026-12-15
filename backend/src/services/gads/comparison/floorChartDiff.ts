@@ -43,10 +43,20 @@ function computeTravelSumMm(chart: GadFloorChartSchedule | null): number | null 
   return hasDist ? sum : null;
 }
 
+export interface FloorChartDiffOptions {
+  slSheetCode?: string | null;
+  appSheetCode?: string | null;
+  gSheetTravelMmSl?: number | null;
+  gSheetTravelMmApproved?: number | null;
+  gSheetStopsSl?: number | null;
+  gSheetStopsApproved?: number | null;
+}
+
 export function buildFloorDiffForLift(
   elevatorId: string,
   slChart: GadFloorChartSchedule | null,
-  appChart: GadFloorChartSchedule | null
+  appChart: GadFloorChartSchedule | null,
+  options?: FloorChartDiffOptions
 ): {
   matrix: GadElevatorFloorDiffMatrix;
   findings: GadComparisonFinding[];
@@ -68,6 +78,7 @@ export function buildFloorDiffForLift(
     };
   }
 
+  const sheetCodeLabel = options?.slSheetCode ?? options?.appSheetCode ?? 'Floor Chart';
   const slStops = slChart?.stops ?? [];
   const appStops = appChart?.stops ?? [];
   const findings: GadComparisonFinding[] = [];
@@ -79,7 +90,7 @@ export function buildFloorDiffForLift(
       classification: 'REQUIRES_ENGINEERING_REVIEW',
       elevatorIds: [elevatorId],
       sheetCategory: 'FLOOR_CHART',
-      sheetCode: 'B-4',
+      sheetCode: sheetCodeLabel,
       slPageNumber: slChart.sourcePage,
       approvedPageNumber: null,
       parameterKey: 'floor_chart_coverage',
@@ -170,6 +181,13 @@ export function buildFloorDiffForLift(
       if (s.floorDistanceMm !== null && a.floorDistanceMm !== null && s.floorDistanceMm !== a.floorDistanceMm) {
         reasons.push(`Interfloor height ${s.floorDistanceMm} mm → ${a.floorDistanceMm} mm`);
         rowClass = 'SUPPLY_LINE_IMPACT';
+      } else if ((s.floorDistanceMm === null) !== (a.floorDistanceMm === null)) {
+        reasons.push(`Interfloor height missing on ${a.floorDistanceMm === null ? 'Approved' : 'SL'} — verify`);
+        if (!rowClass) rowClass = 'REQUIRES_ENGINEERING_REVIEW';
+      }
+      if (s.distanceVerification === 'NEEDS_VERIFICATION' || a.distanceVerification === 'NEEDS_VERIFICATION') {
+        reasons.push('Interfloor height OCR flagged NEEDS_VERIFICATION');
+        if (!rowClass) rowClass = 'REQUIRES_ENGINEERING_REVIEW';
       }
       if (normSide(s.serviceSideA) !== normSide(a.serviceSideA)) {
         reasons.push(`Side A ${s.serviceSideA ?? '—'} → ${a.serviceSideA ?? '—'}`);
@@ -198,7 +216,7 @@ export function buildFloorDiffForLift(
         classification: rowClass ?? 'REQUIRES_ENGINEERING_REVIEW',
         elevatorIds: [elevatorId],
         sheetCategory: 'FLOOR_CHART',
-        sheetCode: 'B-4',
+        sheetCode: sheetCodeLabel,
         slPageNumber: slChart?.sourcePage ?? null,
         approvedPageNumber: appChart?.sourcePage ?? null,
         parameterKey: `floor_stop_${fno}`,
@@ -235,6 +253,141 @@ export function buildFloorDiffForLift(
     });
   }
 
+  const travelSumMmSl = computeTravelSumMm(slChart);
+  const travelSumMmApproved = computeTravelSumMm(appChart);
+  const hasSlImpactRow = findings.some((f) => f.classification === 'SUPPLY_LINE_IMPACT');
+
+  if (
+    travelSumMmSl !== null &&
+    travelSumMmApproved !== null &&
+    travelSumMmSl !== travelSumMmApproved &&
+    !hasSlImpactRow
+  ) {
+    findings.push({
+      findingId: `fc-travel-sum-${elevatorId}`,
+      layer: 'FLOOR_CHART_DIFF',
+      classification: 'SUPPLY_LINE_IMPACT',
+      elevatorIds: [elevatorId],
+      sheetCategory: 'FLOOR_CHART',
+      sheetCode: sheetCodeLabel,
+      slPageNumber: slChart?.sourcePage ?? null,
+      approvedPageNumber: appChart?.sourcePage ?? null,
+      parameterKey: 'floor_chart_travel_sum',
+      title: `Floor Chart Travel Sum Mismatch (${elevatorId})`,
+      slValue: `${travelSumMmSl} mm`,
+      approvedValue: `${travelSumMmApproved} mm`,
+      rationale: `Floor Chart interfloor height sum differs: SL ${travelSumMmSl} mm vs Approved ${travelSumMmApproved} mm.`,
+      slCropFilename: null,
+      approvedCropFilename: null,
+      similarToExpanded: false,
+      signOff: null,
+    });
+  }
+
+  if (
+    travelSumMmSl !== null &&
+    options?.gSheetTravelMmSl != null &&
+    Math.abs(travelSumMmSl - options.gSheetTravelMmSl) > 5
+  ) {
+    findings.push({
+      findingId: `fc-travel-vs-g-sl-${elevatorId}`,
+      layer: 'FLOOR_CHART_DIFF',
+      classification: 'REQUIRES_ENGINEERING_REVIEW',
+      elevatorIds: [elevatorId],
+      sheetCategory: 'FLOOR_CHART',
+      sheetCode: options.slSheetCode ?? sheetCodeLabel,
+      slPageNumber: slChart?.sourcePage ?? null,
+      approvedPageNumber: null,
+      parameterKey: 'floor_chart_vs_g_travel_sl',
+      title: `SL Floor Chart Travel Sum (${travelSumMmSl} mm) ≠ G-Sheet Travel (${options.gSheetTravelMmSl} mm)`,
+      slValue: `${travelSumMmSl} mm`,
+      approvedValue: `${options.gSheetTravelMmSl} mm`,
+      rationale: `SL Floor Chart interfloor travel sum (${travelSumMmSl} mm) does not match SL G-Sheet Travel (${options.gSheetTravelMmSl} mm); verify Floor Chart extraction.`,
+      slCropFilename: null,
+      approvedCropFilename: null,
+      similarToExpanded: false,
+      signOff: null,
+    });
+  }
+
+  if (
+    travelSumMmApproved !== null &&
+    options?.gSheetTravelMmApproved != null &&
+    Math.abs(travelSumMmApproved - options.gSheetTravelMmApproved) > 5
+  ) {
+    findings.push({
+      findingId: `fc-travel-vs-g-app-${elevatorId}`,
+      layer: 'FLOOR_CHART_DIFF',
+      classification: 'REQUIRES_ENGINEERING_REVIEW',
+      elevatorIds: [elevatorId],
+      sheetCategory: 'FLOOR_CHART',
+      sheetCode: options.appSheetCode ?? sheetCodeLabel,
+      slPageNumber: null,
+      approvedPageNumber: appChart?.sourcePage ?? null,
+      parameterKey: 'floor_chart_vs_g_travel_app',
+      title: `Approved Floor Chart Travel Sum (${travelSumMmApproved} mm) ≠ G-Sheet Travel (${options.gSheetTravelMmApproved} mm)`,
+      slValue: `${options.gSheetTravelMmApproved} mm`,
+      approvedValue: `${travelSumMmApproved} mm`,
+      rationale: `Approved Floor Chart interfloor travel sum (${travelSumMmApproved} mm) does not match Approved G-Sheet Travel (${options.gSheetTravelMmApproved} mm); verify Floor Chart extraction.`,
+      slCropFilename: null,
+      approvedCropFilename: null,
+      similarToExpanded: false,
+      signOff: null,
+    });
+  }
+
+  if (
+    slStops.length > 0 &&
+    options?.gSheetStopsSl != null &&
+    slStops.length !== options.gSheetStopsSl
+  ) {
+    findings.push({
+      findingId: `fc-stops-vs-g-sl-${elevatorId}`,
+      layer: 'FLOOR_CHART_DIFF',
+      classification: 'REQUIRES_ENGINEERING_REVIEW',
+      elevatorIds: [elevatorId],
+      sheetCategory: 'FLOOR_CHART',
+      sheetCode: options.slSheetCode ?? sheetCodeLabel,
+      slPageNumber: slChart?.sourcePage ?? null,
+      approvedPageNumber: null,
+      parameterKey: 'floor_chart_vs_g_stops_sl',
+      title: `SL Floor Chart Stops (${slStops.length}) ≠ G-Sheet Stops (${options.gSheetStopsSl})`,
+      slValue: `${slStops.length} stops`,
+      approvedValue: `${options.gSheetStopsSl} stops`,
+      rationale: `SL Floor Chart stop count (${slStops.length}) differs from SL G-Sheet stop count (${options.gSheetStopsSl}); verify missing or extra rows.`,
+      slCropFilename: null,
+      approvedCropFilename: null,
+      similarToExpanded: false,
+      signOff: null,
+    });
+  }
+
+  if (
+    appStops.length > 0 &&
+    options?.gSheetStopsApproved != null &&
+    appStops.length !== options.gSheetStopsApproved
+  ) {
+    findings.push({
+      findingId: `fc-stops-vs-g-app-${elevatorId}`,
+      layer: 'FLOOR_CHART_DIFF',
+      classification: 'REQUIRES_ENGINEERING_REVIEW',
+      elevatorIds: [elevatorId],
+      sheetCategory: 'FLOOR_CHART',
+      sheetCode: options.appSheetCode ?? sheetCodeLabel,
+      slPageNumber: null,
+      approvedPageNumber: appChart?.sourcePage ?? null,
+      parameterKey: 'floor_chart_vs_g_stops_app',
+      title: `Approved Floor Chart Stops (${appStops.length}) ≠ G-Sheet Stops (${options.gSheetStopsApproved})`,
+      slValue: `${options.gSheetStopsApproved} stops`,
+      approvedValue: `${appStops.length} stops`,
+      rationale: `Approved Floor Chart stop count (${appStops.length}) differs from Approved G-Sheet stop count (${options.gSheetStopsApproved}); verify missing or extra rows.`,
+      slCropFilename: null,
+      approvedCropFilename: null,
+      similarToExpanded: false,
+      signOff: null,
+    });
+  }
+
   return {
     matrix: {
       elevatorId,
@@ -242,8 +395,8 @@ export function buildFloorDiffForLift(
       approvedSourcePage: appChart?.sourcePage ?? null,
       totalStopsSl: slStops.length,
       totalStopsApproved: appStops.length,
-      travelSumMmSl: computeTravelSumMm(slChart),
-      travelSumMmApproved: computeTravelSumMm(appChart),
+      travelSumMmSl,
+      travelSumMmApproved,
       diffCount,
       rows,
     },

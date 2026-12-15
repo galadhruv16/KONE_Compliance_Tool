@@ -20,6 +20,7 @@ import {
   computeVerdictFromFindings,
 } from './comparison/ms2Classifier.js';
 import { buildLayer1SpecDiffs } from './comparison/specDiff.js';
+import { getRulePack } from './rulePack.js';
 
 export { classifyMarkupTextMs2, classifySpecKeyMs2, computeVerdictFromFindings };
 
@@ -110,33 +111,65 @@ export function runDeterministicComparison(input: {
   });
 
   const gTravelByLift = new Map<string, { sl: number | null; app: number | null }>();
+  const gSheetStopsByLift = new Map<string, { sl: number | null; app: number | null }>();
+  const parseMm = (raw: string | null): number | null => {
+    if (!raw) return null;
+    const m = raw.match(/(\d+(?:\.\d+)?)\s*(mm|m)?/i);
+    if (!m) return null;
+    const n = Number.parseFloat(m[1]);
+    if (!Number.isFinite(n)) return null;
+    if (m[2]?.toLowerCase() === 'm') return Math.round(n * 1000);
+    if (!m[2] && n > 0 && n < 1000) return Math.round(n * 1000);
+    return Math.round(n);
+  };
+  const parseStopsCount = (raw: string | null): number | null => {
+    if (!raw) return null;
+    const slash = raw.match(/(\d+)\s*\/\s*(\d+)/);
+    if (slash) return Number.parseInt(slash[2]!, 10);
+    const pure = raw.match(/^\s*(\d+)\b/);
+    return pure ? Number.parseInt(pure[1]!, 10) : null;
+  };
   for (const tbl of elevatorTables) {
     const travelRow = tbl.rows.find(
       (r) => r.section === 'G_SHEET_CORE' && r.parameterKey === 'travel'
     );
-    const parseMm = (raw: string | null): number | null => {
-      if (!raw) return null;
-      const m = raw.match(/(\d+(?:\.\d+)?)\s*(mm|m)?/i);
-      if (!m) return null;
-      const n = Number.parseFloat(m[1]);
-      if (!Number.isFinite(n)) return null;
-      if (m[2]?.toLowerCase() === 'm') return Math.round(n * 1000);
-      if (!m[2] && n > 0 && n < 1000) return Math.round(n * 1000);
-      return Math.round(n);
-    };
     gTravelByLift.set(tbl.elevatorId, {
       sl: parseMm(travelRow?.slValue ?? null),
       app: parseMm(travelRow?.approvedValue ?? null),
     });
+    const stopsRow = tbl.rows.find(
+      (r) => r.section === 'G_SHEET_CORE' && r.parameterKey === 'floors_stops'
+    );
+    gSheetStopsByLift.set(tbl.elevatorId, {
+      sl: parseStopsCount(stopsRow?.slValue ?? null),
+      app: parseStopsCount(stopsRow?.approvedValue ?? null),
+    });
   }
+
+  const slSheetCodeByPage = new Map(
+    extraction.slPages.map((p) => [p.pageNumber, p.sheetCode])
+  );
+  const appSheetCodeByPage = new Map(
+    extraction.approvedPages.map((p) => [p.pageNumber, p.sheetCode])
+  );
 
   for (const liftId of hydratedElevators) {
     const inheritedFrom = inheritanceMap.get(liftId) ?? null;
     const slChart = selectFloorChartForLift(extraction.slPages, liftId, inheritedFrom);
     const appChart = selectFloorChartForLift(extraction.approvedPages, liftId, inheritedFrom);
-    const fcDiff = buildFloorDiffForLift(liftId, slChart, appChart);
+    const gTrav = gTravelByLift.get(liftId);
+    const gStops = gSheetStopsByLift.get(liftId);
+    const slChartSheetCode = slChart ? (slSheetCodeByPage.get(slChart.sourcePage) ?? null) : null;
+    const appChartSheetCode = appChart ? (appSheetCodeByPage.get(appChart.sourcePage) ?? null) : null;
+    const fcDiff = buildFloorDiffForLift(liftId, slChart, appChart, {
+      slSheetCode: slChartSheetCode,
+      appSheetCode: appChartSheetCode,
+      gSheetTravelMmSl: gTrav?.sl ?? null,
+      gSheetTravelMmApproved: gTrav?.app ?? null,
+      gSheetStopsSl: gStops?.sl ?? null,
+      gSheetStopsApproved: gStops?.app ?? null,
+    });
     if (fcDiff.matrix.totalStopsSl > 0 || fcDiff.matrix.totalStopsApproved > 0) {
-      const gTrav = gTravelByLift.get(liftId);
       floorDiffMatrices.push({
         ...fcDiff.matrix,
         gSheetTravelMmSl: gTrav?.sl ?? null,
@@ -172,6 +205,7 @@ export function runDeterministicComparison(input: {
     comparedAt: new Date().toISOString(),
     extractionVersion: extraction.version,
     redlineVersion: redlines?.version ?? null,
+    rulePackVersion: getRulePack().version,
     ms2Verdict,
     findingCounts,
     hydratedElevators,

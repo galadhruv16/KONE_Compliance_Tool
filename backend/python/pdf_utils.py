@@ -2,7 +2,7 @@ import logging
 import os
 import re
 from pathlib import Path
-from typing import Any, List
+from typing import Any, Dict, List, Optional, Tuple
 
 import cv2
 import fitz  # PyMuPDF
@@ -239,6 +239,92 @@ def expand_lift_token_or_range(raw_text: str, from_equipment_field: bool = False
     return deduped
 
 
+_SLOT_SHEET_PREFIXES = {"G", "A", "B", "I", "R", "X", "Y"}
+_SLOT_RANGE_RE = re.compile(
+    r"(?<![A-Za-z0-9-])([A-Z])(\d{1,2})\s*(?:to|[-~–])\s*\1(\d{1,2})(?![A-Za-z0-9-])",
+    re.IGNORECASE,
+)
+_SLOT_SHORT_RE = re.compile(
+    r"(?<![A-Za-z0-9-])([A-Z]\d{1,2})(?![A-Za-z0-9-])"
+)
+_SLOT_PREFIXED_NUM_RE = re.compile(
+    r"\b(?:LIFT|ELEV)\s*[-]?\s*(\d{1,2})\b",
+    re.IGNORECASE,
+)
+_SLOT_PREFIXED_CODE_RE = re.compile(
+    r"\b(?:LIFT|ELEVATOR)\s*[-#:]?\s*([A-Z]\d{1,2})\b",
+    re.IGNORECASE,
+)
+
+
+def extract_slot_lift_ids(raw_text: str) -> List[str]:
+    """
+    Extract lift identifiers inside trusted structural slots (Equipment Number header,
+    For Elevator(s) headers, Floor Chart headers, Similar To rules).
+
+    Extends expand_lift_token_or_range with short lift tokens like L1, L2, P1..P6,
+    F1, E1, S1, M1, and LIFT-1 while filtering common drawing/code prefixes (G1, A1,
+    B1, I1, R1, X1, Y1, E81) unless explicitly prefixed with Lift/Elevator.
+    """
+    if not raw_text or not raw_text.strip():
+        return []
+
+    raw_expanded = expand_lift_token_or_range(raw_text, from_equipment_field=True)
+    # Strip sheet-code / paper-size false positives (G1, A1, B4, I2, R1, X1, Y1, E81, EN81, IS14665)
+    # while preserving S1/M1 service/car lifts inside structural slots; explicit "Lift A1" is added below.
+    _slot_block_tokens = NON_LIFT_TOKENS - {"S1", "M1"}
+    found: List[str] = []
+    for item in raw_expanded:
+        up = item.upper()
+        if up in _slot_block_tokens:
+            continue
+        if len(up) <= 3 and up[0] in _SLOT_SHEET_PREFIXES and up[1:].isdigit():
+            continue
+        if up == "E81":
+            continue
+        found.append(up)
+
+    existing_upper = {item.upper() for item in found}
+    prefixed_suffixes = {item.split("-", 1)[1].upper() for item in found if "-" in item}
+
+    def _add(tok: str) -> None:
+        up = tok.strip().upper()
+        if not up or up in existing_upper or up in prefixed_suffixes:
+            return
+        if "-" not in up and any(item.endswith("-" + up) for item in existing_upper):
+            return
+        existing_upper.add(up)
+        found.append(up)
+
+    for m in _SLOT_RANGE_RE.finditer(raw_text):
+        prefix = m.group(1).upper()
+        if prefix in _SLOT_SHEET_PREFIXES:
+            continue
+        start_n = int(m.group(2))
+        end_n = int(m.group(3))
+        pad_len = max(len(m.group(2)), len(m.group(3)))
+        if 0 < end_n - start_n <= 20:
+            for n in range(start_n, end_n + 1):
+                _add(f"{prefix}{str(n).zfill(pad_len) if pad_len > 1 else n}")
+
+    for m in _SLOT_PREFIXED_CODE_RE.finditer(raw_text):
+        tok = m.group(1).upper()
+        if tok != "E81":
+            _add(tok)
+
+    for m in _SLOT_PREFIXED_NUM_RE.finditer(raw_text):
+        _add(f"LIFT-{int(m.group(1))}")
+
+    for m in _SLOT_SHORT_RE.finditer(raw_text.upper()):
+        tok = m.group(1).upper()
+        if tok[0] in _SLOT_SHEET_PREFIXES or tok == "E81":
+            continue
+        _add(tok)
+
+    prefixed_after = {item.split("-", 1)[1] for item in found if "-" in item}
+    return [item for item in found if "-" in item or item not in prefixed_after]
+
+
 def rotate_bgr_clockwise(img: np.ndarray, deg: int) -> np.ndarray:
     """Rotate a BGR image clockwise by 0, 90, 180, or 270 degrees."""
     norm = deg % 360
@@ -308,11 +394,216 @@ def save_bgr_png(img_bgr: np.ndarray, out_path: Path) -> bool:
     return True
 
 
-def create_rapidocr() -> Any:
-    """Initialize RapidOCR cleanly with bounded CPU threads and muted verbose logs."""
-    os.environ.setdefault("OMP_NUM_THREADS", "4")
-    from rapidocr import RapidOCR  # type: ignore
+def flatten_scan_illumination(gray: np.ndarray) -> np.ndarray:
+    """Normalize uneven scanner background illumination; fast no-op on clean CAD renders."""
+    if gray.size == 0:
+        return gray
+    bg_median = float(np.median(gray))
+    bg_std = float(np.std(gray))
+    if bg_median >= 242.0 and bg_std <= 14.0:
+        return gray
+    k = max(21, (min(gray.shape[:2]) // 30) | 1)
+    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k))
+    bg = cv2.morphologyEx(gray, cv2.MORPH_CLOSE, kernel)
+    return cv2.divide(gray, np.maximum(bg, 1), scale=255)
+
+
+def adaptive_foreground_mask(gray: np.ndarray) -> np.ndarray:
+    """Compute adaptive ink foreground mask without white-paper speckle noise."""
+    if gray.size == 0:
+        return gray
+    norm = flatten_scan_illumination(gray)
+    adapt = cv2.adaptiveThreshold(
+        norm,
+        255,
+        cv2.ADAPTIVE_THRESH_GAUSSIAN_C,
+        cv2.THRESH_BINARY_INV,
+        31,
+        15,
+    )
+    ink_cap = (norm < 230).astype(np.uint8) * 255
+    return cv2.bitwise_and(adapt, ink_cap)
+
+
+def assess_scan_quality(
+    gray: np.ndarray,
+    width_pt: float,
+    height_pt: float,
+    is_raster_like: bool,
+    embedded_max_px: Optional[int] = None,
+) -> Dict[str, Any]:
+    """Score scan blur, contrast, and effective DPI for triage warnings."""
+    h, w = gray.shape[:2]
+    fg_mask = adaptive_foreground_mask(gray)
+    tile_vars: List[float] = []
+    for r in range(6):
+        y0 = (r * h) // 6
+        y1 = ((r + 1) * h) // 6
+        for c in range(6):
+            x0 = (c * w) // 6
+            x1 = ((c + 1) * w) // 6
+            if y1 <= y0 or x1 <= x0:
+                continue
+            tile_fg = fg_mask[y0:y1, x0:x1]
+            if float(np.mean(tile_fg > 0)) >= 0.005:
+                tile_gray = gray[y0:y1, x0:x1]
+                tile_vars.append(float(cv2.Laplacian(tile_gray, cv2.CV_64F).var()))
+
+    if tile_vars:
+        blur_score = float(np.median(tile_vars))
+    else:
+        blur_score = float(cv2.Laplacian(gray, cv2.CV_64F).var()) if gray.size > 0 else 0.0
+
+    if gray.size > 0:
+        p95 = float(np.percentile(gray, 95))
+        p5 = float(np.percentile(gray, 5))
+        if p5 > 210.0 and np.any(fg_mask > 0):
+            fg_vals = gray[fg_mask > 0]
+            contrast_score = max(p95 - p5, p95 - float(np.percentile(fg_vals, 25)))
+        else:
+            contrast_score = p95 - p5
+    else:
+        contrast_score = 0.0
+    max_px = embedded_max_px if embedded_max_px is not None else max(gray.shape[:2])
+    effective_dpi = (
+        round((float(max_px) / max(width_pt, height_pt, 1.0)) * 72.0, 1)
+        if is_raster_like
+        else None
+    )
+
+    if not is_raster_like:
+        level = "GOOD"
+    elif (
+        blur_score < 45.0
+        or contrast_score < 65.0
+        or (effective_dpi is not None and effective_dpi < 110.0)
+    ):
+        level = "POOR"
+    elif blur_score < 90.0 or contrast_score < 110.0:
+        level = "FAIR"
+    else:
+        level = "GOOD"
+
+    warning = (
+        "Low scan quality detected (blur/contrast/DPI); verify extracted values carefully."
+        if level == "POOR"
+        else None
+    )
+    return {
+        "level": level,
+        "blurScore": round(blur_score, 2),
+        "contrastScore": round(contrast_score, 2),
+        "effectiveDpi": effective_dpi,
+        "warning": warning,
+    }
+
+
+def detect_cad_frame_and_title_block(gray_upright: np.ndarray) -> Tuple[bool, bool]:
+    """Detect outer CAD border frame and bottom-right title-block grid on upright pages."""
+    if gray_upright.size == 0:
+        return False, False
+    h, w = gray_upright.shape[:2]
+    fg = adaptive_foreground_mask(gray_upright)
+
+    min_len = max(20, int(min(h, w) * 0.55))
+    lines = cv2.HoughLinesP(
+        fg,
+        rho=1,
+        theta=np.pi / 180.0,
+        threshold=80,
+        minLineLength=min_len,
+        maxLineGap=14,
+    )
+    horiz_edges = 0
+    vert_edges = 0
+    if lines is not None:
+        for line in lines[:, 0, :]:
+            x1, y1, x2, y2 = int(line[0]), int(line[1]), int(line[2]), int(line[3])
+            dx = abs(x2 - x1)
+            dy = abs(y2 - y1)
+            ym = 0.5 * (y1 + y2) / max(h, 1)
+            xm = 0.5 * (x1 + x2) / max(w, 1)
+            if dy <= max(6, int(0.02 * h)) and dx >= min_len and (ym < 0.08 or ym > 0.92):
+                horiz_edges += 1
+            elif dx <= max(6, int(0.02 * w)) and dy >= min_len and (xm < 0.08 or xm > 0.92):
+                vert_edges += 1
+    has_cad_frame = horiz_edges >= 1 and vert_edges >= 1
+
+    tb_y0 = int(h * 0.72)
+    tb_x0 = int(w * 0.62)
+    tb_roi = fg[tb_y0:, tb_x0:]
+    has_title_block_grid = False
+    if tb_roi.size > 0:
+        tb_min_len = max(12, int(0.08 * w))
+        tb_lines = cv2.HoughLinesP(
+            tb_roi,
+            rho=1,
+            theta=np.pi / 180.0,
+            threshold=40,
+            minLineLength=tb_min_len,
+            maxLineGap=8,
+        )
+        tb_h = 0
+        tb_v = 0
+        if tb_lines is not None:
+            for line in tb_lines[:, 0, :]:
+                x1, y1, x2, y2 = int(line[0]), int(line[1]), int(line[2]), int(line[3])
+                dx = abs(x2 - x1)
+                dy = abs(y2 - y1)
+                if dy <= 6 and dx >= tb_min_len:
+                    tb_h += 1
+                elif dx <= 6 and dy >= max(10, int(0.04 * h)):
+                    tb_v += 1
+        has_title_block_grid = tb_h >= 3 and tb_v >= 2
+
+    return has_cad_frame, has_title_block_grid
+
+
+def create_rapidocr(
+    use_det: bool = True,
+    use_cls: bool = False,
+    use_rec: bool = True,
+) -> Any:
+    """Initialize RapidOCR with English PP-OCRv5 mobile recognition (no CJK/Cyrillic misreads)."""
+    os.environ.setdefault("OMP_NUM_THREADS", "2")
+    import rapidocr as rapidocr_pkg  # type: ignore
+    from rapidocr import LangRec, ModelType, OCRVersion, RapidOCR  # type: ignore
 
     for name in ("RapidOCR", "rapidocr"):
         logging.getLogger(name).setLevel(logging.ERROR)
-    return RapidOCR()
+
+    models_dir = Path(rapidocr_pkg.__file__).resolve().parent / "models"
+    has_en_rec = bool(list(models_dir.glob("*en_PP-OCR*rec*.onnx")))
+    allow_download = os.environ.get("ALLOW_MODEL_DOWNLOAD", "").strip() == "1"
+    offline_strict = os.environ.get("OFFLINE_STRICT", "true").strip().lower() != "false"
+    allow_default_rec = os.environ.get("KONE_OCR_ALLOW_DEFAULT_REC", "").strip() == "1"
+
+    if use_rec and not has_en_rec and not allow_download:
+        if allow_default_rec:
+            logging.getLogger("kone.ocr").warning(
+                "RapidOCR English rec model not cached; falling back to default rec model (KONE_OCR_ALLOW_DEFAULT_REC=1)."
+            )
+            return RapidOCR(
+                params={
+                    "Global.use_det": use_det,
+                    "Global.use_cls": use_cls,
+                    "Global.use_rec": use_rec,
+                    "Global.log_level": "error",
+                }
+            )
+        if offline_strict:
+            raise RuntimeError(
+                "RapidOCR English model not cached. Run 'npm run setup' once while online."
+            )
+
+    return RapidOCR(
+        params={
+            "Global.use_det": use_det,
+            "Global.use_cls": use_cls,
+            "Global.use_rec": use_rec,
+            "Global.log_level": "error",
+            "Rec.lang_type": LangRec.EN,
+            "Rec.ocr_version": OCRVersion.PPOCRV5,
+            "Rec.model_type": ModelType.MOBILE,
+        }
+    )

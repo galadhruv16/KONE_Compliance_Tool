@@ -266,6 +266,60 @@ function ensurePythonEnvironment() {
   logStep('backend/python/.venv: ready');
 }
 
+function findRapidOcrEnRecModel() {
+  const stack = [VENV_DIR];
+  while (stack.length > 0) {
+    const dir = stack.pop();
+    if (!fs.existsSync(dir)) continue;
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const fullPath = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        if (entry.name === '__pycache__') continue;
+        stack.push(fullPath);
+      } else if (
+        entry.isFile() &&
+        /en_PP-OCR.*rec.*\.onnx$/i.test(entry.name) &&
+        fullPath.includes(`${path.sep}rapidocr${path.sep}models${path.sep}`)
+      ) {
+        return fullPath;
+      }
+    }
+  }
+  return null;
+}
+
+function warmRapidOcrModels(venvPython) {
+  const existing = findRapidOcrEnRecModel();
+  if (existing) {
+    logStep(`backend/python/.venv: RapidOCR English PP-OCRv5 model cached (${path.basename(existing)})`);
+    return;
+  }
+
+  logStep('backend/python/.venv: pre-warming RapidOCR English PP-OCRv5 model (one-time setup)...');
+  const script = [
+    'import sys, cv2, numpy as np',
+    `sys.path.insert(0, ${JSON.stringify(PYTHON_DIR)})`,
+    'from pdf_utils import create_rapidocr',
+    'ocr = create_rapidocr(use_det=True, use_cls=True, use_rec=True)',
+    'img = np.full((80, 320, 3), 255, dtype=np.uint8)',
+    'cv2.putText(img, "KONE 2100 BB", (20, 50), cv2.FONT_HERSHEY_SIMPLEX, 1.0, (0, 0, 0), 2)',
+    'ocr(img)',
+  ].join('; ');
+
+  const res = spawnSync(venvPython, ['-c', script], {
+    cwd: PYTHON_DIR,
+    stdio: 'inherit',
+    env: { ...process.env, ALLOW_MODEL_DOWNLOAD: '1' },
+    windowsHide: true,
+  });
+  if (res.status !== 0 || !findRapidOcrEnRecModel()) {
+    throw new Error(
+      'Failed to pre-warm RapidOCR English PP-OCRv5 model (en_PP-OCRv5_rec_mobile.onnx).'
+    );
+  }
+  logStep('backend/python/.venv: RapidOCR English PP-OCRv5 model cached');
+}
+
 function buildBackend() {
   logStep('Building backend TypeScript -> backend/dist...');
   const res = runSyncCommand('npm', ['run', 'build'], { cwd: BACKEND_DIR, stdio: 'inherit' });
@@ -402,6 +456,7 @@ async function main() {
   ensureNodeDependencies('backend', BACKEND_DIR, 'tsc');
   ensureNodeDependencies('frontend', FRONTEND_DIR, 'vite');
   ensurePythonEnvironment();
+  warmRapidOcrModels(getVenvPythonPath());
 
   if (SETUP_ONLY) {
     logStep('Setup complete (--setup-only). Run "npm start" to launch all services.');

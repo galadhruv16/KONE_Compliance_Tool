@@ -171,6 +171,16 @@ export function buildGadChecklistCsv(
       .map(csvEscape)
       .join(',')
   );
+  lines.push(
+    [
+      'RULE_PACK_VERSION',
+      workspace.projectName,
+      results.rulePackVersion ?? '1.0.0',
+      'Rule Pack Version',
+    ]
+      .map(csvEscape)
+      .join(',')
+  );
 
   for (const exp of results.similarToExpansions) {
     lines.push(
@@ -313,6 +323,7 @@ export async function buildGadChecklistWorkbookBuffer(
     { field: 'Local Construction Only', value: results.findingCounts.localConstructionOnly },
     { field: 'Hydrated Elevators', value: results.hydratedElevators.join(', ') },
     { field: 'Compared At', value: results.comparedAt },
+    { field: 'Rule Pack Version', value: results.rulePackVersion ?? '1.0.0' },
     { field: 'Skipped Admin Pages', value: collectSkippedAdminRows(workspace).length },
   ]);
   summarySheet.getRow(1).font = { bold: true };

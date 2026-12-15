@@ -8,8 +8,7 @@ os.environ.setdefault("OMP_NUM_THREADS", "2")
 
 import fitz  # PyMuPDF  # noqa: E402
 
-logging.getLogger("RapidOCR").setLevel(logging.ERROR)
-from rapidocr import RapidOCR  # noqa: E402
+from pdf_utils import create_rapidocr  # noqa: E402
 
 from extractors.callouts_and_msl import (
     extract_b_sheet_shaft_specs,
@@ -26,12 +25,14 @@ from extractors.floor_chart import (
 from extractors.spec_tables import (
     parse_spec_table_from_tokens,
 )
+from extractors.table_grid import find_spec_table_grid
 from extractors.tokens import (
     SpatialToken,
     cluster_1d_centers,
     collect_native_and_annot_tokens,
     merge_ocr_tokens_without_native_overlap,
     ocr_bgr_dual_orientation,
+    ocr_bgr_tiled_dual_orientation,
     ocr_bgr_to_tokens,
     ocr_flags,
     render_crop_bgr,
@@ -42,11 +43,11 @@ class _LazyRapidOCR:
     """Defer loading ONNX RapidOCR models until a scanned/crop OCR pass actually runs."""
 
     def __init__(self) -> None:
-        self._engine: Optional[RapidOCR] = None
+        self._engine: Optional[Any] = None
 
     def __call__(self, img: Any, **kwargs: Any) -> Any:
         if self._engine is None:
-            self._engine = RapidOCR(params={"Global.use_cls": False, "Global.log_level": "error"})
+            self._engine = create_rapidocr(use_det=True, use_cls=False, use_rec=True)
         use_det = kwargs.pop("use_det", True)
         use_cls = kwargs.pop("use_cls", False)
         use_rec = kwargs.pop("use_rec", True)
@@ -90,33 +91,72 @@ def extract_page_structured(
     if sheet_category == "G_SHEET" or any(
         "technical specification" in t.text.lower() for t in native_tokens
     ):
+        spec_table_grid = find_spec_table_grid(page, rotation_deg, skew_deg)
         if has_dense_cad_tokens:
             spec_method = "CAD_ANNOT_TEXT" if bulk_cad_square else "NATIVE_TEXT"
             spec_params = parse_spec_table_from_tokens(
-                native_tokens, page_number, default_elevators, spec_method, warnings=warnings
+                native_tokens,
+                page_number,
+                default_elevators,
+                spec_method,
+                warnings=warnings,
+                table_grid=spec_table_grid,
             )
         else:
             used_ocr = True
             full_page_ocr_done = True
-            table_box = (0.015, 0.02, 0.48, 0.89)
+            if spec_table_grid is not None:
+                gx0, gy0, gx1, gy1 = spec_table_grid["bbox"]
+                table_box = (
+                    max(0.0, gx0 - 0.015),
+                    max(0.0, gy0 - 0.03),
+                    min(1.0, gx1 + 0.015),
+                    min(1.0, gy1 + 0.015),
+                )
+            else:
+                table_box = (0.015, 0.02, 0.52, 0.90)
+
             table_bgr = render_crop_bgr(
                 page, table_box, rotation_deg, skew_deg, scale=3.4, max_side=2600
             )
             table_tokens = ocr_bgr_to_tokens(ocr_engine, table_bgr, region_box=table_box)
             all_tokens.extend(table_tokens)
+
+            rest_tokens: List[SpatialToken] = []
+            rest_strips: List[Tuple[float, float, float, float]] = []
+            if spec_table_grid is not None:
+                if table_box[0] > 0.14:
+                    rest_strips.append((0.01, 0.02, table_box[0], 0.96))
+                if table_box[2] < 0.92:
+                    rest_strips.append((table_box[2], 0.02, 0.99, 0.96))
+                if table_box[3] < 0.80:
+                    rest_strips.append((table_box[0], table_box[3], table_box[2], 0.96))
+            else:
+                rest_strips.append((0.48, 0.02, 0.99, 0.96))
+
+            for rbox in rest_strips:
+                rest_bgr = render_crop_bgr(
+                    page, rbox, rotation_deg, skew_deg, scale=2.0, max_side=2000
+                )
+                r_toks = ocr_bgr_to_tokens(ocr_engine, rest_bgr, region_box=rbox)
+                rest_tokens.extend(r_toks)
+            all_tokens.extend(rest_tokens)
+
+            spec_parse_tokens = (
+                table_tokens
+                if spec_table_grid is not None
+                else table_tokens
+                + merge_ocr_tokens_without_native_overlap(table_tokens, rest_tokens, iou_threshold=0.35)
+            )
             spec_params = parse_spec_table_from_tokens(
-                table_tokens,
+                spec_parse_tokens,
                 page_number,
                 default_elevators,
                 "RAPIDOCR_CROP",
                 cell_recrop_ctx=(page, rotation_deg, skew_deg, ocr_engine),
                 warnings=warnings,
+                table_grid=spec_table_grid,
             )
-            rest_box = (0.48, 0.02, 0.99, 0.96)
-            rest_bgr = render_crop_bgr(
-                page, rest_box, rotation_deg, skew_deg, scale=2.0, max_side=2000
-            )
-            all_tokens.extend(ocr_bgr_to_tokens(ocr_engine, rest_bgr, region_box=rest_box))
 
     if has_dense_cad_tokens:
         should_check_native_fc = (
@@ -174,10 +214,17 @@ def extract_page_structured(
             used_ocr = True
             full_page_ocr_done = True
             if sheet_category in ("I_SHEET", "LAYOUT_A_SHEET", "LAYOUT_B_SHEET"):
-                coarse_bgr = render_crop_bgr(
-                    page, (0.0, 0.0, 1.0, 1.0), rotation_deg, skew_deg, scale=2.4, max_side=2600
+                coarse_tokens = ocr_bgr_tiled_dual_orientation(
+                    ocr_engine,
+                    page,
+                    rotation_deg,
+                    skew_deg,
+                    grid=(2, 2),
+                    overlap=0.12,
+                    tile_scale=3.0,
+                    tile_max_side=2200,
+                    dual_fn=ocr_bgr_dual_orientation,
                 )
-                coarse_tokens = ocr_bgr_dual_orientation(ocr_engine, coarse_bgr)
             else:
                 coarse_bgr = render_crop_bgr(
                     page, (0.0, 0.0, 1.0, 1.0), rotation_deg, skew_deg, scale=2.2, max_side=2400
@@ -189,7 +236,11 @@ def extract_page_structured(
             ):
                 should_locate_scanned_fc = True
 
-        if should_locate_scanned_fc and coarse_bgr is not None:
+        if should_locate_scanned_fc:
+            if coarse_bgr is None:
+                coarse_bgr = render_crop_bgr(
+                    page, (0.0, 0.0, 1.0, 1.0), rotation_deg, skew_deg, scale=2.2, max_side=2400
+                )
             strip_boxes, extra_hdr_toks = locate_floor_chart_strip_boxes(
                 page,
                 rotation_deg,
@@ -282,10 +333,17 @@ def extract_page_structured(
     if needs_dim_ocr_fallback:
         used_ocr = True
         full_page_ocr_done = True
-        dim_fallback_bgr = render_crop_bgr(
-            page, (0.0, 0.0, 1.0, 1.0), rotation_deg, skew_deg, scale=2.4, max_side=2600
+        dim_fallback_tokens = ocr_bgr_tiled_dual_orientation(
+            ocr_engine,
+            page,
+            rotation_deg,
+            skew_deg,
+            grid=(2, 2),
+            overlap=0.12,
+            tile_scale=3.0,
+            tile_max_side=2200,
+            dual_fn=ocr_bgr_dual_orientation,
         )
-        dim_fallback_tokens = ocr_bgr_dual_orientation(ocr_engine, dim_fallback_bgr)
         all_tokens.extend(
             merge_ocr_tokens_without_native_overlap(
                 all_tokens, dim_fallback_tokens, iou_threshold=0.3

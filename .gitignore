@@ -64,6 +64,7 @@ backend/uploads/
 drawings/
 workspaces/
 backend/workspaces/
+eval_corpus/
 reports/
 *.pdf
 *.xlsx

@@ -114,6 +114,7 @@ export interface GadElevatorComparisonRow {
   status: GadTableRowStatus;
   initialStatus: GadTableRowStatus;
   verificationNote: string | null;
+  fallbackSource?: 'G_SHEET' | 'A_SHEET' | 'B_SHEET' | null;
   slRectNorm?: [number, number, number, number] | null;
   approvedRectNorm?: [number, number, number, number] | null;
   linkedFindingId: string | null;
@@ -197,6 +198,7 @@ export interface GadProjectComparisonResult {
   comparedAt: string;
   extractionVersion: number;
   redlineVersion: number | null;
+  rulePackVersion?: string;
   ms2Verdict: GadMs2Verdict;
   findingCounts: GadFindingCounts;
   hydratedElevators: string[];

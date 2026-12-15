@@ -14,26 +14,10 @@ from extractors.tokens import (
     strip_table_gridlines,
 )
 from pdf_utils import expand_lift_token_or_range
+from rule_pack import get_g_spec_bounds, get_g_spec_rules
 
 
-SPEC_ROW_RULES: List[Tuple[str, List[str]]] = [
-    ("equipment_number", ["equipment number", "equinment number", "equiomenl number"]),
-    ("safety_code", ["safety code", "sofety code", "safely code"]),
-    ("kone_product_type", ["kone product type", "product type"]),
-    ("rated_load", ["rated load", "rated lood"]),
-    ("num_persons", ["number of persons", "no. of persons", "no of persons"]),
-    ("rated_speed", ["rated speed", "roted speed"]),
-    ("accel_rate", ["acceleration/deceleration", "acceleration rate", "deceleration rate", "decelerotion"]),
-    ("travel", ["travel", "trovel", "trave1", "trave"]),
-    ("floors_stops", ["no. of floors", "floors/no. of stops", "floors/stops", "no. of stops", "number of floors"]),
-    ("car_entrances", ["car entrances", "cor entrances"]),
-    ("door_width", ["door width", "clear door width"]),
-    ("door_height", ["door height", "clear door height"]),
-    ("car_internal_height", ["car internal height", "cor internal height"]),
-    ("car_internal_width", ["car internal width", "cor internal width"]),
-    ("car_internal_depth", ["car internal depth", "cor internal depth"]),
-    ("car_area", ["car area", "car orea"]),
-]
+SPEC_ROW_RULES: List[Tuple[str, List[str]]] = get_g_spec_rules()
 
 _STOP_SECTION_RE = re.compile(
     r"\b(?:motor|traction\s*mach|electrical\s*(?:req|data|spec|param)|power\s*supply|shaft\s*light|pit\s*light|hoistway\s*light|lighting\s*circuit|main\s*switch|reaction\s*load)\b",
@@ -52,19 +36,7 @@ _OUT_OF_SCOPE_LABEL_RE = re.compile(
 
 _UNIT_END_RE = re.compile(r"(?:mm|kg|m/s[2²]?|m[2²]|m|deg|°|%)$", re.IGNORECASE)
 
-_G_SPEC_BOUNDS: Dict[str, Tuple[float, float]] = {
-    "rated_load": (100.0, 25000.0),
-    "num_persons": (1.0, 100.0),
-    "rated_speed": (0.1, 15.0),
-    "accel_rate": (0.1, 3.0),
-    "car_internal_width": (700.0, 4500.0),
-    "car_internal_depth": (800.0, 4500.0),
-    "car_internal_height": (1900.0, 4500.0),
-    "car_area": (0.3, 20.0),
-    "car_entrances": (1.0, 3.0),
-    "door_width": (600.0, 3500.0),
-    "door_height": (1800.0, 3500.0),
-}
+_G_SPEC_BOUNDS: Dict[str, Tuple[float, Optional[float]]] = get_g_spec_bounds()
 
 
 def _is_valid_g_spec_value(
@@ -92,7 +64,8 @@ def _is_valid_g_spec_value(
 
     bounds = _G_SPEC_BOUNDS.get(canon_key)
     if bounds and num_val is not None:
-        return bounds[0] <= num_val <= bounds[1]
+        lo, hi = bounds
+        return num_val >= lo and (hi is None or num_val <= hi)
     return True
 
 
@@ -180,10 +153,12 @@ def parse_spec_table_from_tokens(
     extraction_method: str,
     cell_recrop_ctx: Optional[Tuple[Any, int, float, Any]] = None,
     warnings: Optional[List[str]] = None,
+    table_grid: Optional[Dict[str, Any]] = None,
 ) -> List[Dict[str, Any]]:
     """
     Parse KONE's TECHNICAL SPECIFICATION FOR ELEVATOR multi-column table dynamically.
-    Handles 1, 2, 3, or more columns cleanly using anchor-relative bounds and structural column centers.
+    Handles 1, 2, 3, or more columns cleanly using anchor-relative bounds, optional
+    detected table grid coordinates (`colXs`/`rowYs`), and structural column centers.
 
     Conflict primary selection rule (when a cell contains multiple distinct valid values):
       1. Prefer non-red (printed/black) ink over red-pen markup when image crop inspection is available.
@@ -195,8 +170,8 @@ def parse_spec_table_from_tokens(
             t
             for t in tokens
             if re.search(r"equ[iprnuaewlmo]*m[aeo]nt\s*n[uv]mb", t.text, re.IGNORECASE)
-            and t.cx <= 0.55
-            and t.cy <= 0.30
+            and 0.0 <= t.cx <= 0.95
+            and t.cy <= 0.45
         ],
         key=lambda t: (t.cy, t.x0),
     )
@@ -204,7 +179,9 @@ def parse_spec_table_from_tokens(
         [
             t
             for t in tokens
-            if "technical specification" in t.text.lower() and t.cx <= 0.58 and t.cy <= 0.30
+            if "technical specification" in t.text.lower()
+            and 0.0 <= t.cx <= 0.95
+            and t.cy <= 0.45
         ],
         key=lambda t: (t.cy, t.x0),
     )
@@ -214,7 +191,7 @@ def parse_spec_table_from_tokens(
     anchor_y = equip_toks[0].cy if equip_toks else spec_title_toks[0].cy
     anchor_x0 = equip_toks[0].x0 if equip_toks else spec_title_toks[0].x0
 
-    max_scan_right = min(0.85, anchor_x0 + 0.55)
+    max_scan_right = min(0.98, anchor_x0 + 0.65)
     min_val_x = anchor_x0 + 0.09
 
     _NEIGHBOR_RE = re.compile(
@@ -296,7 +273,7 @@ def parse_spec_table_from_tokens(
             min(max_scan_right, min(t.x0 for t in neighbor_toks) - 0.008),
         )
     else:
-        table_right_bound = min(0.85, max(struct_floor, anchor_x0 + 0.45))
+        table_right_bound = min(0.98, max(struct_floor, anchor_x0 + 0.55))
 
     if len(provisional_cols) >= 2:
         table_right_bound = max(table_right_bound, last_provisional_col + 0.04)
@@ -319,11 +296,60 @@ def parse_spec_table_from_tokens(
         t.cx for t in header_row_toks if t.cx >= min_val_x
     ]
     col_centers = cluster_1d_centers(header_xs if header_xs else value_row_xs, gap=0.038)
+
+    grid_col_xs: List[float] = []
+    grid_row_ys: List[float] = []
+    col_bounds: Optional[List[Tuple[float, float]]] = None
+    if table_grid:
+        cand_xs = [float(x) for x in (table_grid.get("colXs") or [])]
+        cand_ys = [float(y) for y in (table_grid.get("rowYs") or [])]
+        if (
+            len(cand_xs) >= 3
+            and len(cand_ys) >= 4
+            and cand_xs[0] - 0.05 <= anchor_x0 <= cand_xs[-2] + 0.05
+            and cand_ys[0] - 0.05 <= anchor_y <= cand_ys[-1]
+        ):
+            grid_col_xs = cand_xs
+            grid_row_ys = cand_ys
+            if col_centers:
+                bounds_for_cols: List[Tuple[float, float]] = []
+                all_bracketed = True
+                for cc in col_centers:
+                    matched_span = next(
+                        (
+                            (grid_col_xs[j], grid_col_xs[j + 1])
+                            for j in range(len(grid_col_xs) - 1)
+                            if (grid_col_xs[j] - 0.005) <= cc <= (grid_col_xs[j + 1] + 0.005)
+                            and (grid_col_xs[j + 1] - grid_col_xs[j]) <= 0.24
+                        ),
+                        None,
+                    )
+                    if matched_span is None:
+                        all_bracketed = False
+                        break
+                    bounds_for_cols.append(matched_span)
+                if all_bracketed and bounds_for_cols:
+                    col_bounds = bounds_for_cols
+            else:
+                data_spans = [
+                    (grid_col_xs[j], grid_col_xs[j + 1])
+                    for j in range(1, len(grid_col_xs) - 1)
+                    if (grid_col_xs[j] + grid_col_xs[j + 1]) * 0.5 >= min_val_x
+                    and (grid_col_xs[j + 1] - grid_col_xs[j]) <= 0.24
+                ]
+                if data_spans:
+                    col_bounds = data_spans
+                    col_centers = [(gx0 + gx1) * 0.5 for gx0, gx1 in data_spans]
+
     if not col_centers:
         return []
 
-    max_col_x = min(table_right_bound + 0.01, max(col_centers) + 0.055)
-    label_x_max = min(col_centers) - 0.032
+    if col_bounds:
+        max_col_x = max(table_right_bound + 0.01, col_bounds[-1][1] + 0.01)
+        label_x_max = col_bounds[0][0] - 0.002
+    else:
+        max_col_x = min(table_right_bound + 0.01, max(col_centers) + 0.055)
+        label_x_max = min(col_centers) - 0.032
 
     label_x1s = sorted(
         t.x1
@@ -359,9 +385,18 @@ def parse_spec_table_from_tokens(
     for h_t in header_row_toks:
         if h_t.cx < label_x_max:
             continue
-        nearest_i = min(range(len(col_centers)), key=lambda i: abs(h_t.cx - col_centers[i]))
-        if abs(h_t.cx - col_centers[nearest_i]) > 0.048:
-            continue
+        if col_bounds:
+            nearest_i = next(
+                (i for i, (bx0, bx1) in enumerate(col_bounds) if (bx0 - 0.01) <= h_t.cx <= (bx1 + 0.01)),
+                min(range(len(col_centers)), key=lambda i: abs(h_t.cx - col_centers[i])),
+            )
+            bx0, bx1 = col_bounds[nearest_i]
+            if not ((bx0 - 0.01) <= h_t.cx <= (bx1 + 0.01)):
+                continue
+        else:
+            nearest_i = min(range(len(col_centers)), key=lambda i: abs(h_t.cx - col_centers[i]))
+            if abs(h_t.cx - col_centers[nearest_i]) > 0.048:
+                continue
         for l_id in expand_lift_token_or_range(h_t.text, from_equipment_field=True):
             if l_id not in col_elevators_raw[nearest_i]:
                 col_elevators_raw[nearest_i].append(l_id)
@@ -418,12 +453,21 @@ def parse_spec_table_from_tokens(
 
         col_tok_buckets: Dict[int, List[SpatialToken]] = {}
         for val_tok in right_vals:
-            nearest_idx = min(
-                range(len(col_centers)), key=lambda i: abs(val_tok.cx - col_centers[i])
-            )
-            dist_x = abs(val_tok.cx - col_centers[nearest_idx])
-            if dist_x > 0.055:
-                continue
+            if col_bounds:
+                nearest_idx = next(
+                    (i for i, (bx0, bx1) in enumerate(col_bounds) if (bx0 - 0.01) <= val_tok.cx <= (bx1 + 0.01)),
+                    min(range(len(col_centers)), key=lambda i: abs(val_tok.cx - col_centers[i])),
+                )
+                bx0, bx1 = col_bounds[nearest_idx]
+                if not ((bx0 - 0.01) <= val_tok.cx <= (bx1 + 0.01)):
+                    continue
+            else:
+                nearest_idx = min(
+                    range(len(col_centers)), key=lambda i: abs(val_tok.cx - col_centers[i])
+                )
+                dist_x = abs(val_tok.cx - col_centers[nearest_idx])
+                if dist_x > 0.055:
+                    continue
             if not val_tok.text.strip():
                 continue
             col_tok_buckets.setdefault(nearest_idx, []).append(val_tok)
@@ -528,12 +572,45 @@ def parse_spec_table_from_tokens(
                 if col_idx in matched_cols:
                     continue
                 col_x = col_centers[col_idx]
-                cell_box = (
-                    max(0.0, col_x - 0.026),
-                    max(0.0, row_y - 0.0075),
-                    min(1.0, col_x + 0.026),
-                    min(1.0, row_y + 0.0075),
-                )
+                cell_box = None
+                if len(grid_col_xs) >= 2 and len(grid_row_ys) >= 2:
+                    j_hit = next(
+                        (
+                            j
+                            for j in range(len(grid_col_xs) - 1)
+                            if (grid_col_xs[j] - 0.005) <= col_x <= (grid_col_xs[j + 1] + 0.005)
+                            and (grid_col_xs[j + 1] - grid_col_xs[j]) <= 0.22
+                        ),
+                        None,
+                    )
+                    r_hit = next(
+                        (
+                            r
+                            for r in range(len(grid_row_ys) - 1)
+                            if (grid_row_ys[r] - 0.004) <= row_y <= (grid_row_ys[r + 1] + 0.004)
+                            and (grid_row_ys[r + 1] - grid_row_ys[r]) <= 0.08
+                        ),
+                        None,
+                    )
+                    if j_hit is not None and r_hit is not None:
+                        gx0, gx1 = grid_col_xs[j_hit], grid_col_xs[j_hit + 1]
+                        gy0, gy1 = grid_row_ys[r_hit], grid_row_ys[r_hit + 1]
+                        inset_x = 0.10 * (gx1 - gx0)
+                        inset_y = 0.10 * (gy1 - gy0)
+                        if (gx1 - gx0 - 2 * inset_x) > 0.006 and (gy1 - gy0 - 2 * inset_y) > 0.003:
+                            cell_box = (
+                                max(0.0, gx0 + inset_x),
+                                max(0.0, gy0 + inset_y),
+                                min(1.0, gx1 - inset_x),
+                                min(1.0, gy1 - inset_y),
+                            )
+                if cell_box is None:
+                    cell_box = (
+                        max(0.0, col_x - 0.026),
+                        max(0.0, row_y - 0.0075),
+                        min(1.0, col_x + 0.026),
+                        min(1.0, row_y + 0.0075),
+                    )
                 try:
                     cell_bgr = render_crop_bgr(
                         page_obj, cell_box, rot_deg, sk_deg, scale=5.0, max_side=600

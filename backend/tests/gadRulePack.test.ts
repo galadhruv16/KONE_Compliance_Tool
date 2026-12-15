@@ -1,0 +1,319 @@
+import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { describe, it } from 'node:test';
+import { promisify } from 'node:util';
+import ExcelJS from 'exceljs';
+import {
+  buildGadChecklistCsv,
+  buildGadChecklistWorkbookBuffer,
+} from '../src/services/gads/checklistExport.service.js';
+import {
+  BOM_IMPACT_REGEX,
+  CROSS_SHEET_POINTER_REGEX,
+  LOCAL_POSITION_ONLY_REGEX,
+  SUPPLY_LINE_IMPACT_KEYS,
+} from '../src/services/gads/comparison/ms2Classifier.js';
+import { runDeterministicComparison } from '../src/services/gads/comparisonEngine.service.js';
+import { resolvePythonExecutable } from '../src/services/gads/pythonWorker.js';
+import {
+  getRulePack,
+  parseAndCompileRulePack,
+  resolveRulePackPath,
+} from '../src/services/gads/rulePack.js';
+import {
+  GadProjectExtractionData,
+  GadProjectMapping,
+  GadProjectWorkspace,
+} from '../src/types/gad.js';
+
+const execFileAsync = promisify(execFile);
+
+describe('GH-1 Centralized Versioned GAD Rule Pack', () => {
+  it('loads, validates, and caches gad-rules.v1.json for TS consumers', async () => {
+    const resolvedPath = resolveRulePackPath();
+    assert.ok(resolvedPath.endsWith(path.join('rules', 'gad-rules.v1.json')));
+
+    const pack = getRulePack();
+    assert.equal(pack.version, '1.0.0');
+    assert.equal(pack.gSheetSpecRules.length, 16);
+    assert.equal(Object.keys(pack.gSheetBounds).length, 11);
+    assert.equal(Object.keys(pack.dimBounds).length, 15);
+    assert.equal(Object.keys(pack.dimComponentMeta).length, 17);
+    assert.equal(pack.descItemMatchers.length, 23);
+
+    assert.equal(SUPPLY_LINE_IMPACT_KEYS.size, new Set(pack.supplyLineImpactKeys).size);
+    for (const key of pack.supplyLineImpactKeys) {
+      assert.ok(SUPPLY_LINE_IMPACT_KEYS.has(key));
+    }
+    assert.equal(BOM_IMPACT_REGEX.source, pack.bomImpactRegex.source);
+    assert.equal(LOCAL_POSITION_ONLY_REGEX.source, pack.localPositionOnlyRegex.source);
+    assert.equal(CROSS_SHEET_POINTER_REGEX.source, pack.crossSheetPointerRegex.source);
+
+    const raw = JSON.parse(await fs.readFile(resolvedPath, 'utf8')) as Record<string, unknown>;
+    assert.deepEqual(pack.dimBounds, {
+      PH: [1000, 9000],
+      SH: [2500, 14000],
+      CH: [2000, 4500],
+      HH: [1900, 3500],
+      HR: [2000, 4000],
+      LL: [700, null],
+      LR: [800, null],
+      BB: [800, null],
+      DD: [900, null],
+      WW: [1200, null],
+      WD: [1400, null],
+      DBG: [400, null],
+      E: [1500, 8000],
+      HT: [2000, 8000],
+      TRAVEL: [2000, 600000],
+    });
+    assert.deepEqual(pack.gSheetBounds.car_internal_width, [700.0, null]);
+    assert.deepEqual(pack.gSheetBounds.car_internal_depth, [800.0, null]);
+    assert.deepEqual(pack.gSheetBounds.door_width, [600.0, null]);
+    assert.throws(() => parseAndCompileRulePack({ ...raw, version: '' }));
+    assert.throws(() =>
+      parseAndCompileRulePack({
+        ...raw,
+        dimBounds: { ...(raw.dimBounds as Record<string, unknown>), PH: [9000, 1000] },
+      })
+    );
+  });
+
+  it('loads identical rule pack data in Python rule_pack.py and extractors', async () => {
+    const pythonExe = await resolvePythonExecutable();
+    const pythonDir = path.resolve(__dirname, '../python');
+    const script = [
+      'import json, sys',
+      `sys.path.insert(0, ${JSON.stringify(pythonDir)})`,
+      'from rule_pack import load_rule_pack, validate_rule_pack',
+      'from extractors.spec_tables import SPEC_ROW_RULES, _G_SPEC_BOUNDS',
+      'from extractors.callouts_and_msl import DIM_BOUNDS, DIM_COMPONENT_META, DESC_ITEM_MATCHERS',
+      'pack = load_rule_pack()',
+      'bad_raised = False',
+      'try:',
+      '    validate_rule_pack({"version": "1.0.0"})',
+      'except ValueError:',
+      '    bad_raised = True',
+      'print(json.dumps({',
+      '    "version": pack["version"],',
+      '    "specRuleKeys": [k for k, _ in SPEC_ROW_RULES],',
+      '    "gSpecBounds": {k: list(v) for k, v in _G_SPEC_BOUNDS.items()},',
+      '    "dimBounds": {k: list(v) for k, v in DIM_BOUNDS.items()},',
+      '    "dimComponentMeta": {k: list(v) for k, v in DIM_COMPONENT_META.items()},',
+      '    "descItemMatchers": [list(x) for x in DESC_ITEM_MATCHERS],',
+      '    "badRaised": bad_raised',
+      '}))',
+    ].join('\n');
+
+    const { stdout } = await execFileAsync(pythonExe, ['-c', script], { windowsHide: true });
+    const pyData = JSON.parse(stdout.trim()) as {
+      version: string;
+      specRuleKeys: string[];
+      gSpecBounds: Record<string, Array<number | null>>;
+      dimBounds: Record<string, Array<number | null>>;
+      dimComponentMeta: Record<string, string[]>;
+      descItemMatchers: string[][];
+      badRaised: boolean;
+    };
+
+    const tsPack = getRulePack();
+    assert.equal(pyData.badRaised, true);
+    assert.equal(pyData.version, tsPack.version);
+    assert.deepEqual(
+      pyData.specRuleKeys,
+      tsPack.gSheetSpecRules.map((r) => r.key)
+    );
+    assert.deepEqual(pyData.gSpecBounds, tsPack.gSheetBounds);
+    assert.deepEqual(pyData.dimBounds, tsPack.dimBounds);
+    assert.deepEqual(pyData.dimComponentMeta, tsPack.dimComponentMeta);
+    assert.deepEqual(pyData.descItemMatchers, tsPack.descItemMatchers);
+  });
+
+  it('stamps rulePackVersion on comparison results and exports it in XLSX and CSV', async () => {
+    const mapping: GadProjectMapping = {
+      version: 1,
+      locked: true,
+      generatedAt: '2026-12-15T00:00:00.000Z',
+      lockedAt: '2026-12-15T00:01:00.000Z',
+      elevators: [
+        {
+          elevatorId: 'L1',
+          inSl: true,
+          inApproved: true,
+          status: 'MATCHED',
+          similarToElevatorId: null,
+          notes: '',
+        },
+      ],
+      sheetPairs: [
+        {
+          pairId: 'pair-g1',
+          pairKind: 'EXACT_MATCH',
+          sheetCategory: 'G_SHEET',
+          label: 'G-1',
+          slPageNumbers: [1],
+          approvedPageNumbers: [1],
+          coveredElevators: ['L1'],
+          resolutionStatus: 'CONFIRMED',
+          notes: '',
+        },
+      ],
+    };
+
+    const extraction: GadProjectExtractionData = {
+      version: 1,
+      mappingVersion: 1,
+      extractedAt: '2026-12-15T00:02:00.000Z',
+      slPages: [
+        {
+          slot: 'slPdf',
+          pageNumber: 1,
+          sheetCategory: 'G_SHEET',
+          sheetCode: 'G-1',
+          extractionMethod: 'NATIVE_TEXT',
+          specParams: [],
+          dimensionCallouts: [],
+          floorCharts: [],
+          digitalAnnotations: [],
+          warnings: [],
+        },
+      ],
+      approvedPages: [
+        {
+          slot: 'approvedPdf',
+          pageNumber: 1,
+          sheetCategory: 'G_SHEET',
+          sheetCode: 'G-1',
+          extractionMethod: 'NATIVE_TEXT',
+          specParams: [],
+          dimensionCallouts: [],
+          floorCharts: [],
+          digitalAnnotations: [],
+          warnings: [],
+        },
+      ],
+      summary: {
+        extractedAt: '2026-12-15T00:02:00.000Z',
+        mappingVersion: 1,
+        slPagesExtracted: 1,
+        approvedPagesExtracted: 1,
+        specParamCount: 0,
+        dimensionCalloutCount: 0,
+        floorChartCount: 0,
+        digitalAnnotationCount: 0,
+      },
+    };
+
+    const results = runDeterministicComparison({
+      mapping,
+      extraction,
+      redlines: null,
+      slDiscovery: [],
+      approvedDiscovery: [],
+    });
+
+    assert.equal(results.rulePackVersion, '1.0.0');
+
+    const workspace: GadProjectWorkspace = {
+      projectId: 'proj-rulepack-test',
+      projectName: 'RulePack Export Test',
+      towerOrScope: 'T1',
+      referenceNo: 'REF-RP',
+      stage: 'COMPARED',
+      createdAt: '2026-12-15T00:00:00.000Z',
+      updatedAt: '2026-12-15T00:02:00.000Z',
+      files: { slPdf: null, approvedPdf: null },
+      ms2Verdict: results.ms2Verdict,
+      findingCounts: results.findingCounts,
+    };
+
+    const csv = buildGadChecklistCsv(workspace, results);
+    assert.ok(csv.includes('RULE_PACK_VERSION'));
+    assert.ok(csv.includes('1.0.0'));
+
+    const buffer = await buildGadChecklistWorkbookBuffer(workspace, results);
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.load(buffer as unknown as Parameters<typeof wb.xlsx.load>[0]);
+    const summarySheet = wb.getWorksheet('MS2 Summary');
+    assert.ok(summarySheet);
+    let foundRulePackRow = false;
+    summarySheet.eachRow((row) => {
+      if (row.getCell(1).value === 'Rule Pack Version') {
+        assert.equal(row.getCell(2).value, '1.0.0');
+        foundRulePackRow = true;
+      }
+    });
+    assert.equal(foundRulePackRow, true);
+  });
+
+  it('extracts unbounded LL/LR/BB/DD/WW/WD/DBG and raised SH=14000 / TRAVEL=600000 bounds cleanly', async () => {
+    const pythonExe = await resolvePythonExecutable();
+    const pythonDir = path.resolve(__dirname, '../python');
+    const script = [
+      'import json, sys',
+      `sys.path.insert(0, ${JSON.stringify(pythonDir)})`,
+      'import fitz',
+      'from extractors.tokens import SpatialToken',
+      'from extractors.callouts_and_msl import extract_dimension_and_hardware_callouts, verify_and_recover_page_dimensions',
+      'from extractors.spec_tables import parse_spec_table_from_tokens',
+      'toks = [',
+      '    SpatialToken(0.10, 0.12, 0.20, 0.14, "13500 SH", "NATIVE_TEXT"),',
+      '    SpatialToken(0.10, 0.15, 0.20, 0.17, "14500 SH", "NATIVE_TEXT"),',
+      '    SpatialToken(0.10, 0.18, 0.20, 0.20, "3800 LL", "NATIVE_TEXT"),',
+      '    SpatialToken(0.10, 0.21, 0.20, 0.23, "650 LL", "NATIVE_TEXT"),',
+      '    SpatialToken(0.10, 0.24, 0.20, 0.26, "4200 LR", "NATIVE_TEXT"),',
+      '    SpatialToken(0.10, 0.27, 0.20, 0.29, "5200 BB", "NATIVE_TEXT"),',
+      '    SpatialToken(0.10, 0.30, 0.20, 0.32, "5800 DD", "NATIVE_TEXT"),',
+      '    SpatialToken(0.10, 0.33, 0.20, 0.35, "12000 WW", "NATIVE_TEXT"),',
+      '    SpatialToken(0.10, 0.36, 0.20, 0.38, "9500 WD", "NATIVE_TEXT"),',
+      '    SpatialToken(0.10, 0.39, 0.20, 0.41, "5400 DBG", "NATIVE_TEXT"),',
+      '    SpatialToken(0.10, 0.42, 0.22, 0.44, "TRAVEL: 580000", "NATIVE_TEXT"),',
+      ']',
+      'dims = extract_dimension_and_hardware_callouts(toks, 1, ["L1"], "NATIVE_TEXT", "I_SHEET")',
+      'by_key = {d["canonicalKey"]: d["numericValue"] for d in dims}',
+      'assert by_key.get("shaft_headroom_sh") == 13500.0, dims',
+      'assert by_key.get("door_clear_width_ll") == 3800.0, dims',
+      'assert by_key.get("door_raw_width_lr") == 4200.0, dims',
+      'assert by_key.get("car_width_bb") == 5200.0, dims',
+      'assert by_key.get("car_depth_dd") == 5800.0, dims',
+      'assert by_key.get("shaft_width_ww") == 12000.0, dims',
+      'assert by_key.get("shaft_depth_wd") == 9500.0, dims',
+      'assert by_key.get("car_dbg") == 5400.0, dims',
+      'assert by_key.get("travel") == 580000.0, dims',
+      '# Check DBG-stacked BB recovery > 4000mm (4800 88 under 5400 DBG)',
+      'doc = fitz.open()',
+      'pg = doc.new_page(width=1190, height=842)',
+      'stack_toks = [',
+      '    SpatialToken(0.40, 0.20, 0.46, 0.22, "5400 DBG", "RAPIDOCR_CROP"),',
+      '    SpatialToken(0.40, 0.23, 0.46, 0.25, "4800 88", "RAPIDOCR_CROP"),',
+      '    SpatialToken(0.40, 0.30, 0.46, 0.32, "12000 WW", "RAPIDOCR_CROP"),',
+      ']',
+      'stack_cands = extract_dimension_and_hardware_callouts(stack_toks, 1, ["L1"], "RAPIDOCR_CROP", "I_SHEET")',
+      'stack_ver = verify_and_recover_page_dimensions(pg, stack_toks, stack_cands, 1, ["L1"], 0, 0.0, None, "RAPIDOCR_CROP", "I_SHEET")',
+      'doc.close()',
+      'assert any(c["canonicalKey"] == "car_width_bb" and c["numericValue"] == 4800.0 for c in stack_ver), stack_ver',
+      '# Check companion G-sheet open-ended bounds (car_internal_width, car_internal_depth, door_width)',
+      'g_toks = [',
+      '    SpatialToken(0.05, 0.10, 0.15, 0.12, "Equipment Number", "NATIVE_TEXT"),',
+      '    SpatialToken(0.25, 0.10, 0.32, 0.12, "TE1", "NATIVE_TEXT"),',
+      '    SpatialToken(0.05, 0.14, 0.16, 0.16, "Car internal width", "NATIVE_TEXT"),',
+      '    SpatialToken(0.25, 0.14, 0.32, 0.16, "5200 mm", "NATIVE_TEXT"),',
+      '    SpatialToken(0.05, 0.17, 0.16, 0.19, "Car internal depth", "NATIVE_TEXT"),',
+      '    SpatialToken(0.25, 0.17, 0.32, 0.19, "5800 mm", "NATIVE_TEXT"),',
+      '    SpatialToken(0.05, 0.20, 0.16, 0.22, "Door width", "NATIVE_TEXT"),',
+      '    SpatialToken(0.25, 0.20, 0.32, 0.22, "3800 mm", "NATIVE_TEXT"),',
+      ']',
+      'g_rows = parse_spec_table_from_tokens(g_toks, 1, ["TE1"], "NATIVE_TEXT")',
+      'g_map = {r["canonicalKey"]: r["numericValue"] for r in g_rows}',
+      'assert g_map.get("car_internal_width") == 5200.0, g_rows',
+      'assert g_map.get("car_internal_depth") == 5800.0, g_rows',
+      'assert g_map.get("door_width") == 3800.0, g_rows',
+      'print(json.dumps({"ok": True}))',
+    ].join('\n');
+
+    const { stdout } = await execFileAsync(pythonExe, ['-c', script], { windowsHide: true });
+    assert.equal(JSON.parse(stdout.trim()).ok, true);
+  });
+});

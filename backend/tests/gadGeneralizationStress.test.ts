@@ -1,0 +1,1020 @@
+import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { after, describe, it } from 'node:test';
+import { promisify } from 'node:util';
+import { buildGadChecklistCsv } from '../src/services/gads/checklistExport.service.js';
+import { runDeterministicComparison } from '../src/services/gads/comparisonEngine.service.js';
+import { proposeProjectMapping } from '../src/services/gads/mappingProposal.service.js';
+import { PythonPageTriageWorker } from '../src/services/gads/pageTriage.service.js';
+import { resolvePythonExecutable } from '../src/services/gads/pythonWorker.js';
+import { getRulePack } from '../src/services/gads/rulePack.js';
+import { PythonSheetDiscoveryWorker } from '../src/services/gads/sheetDiscovery.service.js';
+import { PythonSpecExtractionWorker } from '../src/services/gads/specExtraction.service.js';
+import {
+  GadPageDiscovery,
+  GadPageExtractionResult,
+  GadProjectExtractionData,
+  GadProjectMapping,
+  GadProjectWorkspace,
+  GadSheetCategory,
+} from '../src/types/gad.js';
+
+const execFileAsync = promisify(execFile);
+
+function makeDisc(
+  pageNumber: number,
+  sheetCategory: GadSheetCategory,
+  overrides: Partial<GadPageDiscovery> = {}
+): GadPageDiscovery {
+  return {
+    pageNumber,
+    sheetCategory,
+    sheetCode: null,
+    drawingNumber: null,
+    revisionTag: null,
+    sheetPageLabel: null,
+    towerOrGroupTags: [],
+    equipmentRaw: null,
+    elevatorIds: [],
+    similarToRules: [],
+    exceptionNotes: [],
+    sourceMethod: 'NATIVE_AND_SHX',
+    confidence: 0.94,
+    reasons: ['stress-test'],
+    ...overrides,
+  };
+}
+
+function makeExtraction(
+  slPages: GadPageExtractionResult[],
+  approvedPages: GadPageExtractionResult[]
+): GadProjectExtractionData {
+  const now = '2026-12-15T00:02:00.000Z';
+  const all = [...slPages, ...approvedPages];
+  return {
+    version: 1,
+    mappingVersion: 1,
+    extractedAt: now,
+    slPages,
+    approvedPages,
+    summary: {
+      extractedAt: now,
+      mappingVersion: 1,
+      slPagesExtracted: slPages.length,
+      approvedPagesExtracted: approvedPages.length,
+      specParamCount: all.reduce((s, p) => s + p.specParams.length, 0),
+      dimensionCalloutCount: all.reduce((s, p) => s + p.dimensionCallouts.length, 0),
+      floorChartCount: all.reduce((s, p) => s + p.floorCharts.length, 0),
+      digitalAnnotationCount: all.reduce((s, p) => s + p.digitalAnnotations.length, 0),
+    },
+  };
+}
+
+function baseMapping(elevIds: string[]): GadProjectMapping {
+  return {
+    version: 1,
+    locked: true,
+    generatedAt: '2026-12-15T00:00:00.000Z',
+    lockedAt: '2026-12-15T00:01:00.000Z',
+    elevators: elevIds.map((id) => ({
+      elevatorId: id,
+      inSl: true,
+      inApproved: true,
+      status: 'MATCHED',
+      similarToElevatorId: null,
+      notes: '',
+    })),
+    sheetPairs: [
+      {
+        pairId: 'pair-g',
+        pairKind: 'EXACT_MATCH',
+        sheetCategory: 'G_SHEET',
+        label: 'G-1',
+        slPageNumbers: [1],
+        approvedPageNumbers: [1],
+        coveredElevators: elevIds,
+        resolutionStatus: 'CONFIRMED',
+        notes: '',
+      },
+      {
+        pairId: 'pair-i',
+        pairKind: 'EXACT_MATCH',
+        sheetCategory: 'I_SHEET',
+        label: 'I-1',
+        slPageNumbers: [2],
+        approvedPageNumbers: [2],
+        coveredElevators: elevIds,
+        resolutionStatus: 'CONFIRMED',
+        notes: '',
+      },
+      {
+        pairId: 'pair-fc',
+        pairKind: 'EXACT_MATCH',
+        sheetCategory: 'FLOOR_CHART',
+        label: 'B-4 (Floor Chart)',
+        slPageNumbers: [3],
+        approvedPageNumbers: [3],
+        coveredElevators: elevIds,
+        resolutionStatus: 'CONFIRMED',
+        notes: '',
+      },
+    ],
+  };
+}
+
+describe('GH-8 Generalization Hardening Stress Suite', () => {
+  const tempRoots: string[] = [];
+
+  after(async () => {
+    for (const dir of tempRoots) {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('1. normalizes 4-way rotated raster CAD pages with uneven scanner illumination', async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'kone-gh8-rot-'));
+    tempRoots.push(tmpDir);
+    const pdfPath = path.join(tmpDir, 'rotated_shadow.pdf');
+    const normDir = path.join(tmpDir, 'norm');
+    const pyExe = await resolvePythonExecutable();
+
+    const pyScript = `
+import cv2, fitz, numpy as np
+doc = fitz.open()
+for angle in (0, 90, 180, 270):
+    base = np.full((840, 1190, 3), 245, dtype=np.uint8)
+    # Apply heavy uneven radial scanner vignette + corner frame + right-bottom title block
+    yy, xx = np.mgrid[0:840, 0:1190]
+    shade = np.clip(50 * ((xx / 1190.0) ** 2 + (yy / 840.0 - 0.3) ** 2), 0, 75).astype(np.uint8)
+    base = np.clip(base.astype(np.int16) - shade[:, :, None], 140, 255).astype(np.uint8)
+    cv2.rectangle(base, (25, 25), (1165, 815), (30, 30, 30), 3)
+    cv2.rectangle(base, (740, 680), (1165, 815), (30, 30, 30), 2)
+    cv2.putText(base, "INSTALLATION LAYOUT I-1", (755, 740), cv2.FONT_HERSHEY_SIMPLEX, 0.72, (20, 20, 20), 2)
+    cv2.putText(base, "CAR AND SHAFT PLAN", (120, 140), cv2.FONT_HERSHEY_SIMPLEX, 0.85, (20, 20, 20), 2)
+    for row_i in range(6):
+        cv2.putText(base, f"SH {5500 + row_i * 10}  PH 4550  WW 2800", (140, 250 + row_i * 45), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (25, 25, 25), 2)
+    if angle == 90:
+        img = cv2.rotate(base, cv2.ROTATE_90_CLOCKWISE)
+    elif angle == 180:
+        img = cv2.rotate(base, cv2.ROTATE_180)
+    elif angle == 270:
+        img = cv2.rotate(base, cv2.ROTATE_90_COUNTERCLOCKWISE)
+    else:
+        img = base
+    ok, buf = cv2.imencode(".png", img)
+    assert ok
+    pg = doc.new_page(width=img.shape[1], height=img.shape[0])
+    pg.insert_image(pg.rect, stream=buf.tobytes())
+doc.save(${JSON.stringify(pdfPath)})
+doc.close()
+`;
+    await execFileAsync(pyExe, ['-c', pyScript], { timeout: 45000 });
+    const worker = new PythonPageTriageWorker();
+    const triage = await worker.triagePdf(pdfPath, normDir);
+    assert.strictEqual(triage.length, 4);
+    for (const t of triage) {
+      assert.strictEqual(t.effectiveSkipped, false);
+      assert.ok(t.normThumbFilename.endsWith('.png'));
+    }
+    const p180 = triage.find((t) => t.pageNumber === 3)!;
+    assert.strictEqual(p180.effectiveRotationDeg, 180);
+  });
+
+  it('2. discovers unfamiliar short project lift IDs (L1, L2) across sheets and proposes Similar-To mapping', async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'kone-gh8-shortids-'));
+    tempRoots.push(tmpDir);
+    const pdfPath = path.join(tmpDir, 'short_lifts_multi.pdf');
+    const pyExe = await resolvePythonExecutable();
+
+    const pyScript = `
+import fitz
+doc = fitz.open()
+def add_shx(pg, x, y, txt):
+    a = pg.add_freetext_annot(fitz.Rect(x, y, x + 220, y + 18), txt)
+    a.set_info(title="AutoCAD SHX Text", content=txt)
+    a.update()
+
+p1 = doc.new_page(width=1190, height=842)
+add_shx(p1, 50, 40, "TECHNICAL SPECIFICATION FOR ELEVATOR")
+add_shx(p1, 50, 62, "Equipment Number")
+add_shx(p1, 210, 62, "L1")
+add_shx(p1, 280, 62, "L2")
+add_shx(p1, 700, 720, "GENERAL DRAWING")
+add_shx(p1, 700, 750, "PRJ-77-G-1")
+for k in range(18):
+    add_shx(p1, 50, 120 + k * 25, f"Row {k}")
+
+p2 = doc.new_page(width=1190, height=842)
+add_shx(p2, 50, 40, "CAR AND SHAFT PLAN FOR ELEVATOR(S): L1")
+add_shx(p2, 50, 68, "L2 is similar elevator of L1")
+add_shx(p2, 700, 720, "INSTALLATION LAYOUT")
+add_shx(p2, 700, 750, "PRJ-77-I-1")
+for k in range(18):
+    add_shx(p2, 50, 120 + k * 25, f"Dim {k}")
+
+doc.save(${JSON.stringify(pdfPath)})
+doc.close()
+`;
+    await execFileAsync(pyExe, ['-c', pyScript], { timeout: 45000 });
+    const discWorker = new PythonSheetDiscoveryWorker();
+    const discovered = await discWorker.discoverPages({
+      pdfPath,
+      originalName: 'short_lifts.pdf',
+      pages: [
+        { pageNumber: 1, rotationDeg: 0, skewDeg: 0 },
+        { pageNumber: 2, rotationDeg: 0, skewDeg: 0 },
+      ],
+    });
+    assert.strictEqual(discovered.length, 2);
+    assert.deepStrictEqual(discovered[0].elevatorIds, ['L1', 'L2']);
+    assert.ok(discovered[1].elevatorIds.includes('L1') && discovered[1].elevatorIds.includes('L2'));
+
+    const mapping = proposeProjectMapping(discovered, discovered);
+    const l2Elev = mapping.elevators.find((e) => e.elevatorId === 'L2');
+    if (!l2Elev) {
+      throw new Error('Expected L2 elevator in proposed mapping');
+    }
+    assert.strictEqual(l2Elev.similarToElevatorId, 'L1');
+  });
+
+  it('3. extracts shifted G-sheet spec tables cleanly via dynamic grid localization and English RapidOCR', async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'kone-gh8-gsheet-'));
+    tempRoots.push(tmpDir);
+    const pdfPath = path.join(tmpDir, 'shifted_g_spec.pdf');
+    const pyExe = await resolvePythonExecutable();
+
+    const pyScript = `
+import fitz
+W, H = 1190, 842
+doc = fitz.open()
+pg = doc.new_page(width=W, height=H)
+col_xs = [0.46 * W, 0.70 * W, 0.90 * W]
+row_ys = [0.20 * H, 0.25 * H, 0.30 * H, 0.35 * H, 0.40 * H, 0.45 * H]
+s = pg.new_shape()
+for y in row_ys:
+    s.draw_line((col_xs[0], y), (col_xs[-1], y))
+for x in col_xs:
+    s.draw_line((x, row_ys[0]), (x, row_ys[-1]))
+s.finish(color=(0, 0, 0), width=1.2)
+s.commit()
+rows = [
+    ("Equipment Number", "P1"),
+    ("Rated load", "1250 kg"),
+    ("Rated speed", "2.0 m/s"),
+    ("Travel", "42000 mm"),
+    ("No. of stops", "14"),
+]
+for i, (lbl, val) in enumerate(rows):
+    pg.insert_text((col_xs[0] + 10, row_ys[i] + 24), lbl, fontsize=11)
+    pg.insert_text((col_xs[1] + 14, row_ys[i] + 24), val, fontsize=11)
+pix = pg.get_pixmap(matrix=fitz.Matrix(2.0, 2.0), alpha=False)
+scan = fitz.open()
+spg = scan.new_page(width=W, height=H)
+spg.insert_image(spg.rect, pixmap=pix)
+scan.save(${JSON.stringify(pdfPath)})
+scan.close()
+doc.close()
+`;
+    await execFileAsync(pyExe, ['-c', pyScript], { timeout: 45000 });
+    const worker = new PythonSpecExtractionWorker();
+    const out = await worker.extractSpecs({
+      slPdfPath: pdfPath,
+      approvedPdfPath: '',
+      slPages: [
+        {
+          pageNumber: 1,
+          sheetCategory: 'G_SHEET',
+          sheetCode: 'G-1',
+          rotationDeg: 0,
+          skewDeg: 0,
+          elevatorIds: ['P1'],
+        },
+      ],
+      approvedPages: [],
+    });
+    const byKey = new Map(out.slPages[0].specParams.map((p) => [p.canonicalKey, p.numericValue]));
+    assert.strictEqual(byKey.get('rated_load'), 1250);
+    assert.strictEqual(byKey.get('rated_speed'), 2.0);
+    assert.strictEqual(byKey.get('travel'), 42000);
+    assert.strictEqual(byKey.get('floors_stops'), 14);
+  });
+
+  it('4. enforces metric unit equivalence and flags incompatible units loudly (never silences mismatches)', () => {
+    const mapping = baseMapping(['L1']);
+    const extraction = makeExtraction(
+      [
+        {
+          slot: 'slPdf',
+          pageNumber: 1,
+          sheetCategory: 'G_SHEET',
+          sheetCode: 'G-1',
+          extractionMethod: 'NATIVE_TEXT',
+          specParams: [
+            {
+              parameterName: 'Rated speed',
+              canonicalKey: 'rated_speed',
+              elevatorScope: ['L1'],
+              rawValue: '1.5 m/s',
+              numericValue: 1.5,
+              unit: 'm/s',
+              sourcePage: 1,
+              sourceRegion: 'SPEC_TABLE',
+              extractionMethod: 'NATIVE_TEXT',
+              confidence: 0.96,
+            },
+            {
+              parameterName: 'Travel',
+              canonicalKey: 'travel',
+              elevatorScope: ['L1'],
+              rawValue: '15700 mm',
+              numericValue: 15700,
+              unit: 'mm',
+              sourcePage: 1,
+              sourceRegion: 'SPEC_TABLE',
+              extractionMethod: 'NATIVE_TEXT',
+              confidence: 0.96,
+            },
+            {
+              parameterName: 'Rated load',
+              canonicalKey: 'rated_load',
+              elevatorScope: ['L1'],
+              rawValue: '1000 kg',
+              numericValue: 1000,
+              unit: 'kg',
+              sourcePage: 1,
+              sourceRegion: 'SPEC_TABLE',
+              extractionMethod: 'NATIVE_TEXT',
+              confidence: 0.96,
+            },
+          ],
+          dimensionCallouts: [],
+          floorCharts: [],
+          digitalAnnotations: [],
+          warnings: [],
+        },
+        {
+          slot: 'slPdf',
+          pageNumber: 2,
+          sheetCategory: 'I_SHEET',
+          sheetCode: 'I-1',
+          extractionMethod: 'NATIVE_TEXT',
+          specParams: [],
+          dimensionCallouts: [
+            {
+              parameterName: 'Shaft Headroom (SH)',
+              canonicalKey: 'shaft_headroom_sh',
+              elevatorScope: ['L1'],
+              rawValue: '5500 mm',
+              numericValue: 5500,
+              unit: 'mm',
+              sourcePage: 2,
+              sourceRegion: 'DIMENSION_CALLOUT',
+              extractionMethod: 'NATIVE_TEXT',
+              confidence: 0.94,
+            },
+          ],
+          floorCharts: [],
+          digitalAnnotations: [],
+          warnings: [],
+        },
+      ],
+      [
+        {
+          slot: 'approvedPdf',
+          pageNumber: 1,
+          sheetCategory: 'G_SHEET',
+          sheetCode: 'G-1',
+          extractionMethod: 'NATIVE_TEXT',
+          specParams: [
+            {
+              parameterName: 'Rated speed',
+              canonicalKey: 'rated_speed',
+              elevatorScope: ['L1'],
+              rawValue: '90 m/min',
+              numericValue: 90,
+              unit: 'm/min',
+              sourcePage: 1,
+              sourceRegion: 'SPEC_TABLE',
+              extractionMethod: 'NATIVE_TEXT',
+              confidence: 0.96,
+            },
+            {
+              parameterName: 'Travel',
+              canonicalKey: 'travel',
+              elevatorScope: ['L1'],
+              rawValue: '15.7 m',
+              numericValue: 15.7,
+              unit: 'm',
+              sourcePage: 1,
+              sourceRegion: 'SPEC_TABLE',
+              extractionMethod: 'NATIVE_TEXT',
+              confidence: 0.96,
+            },
+            {
+              parameterName: 'Rated load',
+              canonicalKey: 'rated_load',
+              elevatorScope: ['L1'],
+              rawValue: '3.5 kW',
+              numericValue: 3.5,
+              unit: 'kW',
+              sourcePage: 1,
+              sourceRegion: 'SPEC_TABLE',
+              extractionMethod: 'NATIVE_TEXT',
+              confidence: 0.96,
+            },
+          ],
+          dimensionCallouts: [],
+          floorCharts: [],
+          digitalAnnotations: [],
+          warnings: [],
+        },
+        {
+          slot: 'approvedPdf',
+          pageNumber: 2,
+          sheetCategory: 'I_SHEET',
+          sheetCode: 'I-1',
+          extractionMethod: 'NATIVE_TEXT',
+          specParams: [],
+          dimensionCallouts: [
+            {
+              parameterName: 'Shaft Headroom (SH)',
+              canonicalKey: 'shaft_headroom_sh',
+              elevatorScope: ['L1'],
+              rawValue: '5500 mm',
+              numericValue: 5500,
+              unit: 'mm',
+              sourcePage: 2,
+              sourceRegion: 'DIMENSION_CALLOUT',
+              extractionMethod: 'NATIVE_TEXT',
+              confidence: 0.94,
+            },
+          ],
+          floorCharts: [],
+          digitalAnnotations: [],
+          warnings: [],
+        },
+      ]
+    );
+
+    const res = runDeterministicComparison({
+      mapping,
+      extraction,
+      redlines: null,
+      slDiscovery: [makeDisc(1, 'G_SHEET', { sheetCode: 'G-1', elevatorIds: ['L1'] }), makeDisc(2, 'I_SHEET', { sheetCode: 'I-1', elevatorIds: ['L1'] })],
+      approvedDiscovery: [makeDisc(1, 'G_SHEET', { sheetCode: 'G-1', elevatorIds: ['L1'] }), makeDisc(2, 'I_SHEET', { sheetCode: 'I-1', elevatorIds: ['L1'] })],
+    });
+    const rows = res.elevatorTables?.[0]?.rows ?? [];
+    assert.strictEqual(rows.find((r) => r.parameterKey === 'rated_speed')?.status, 'MATCH');
+    assert.strictEqual(rows.find((r) => r.parameterKey === 'travel')?.status, 'MATCH');
+    assert.strictEqual(res.ms2Verdict, 'REQUIRES_REVIEW');
+    assert.ok(
+      res.findings.some(
+        (f) =>
+          f.parameterKey === 'rated_load' &&
+          f.classification === 'REQUIRES_ENGINEERING_REVIEW'
+      )
+    );
+  });
+
+  it('5. blocks MS2 clearance whenever any G_SHEET_CORE, STRUCTURAL_DIM, or Floor Distance is one-sided missing', () => {
+    const mapping = baseMapping(['L1']);
+    const extraction = makeExtraction(
+      [
+        {
+          slot: 'slPdf',
+          pageNumber: 1,
+          sheetCategory: 'G_SHEET',
+          sheetCode: 'G-1',
+          extractionMethod: 'NATIVE_TEXT',
+          specParams: [
+            {
+              parameterName: 'Rated load',
+              canonicalKey: 'rated_load',
+              elevatorScope: ['L1'],
+              rawValue: '1000 kg',
+              numericValue: 1000,
+              unit: 'kg',
+              sourcePage: 1,
+              sourceRegion: 'SPEC_TABLE',
+              extractionMethod: 'NATIVE_TEXT',
+              confidence: 0.96,
+            },
+          ],
+          dimensionCallouts: [],
+          floorCharts: [],
+          digitalAnnotations: [],
+          warnings: [],
+        },
+        {
+          slot: 'slPdf',
+          pageNumber: 2,
+          sheetCategory: 'I_SHEET',
+          sheetCode: 'I-1',
+          extractionMethod: 'NATIVE_TEXT',
+          specParams: [],
+          dimensionCallouts: [
+            {
+              parameterName: 'Clear Door Width (LL)',
+              canonicalKey: 'door_clear_width_ll',
+              elevatorScope: ['L1'],
+              rawValue: '1000 LL',
+              numericValue: 1000,
+              unit: 'mm',
+              sourcePage: 2,
+              sourceRegion: 'DIMENSION_CALLOUT',
+              extractionMethod: 'NATIVE_TEXT',
+              confidence: 0.94,
+            },
+          ],
+          floorCharts: [],
+          digitalAnnotations: [],
+          warnings: [],
+        },
+        {
+          slot: 'slPdf',
+          pageNumber: 3,
+          sheetCategory: 'FLOOR_CHART',
+          sheetCode: 'B-4',
+          extractionMethod: 'NATIVE_TEXT',
+          specParams: [],
+          dimensionCallouts: [],
+          floorCharts: [
+            {
+              scheduleId: 'fc-sl',
+              elevatorIds: ['L1'],
+              sourcePage: 3,
+              totalRows: 2,
+              signalizationSeries: 'KDS330',
+              fixtureBindings: [],
+              stops: [
+                { floorNo: 2, floorMark: '1', serviceSideA: 'X', serviceSideC: null, floorDistanceMm: 3200, cumulativeLevelMm: 3500, landingDevices: [] },
+                { floorNo: 1, floorMark: 'G', serviceSideA: 'M', serviceSideC: null, floorDistanceMm: 3500, cumulativeLevelMm: 0, landingDevices: [] },
+              ],
+              travelSumMm: 6700,
+              extractionMethod: 'NATIVE_TEXT',
+              confidence: 0.94,
+            },
+          ],
+          digitalAnnotations: [],
+          warnings: [],
+        },
+      ],
+      [
+        {
+          slot: 'approvedPdf',
+          pageNumber: 1,
+          sheetCategory: 'G_SHEET',
+          sheetCode: 'G-1',
+          extractionMethod: 'NATIVE_TEXT',
+          specParams: [],
+          dimensionCallouts: [],
+          floorCharts: [],
+          digitalAnnotations: [],
+          warnings: [],
+        },
+        {
+          slot: 'approvedPdf',
+          pageNumber: 2,
+          sheetCategory: 'I_SHEET',
+          sheetCode: 'I-1',
+          extractionMethod: 'NATIVE_TEXT',
+          specParams: [],
+          dimensionCallouts: [],
+          floorCharts: [],
+          digitalAnnotations: [],
+          warnings: [],
+        },
+        {
+          slot: 'approvedPdf',
+          pageNumber: 3,
+          sheetCategory: 'FLOOR_CHART',
+          sheetCode: 'B-4',
+          extractionMethod: 'NATIVE_TEXT',
+          specParams: [],
+          dimensionCallouts: [],
+          floorCharts: [
+            {
+              scheduleId: 'fc-app',
+              elevatorIds: ['L1'],
+              sourcePage: 3,
+              totalRows: 2,
+              signalizationSeries: 'KDS330',
+              fixtureBindings: [],
+              stops: [
+                { floorNo: 2, floorMark: '1', serviceSideA: 'X', serviceSideC: null, floorDistanceMm: null, cumulativeLevelMm: null, landingDevices: [] },
+                { floorNo: 1, floorMark: 'G', serviceSideA: 'M', serviceSideC: null, floorDistanceMm: 3500, cumulativeLevelMm: 0, landingDevices: [] },
+              ],
+              travelSumMm: 3500,
+              extractionMethod: 'NATIVE_TEXT',
+              confidence: 0.94,
+            },
+          ],
+          digitalAnnotations: [],
+          warnings: [],
+        },
+      ]
+    );
+
+    const res = runDeterministicComparison({
+      mapping,
+      extraction,
+      redlines: null,
+      slDiscovery: [
+        makeDisc(1, 'G_SHEET', { sheetCode: 'G-1', elevatorIds: ['L1'] }),
+        makeDisc(2, 'I_SHEET', { sheetCode: 'I-1', elevatorIds: ['L1'] }),
+        makeDisc(3, 'FLOOR_CHART', { sheetCode: 'B-4 (Floor Chart)', elevatorIds: ['L1'] }),
+      ],
+      approvedDiscovery: [
+        makeDisc(1, 'G_SHEET', { sheetCode: 'G-1', elevatorIds: ['L1'] }),
+        makeDisc(2, 'I_SHEET', { sheetCode: 'I-1', elevatorIds: ['L1'] }),
+        makeDisc(3, 'FLOOR_CHART', { sheetCode: 'B-4 (Floor Chart)', elevatorIds: ['L1'] }),
+      ],
+    });
+    assert.ok(res.ms2Verdict === 'BLOCKED' || res.ms2Verdict === 'REQUIRES_REVIEW');
+    assert.ok(
+      res.findings.some(
+        (f) => f.parameterKey === 'rated_load' && f.classification === 'REQUIRES_ENGINEERING_REVIEW'
+      )
+    );
+    assert.ok(
+      res.findings.some(
+        (f) => f.parameterKey === 'door_clear_width_ll' && f.classification === 'REQUIRES_ENGINEERING_REVIEW'
+      )
+    );
+    assert.ok(res.findings.some((f) => f.parameterKey === 'floor_stop_2'));
+  });
+
+  it('6. marks G_SHEET structural fallbacks as VERIFY and removes G_SHEET tie-break bias on I_SHEET conflicts', () => {
+    const mapping = baseMapping(['L1']);
+    const extraction = makeExtraction(
+      [
+        {
+          slot: 'slPdf',
+          pageNumber: 1,
+          sheetCategory: 'G_SHEET',
+          sheetCode: 'G-1',
+          extractionMethod: 'NATIVE_TEXT',
+          specParams: [
+            {
+              parameterName: 'Car Internal Depth',
+              canonicalKey: 'car_internal_depth',
+              elevatorScope: ['L1'],
+              rawValue: '1600 mm',
+              numericValue: 1600,
+              unit: 'mm',
+              sourcePage: 1,
+              sourceRegion: 'SPEC_TABLE',
+              extractionMethod: 'NATIVE_TEXT',
+              confidence: 0.96,
+            },
+          ],
+          dimensionCallouts: [
+            {
+              parameterName: 'SH',
+              canonicalKey: 'shaft_headroom_sh',
+              elevatorScope: ['L1'],
+              rawValue: '5400 mm',
+              numericValue: 5400,
+              unit: 'mm',
+              sourcePage: 1,
+              sourceRegion: 'DIMENSION_CALLOUT',
+              extractionMethod: 'NATIVE_TEXT',
+              confidence: 0.94,
+            },
+          ],
+          floorCharts: [],
+          digitalAnnotations: [],
+          warnings: [],
+        },
+        {
+          slot: 'slPdf',
+          pageNumber: 2,
+          sheetCategory: 'I_SHEET',
+          sheetCode: 'I-1',
+          extractionMethod: 'NATIVE_TEXT',
+          specParams: [],
+          dimensionCallouts: [
+            {
+              parameterName: 'SH',
+              canonicalKey: 'shaft_headroom_sh',
+              elevatorScope: ['L1'],
+              rawValue: '5400 SH',
+              numericValue: 5400,
+              unit: 'mm',
+              sourcePage: 2,
+              sourceRegion: 'DIMENSION_CALLOUT',
+              extractionMethod: 'NATIVE_TEXT',
+              confidence: 0.94,
+            },
+            {
+              parameterName: 'SH',
+              canonicalKey: 'shaft_headroom_sh',
+              elevatorScope: ['L1'],
+              rawValue: '5500 SH',
+              numericValue: 5500,
+              unit: 'mm',
+              sourcePage: 2,
+              sourceRegion: 'DIMENSION_CALLOUT',
+              extractionMethod: 'NATIVE_TEXT',
+              confidence: 0.94,
+            },
+          ],
+          floorCharts: [],
+          digitalAnnotations: [],
+          warnings: [],
+        },
+      ],
+      [
+        {
+          slot: 'approvedPdf',
+          pageNumber: 1,
+          sheetCategory: 'G_SHEET',
+          sheetCode: 'G-1',
+          extractionMethod: 'NATIVE_TEXT',
+          specParams: [
+            {
+              parameterName: 'Car Internal Depth',
+              canonicalKey: 'car_internal_depth',
+              elevatorScope: ['L1'],
+              rawValue: '1600 mm',
+              numericValue: 1600,
+              unit: 'mm',
+              sourcePage: 1,
+              sourceRegion: 'SPEC_TABLE',
+              extractionMethod: 'NATIVE_TEXT',
+              confidence: 0.96,
+            },
+          ],
+          dimensionCallouts: [],
+          floorCharts: [],
+          digitalAnnotations: [],
+          warnings: [],
+        },
+        {
+          slot: 'approvedPdf',
+          pageNumber: 2,
+          sheetCategory: 'I_SHEET',
+          sheetCode: 'I-1',
+          extractionMethod: 'NATIVE_TEXT',
+          specParams: [],
+          dimensionCallouts: [
+            {
+              parameterName: 'SH',
+              canonicalKey: 'shaft_headroom_sh',
+              elevatorScope: ['L1'],
+              rawValue: '5400 SH',
+              numericValue: 5400,
+              unit: 'mm',
+              sourcePage: 2,
+              sourceRegion: 'DIMENSION_CALLOUT',
+              extractionMethod: 'NATIVE_TEXT',
+              confidence: 0.94,
+            },
+          ],
+          floorCharts: [],
+          digitalAnnotations: [],
+          warnings: [],
+        },
+      ]
+    );
+
+    const res = runDeterministicComparison({
+      mapping,
+      extraction,
+      redlines: null,
+      slDiscovery: [makeDisc(1, 'G_SHEET', { sheetCode: 'G-1', elevatorIds: ['L1'] }), makeDisc(2, 'I_SHEET', { sheetCode: 'I-1', elevatorIds: ['L1'] })],
+      approvedDiscovery: [makeDisc(1, 'G_SHEET', { sheetCode: 'G-1', elevatorIds: ['L1'] }), makeDisc(2, 'I_SHEET', { sheetCode: 'I-1', elevatorIds: ['L1'] })],
+    });
+    const rows = res.elevatorTables?.[0]?.rows ?? [];
+    const ddRow = rows.find((r) => r.parameterKey === 'car_depth_dd');
+    const shRow = rows.find((r) => r.parameterKey === 'shaft_headroom_sh');
+    assert.strictEqual(ddRow?.fallbackSource, 'G_SHEET');
+    assert.strictEqual(ddRow?.status, 'VERIFY');
+    assert.strictEqual(shRow?.status, 'VERIFY');
+    assert.strictEqual(res.ms2Verdict, 'REQUIRES_REVIEW');
+  });
+
+  it('7. preserves view-cluster scoping, genuine MAD double-height stops, reversed order, and A/C sides', async () => {
+    const pyExe = await resolvePythonExecutable();
+    const pyDir = path.resolve(process.cwd(), 'python');
+    const pyScript = `
+import json, sys, fitz
+sys.path.insert(0, ${JSON.stringify(pyDir)})
+import extractors.callouts_and_msl as cm
+import extractors.floor_chart as fc_mod
+from extractors.tokens import SpatialToken
+
+toks = [
+    SpatialToken(0.15, 0.15, 0.35, 0.17, "CAR AND SHAFT PLAN FOR ELEVATOR(S): P1", "NATIVE_TEXT"),
+    SpatialToken(0.70, 0.15, 0.90, 0.17, "CAR AND SHAFT PLAN FOR ELEVATOR(S): P2", "NATIVE_TEXT"),
+    SpatialToken(0.18, 0.42, 0.24, 0.44, "2750 WW", "NATIVE_TEXT"),
+    SpatialToken(0.74, 0.42, 0.80, 0.44, "3000 WW", "NATIVE_TEXT"),
+]
+dims = cm.extract_dimension_and_hardware_callouts(toks, 1, ["P1", "P2"], "NATIVE_TEXT", "I_SHEET")
+ww_map = {tuple(d["elevatorScope"]): d["numericValue"] for d in dims if d["canonicalKey"] == "shaft_width_ww"}
+assert ww_map.get(("P1",)) == 2750.0 and ww_map.get(("P2",)) == 3000.0, ww_map
+
+doc = fitz.open()
+pg = doc.new_page(width=1190, height=842)
+fc = {
+    "stops": [
+        {"floorNo": 4, "floorMark": "3", "serviceSideA": "X", "serviceSideC": None, "floorDistanceMm": None},
+        {"floorNo": 3, "floorMark": "2", "serviceSideA": "X", "serviceSideC": "X", "floorDistanceMm": 5800},
+        {"floorNo": 2, "floorMark": "1", "serviceSideA": "X", "serviceSideC": None, "floorDistanceMm": 3050},
+        {"floorNo": 1, "floorMark": "G", "serviceSideA": "M", "serviceSideC": None, "floorDistanceMm": 3200},
+    ]
+}
+urows = [SpatialToken(0.3, 0.2 + i * 0.05, 0.32, 0.22 + i * 0.05, str(4 - i), "RAPIDOCR_CROP") for i in range(4)]
+orig = fc_mod.recrop_verify_token
+fc_mod.recrop_verify_token = lambda *a, **kw: [SpatialToken(0.4, 0.25, 0.44, 0.27, "5800", "RAPIDOCR_RECROP", confidence=0.95)]
+try:
+    fc_mod.verify_floor_chart_outliers(pg, fc, urows, 0.42, 0, 0.0, None)
+    assert fc["stops"][1]["floorDistanceMm"] == 5800
+    assert [s["floorNo"] for s in fc["stops"]] == [4, 3, 2, 1]
+    assert fc["travelSumMm"] == 5800 + 3050 + 3200
+    assert fc["stops"][1]["cumulativeLevelMm"] == 3050 + 3200
+    assert set(fc["stops"][1].keys()) >= {"floorNo", "floorMark", "serviceSideA", "serviceSideC", "floorDistanceMm"}
+finally:
+    fc_mod.recrop_verify_token = orig
+    doc.close()
+print(json.dumps({"ok": True}))
+`;
+    const { stdout } = await execFileAsync(pyExe, ['-c', pyScript], { timeout: 30000 });
+    assert.strictEqual(JSON.parse(stdout.trim()).ok, true);
+  });
+
+  it('8. distinguishes 1-char model-code changes, abstains on ambiguous sheets, and stamps rulePackVersion on exports', async () => {
+    const pyExe = await resolvePythonExecutable();
+    const pyDir = path.resolve(process.cwd(), 'python');
+    const pyScript = `
+import json, sys
+sys.path.insert(0, ${JSON.stringify(pyDir)})
+from discovery.classifiers import classify_sheet_category
+cat, conf, _ = classify_sheet_category("GENERAL", "", "Plan for hook at LMR", None)
+assert cat == "UNKNOWN_NEEDS_REVIEW" and conf <= 0.45
+print(json.dumps({"ok": True}))
+`;
+    const { stdout } = await execFileAsync(pyExe, ['-c', pyScript], { timeout: 30000 });
+    assert.strictEqual(JSON.parse(stdout.trim()).ok, true);
+
+    const mapping = baseMapping(['L1']);
+    mapping.sheetPairs.push({
+      pairId: 'pair-cop',
+      pairKind: 'EXACT_MATCH',
+      sheetCategory: 'COP_DRAWING',
+      label: 'S-1',
+      slPageNumbers: [4],
+      approvedPageNumbers: [4],
+      coveredElevators: ['L1'],
+      resolutionStatus: 'CONFIRMED',
+      notes: '',
+    });
+    const extraction = makeExtraction(
+      [
+        {
+          slot: 'slPdf',
+          pageNumber: 1,
+          sheetCategory: 'G_SHEET',
+          sheetCode: 'G-1',
+          extractionMethod: 'NATIVE_TEXT',
+          specParams: [
+            {
+              parameterName: 'Safety code',
+              canonicalKey: 'safety_code',
+              elevatorScope: ['L1'],
+              rawValue: 'EN81-20',
+              numericValue: null,
+              unit: null,
+              sourcePage: 1,
+              sourceRegion: 'SPEC_TABLE',
+              extractionMethod: 'NATIVE_TEXT',
+              confidence: 0.96,
+            },
+          ],
+          dimensionCallouts: [],
+          floorCharts: [],
+          digitalAnnotations: [],
+          warnings: [],
+        },
+        {
+          slot: 'slPdf',
+          pageNumber: 4,
+          sheetCategory: 'COP_DRAWING',
+          sheetCode: 'S-1',
+          extractionMethod: 'NATIVE_TEXT',
+          specParams: [
+            {
+              parameterName: '1 Display Model',
+              canonicalKey: 'item_1_display',
+              elevatorScope: ['L1'],
+              rawValue: 'KDS330',
+              numericValue: null,
+              unit: null,
+              sourcePage: 4,
+              sourceRegion: 'SPEC_TABLE',
+              extractionMethod: 'NATIVE_TEXT',
+              confidence: 0.95,
+            },
+          ],
+          dimensionCallouts: [],
+          floorCharts: [],
+          digitalAnnotations: [],
+          warnings: [],
+        },
+      ],
+      [
+        {
+          slot: 'approvedPdf',
+          pageNumber: 1,
+          sheetCategory: 'G_SHEET',
+          sheetCode: 'G-1',
+          extractionMethod: 'NATIVE_TEXT',
+          specParams: [
+            {
+              parameterName: 'Safety code',
+              canonicalKey: 'safety_code',
+              elevatorScope: ['L1'],
+              rawValue: 'EN81-50',
+              numericValue: null,
+              unit: null,
+              sourcePage: 1,
+              sourceRegion: 'SPEC_TABLE',
+              extractionMethod: 'NATIVE_TEXT',
+              confidence: 0.96,
+            },
+          ],
+          dimensionCallouts: [],
+          floorCharts: [],
+          digitalAnnotations: [],
+          warnings: [],
+        },
+        {
+          slot: 'approvedPdf',
+          pageNumber: 4,
+          sheetCategory: 'COP_DRAWING',
+          sheetCode: 'S-1',
+          extractionMethod: 'NATIVE_TEXT',
+          specParams: [
+            {
+              parameterName: '1 Display Model',
+              canonicalKey: 'item_1_display',
+              elevatorScope: ['L1'],
+              rawValue: 'KDS340',
+              numericValue: null,
+              unit: null,
+              sourcePage: 4,
+              sourceRegion: 'SPEC_TABLE',
+              extractionMethod: 'NATIVE_TEXT',
+              confidence: 0.95,
+            },
+          ],
+          dimensionCallouts: [],
+          floorCharts: [],
+          digitalAnnotations: [],
+          warnings: [],
+        },
+      ]
+    );
+
+    const res = runDeterministicComparison({
+      mapping,
+      extraction,
+      redlines: null,
+      slDiscovery: [
+        makeDisc(1, 'G_SHEET', { sheetCode: 'G-1', elevatorIds: ['L1'] }),
+        makeDisc(4, 'COP_DRAWING', { sheetCode: 'S-1', elevatorIds: ['L1'] }),
+      ],
+      approvedDiscovery: [
+        makeDisc(1, 'G_SHEET', { sheetCode: 'G-1', elevatorIds: ['L1'] }),
+        makeDisc(4, 'COP_DRAWING', { sheetCode: 'S-1', elevatorIds: ['L1'] }),
+      ],
+    });
+    assert.strictEqual(res.rulePackVersion, getRulePack().version);
+    const l1Rows = res.elevatorTables?.[0]?.rows ?? [];
+    assert.strictEqual(l1Rows.find((r) => r.parameterKey === 'safety_code')?.status, 'MISMATCH');
+    assert.strictEqual(l1Rows.find((r) => r.parameterKey === 'item_1_display')?.status, 'MISMATCH');
+
+    const now = new Date().toISOString();
+    const ws: GadProjectWorkspace = {
+      projectId: 'stress-export',
+      projectName: 'Stress Test',
+      towerOrScope: 'L1',
+      referenceNo: 'REF-1',
+      createdAt: now,
+      updatedAt: now,
+      stage: 'COMPARED',
+      files: {
+        slPdf: null,
+        approvedPdf: null,
+      },
+      ms2Verdict: res.ms2Verdict,
+      findingCounts: res.findingCounts,
+    };
+    const csv = buildGadChecklistCsv(ws, res);
+    assert.ok(csv.includes('RULE_PACK_VERSION'));
+    assert.ok(csv.includes(getRulePack().version));
+  });
+});

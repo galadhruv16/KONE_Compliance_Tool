@@ -1,4 +1,5 @@
 import json
+import logging
 import math
 import os
 import sys
@@ -14,7 +15,11 @@ if SCRIPT_DIR not in sys.path:
     sys.path.insert(0, SCRIPT_DIR)
 
 from pdf_utils import (
+    adaptive_foreground_mask,
+    assess_scan_quality,
+    create_rapidocr,
     deskew_bgr,
+    detect_cad_frame_and_title_block,
     render_page_bgr as _shared_render_page_bgr,
     rotate_bgr_clockwise,
     save_bgr_png,
@@ -23,6 +28,23 @@ from pdf_utils import (
 
 MAX_WORK_DIM_PX = 1100
 MAX_THUMB_DIM_PX = 340
+
+_CLS_ENGINE: Any = None
+_TRIAGE_OCR_ENGINE: Any = None
+
+
+def _get_cls_engine() -> Any:
+    global _CLS_ENGINE
+    if _CLS_ENGINE is None:
+        _CLS_ENGINE = create_rapidocr(use_det=False, use_cls=True, use_rec=False)
+    return _CLS_ENGINE
+
+
+def _get_triage_ocr_engine() -> Any:
+    global _TRIAGE_OCR_ENGINE
+    if _TRIAGE_OCR_ENGINE is None:
+        _TRIAGE_OCR_ENGINE = create_rapidocr()
+    return _TRIAGE_OCR_ENGINE
 
 
 def render_page_bgr(page: fitz.Page, max_dim: int = MAX_WORK_DIM_PX) -> np.ndarray:
@@ -46,12 +68,69 @@ def save_thumbnail(
     return save_bgr_png(thumb, out_path)
 
 
-def detect_coarse_rotation_deg(gray: np.ndarray, pdf_rotation_deg: int) -> Tuple[int, List[str]]:
+def _extract_word_line_crops_bgr(gray_upright: np.ndarray, max_crops: int = 16) -> List[np.ndarray]:
+    """Extract up to `max_crops` horizontal word-line BGR patches for 0 vs 180 orientation voting."""
+    h, w = gray_upright.shape[:2]
+    y0, y1 = int(h * 0.025), int(h * 0.975)
+    x0, x1 = int(w * 0.025), int(w * 0.975)
+    inner = gray_upright[y0:y1, x0:x1]
+    if inner.size == 0:
+        return []
+
+    fg = adaptive_foreground_mask(inner)
+    num_labels, labels, stats, _ = cv2.connectedComponentsWithStats(fg, connectivity=8)
+    valid = (
+        (stats[1:, cv2.CC_STAT_WIDTH] >= 3)
+        & (stats[1:, cv2.CC_STAT_WIDTH] <= 65)
+        & (stats[1:, cv2.CC_STAT_HEIGHT] >= 3)
+        & (stats[1:, cv2.CC_STAT_HEIGHT] <= 65)
+        & (stats[1:, cv2.CC_STAT_AREA] >= 6)
+        & (stats[1:, cv2.CC_STAT_AREA] <= 1200)
+    )
+    keep_lut = np.zeros(num_labels, dtype=np.uint8)
+    keep_lut[1:][valid] = 255
+    glyph_mask = keep_lut[labels]
+
+    horiz_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (15, 1))
+    h_merged = cv2.dilate(glyph_mask, horiz_kernel)
+    h_num, _, h_stats, _ = cv2.connectedComponentsWithStats(h_merged)
+
+    boxes: List[Tuple[int, int, int, int, int]] = []
+    ih, iw = inner.shape[:2]
+    for i in range(1, h_num):
+        bx = int(h_stats[i, cv2.CC_STAT_LEFT])
+        by = int(h_stats[i, cv2.CC_STAT_TOP])
+        bw = int(h_stats[i, cv2.CC_STAT_WIDTH])
+        bh = int(h_stats[i, cv2.CC_STAT_HEIGHT])
+        if bw >= 38 and bh >= 10 and (float(bw) / float(max(bh, 1))) >= 2.2:
+            if bw <= int(0.65 * iw) and bh <= int(0.12 * ih):
+                boxes.append((bw * bh, x0 + bx, y0 + by, bw, bh))
+
+    boxes.sort(key=lambda item: item[0], reverse=True)
+    crops: List[np.ndarray] = []
+    for _, rx, ry, rw, rh in boxes[:max_crops]:
+        px0 = max(0, rx - 4)
+        py0 = max(0, ry - 4)
+        px1 = min(w, rx + rw + 4)
+        py1 = min(h, ry + rh + 4)
+        patch = gray_upright[py0:py1, px0:px1]
+        if patch.size == 0:
+            continue
+        crops.append(cv2.cvtColor(patch, cv2.COLOR_GRAY2BGR))
+    return crops
+
+
+def detect_coarse_rotation_deg(
+    gray: np.ndarray,
+    pdf_rotation_deg: int,
+    is_raster_like: bool = False,
+    cls_engine: Any = None,
+) -> Tuple[int, List[str]]:
     """
     Detect whether a rendered page needs a 0/90/180/270 degree clockwise adjustment
-    to appear upright. Merges glyph-sized blobs horizontally vs vertically and
-    measures elongated word-line span lengths so tall CAD vertical shaft lines
-    never trigger false 90-degree flips.
+    to appear upright. Resolves axis orientation first via elongated word-line span,
+    then checks 4-way polarity (0 vs 180 and 90 vs 270) via title-block corner density
+    and RapidOCR Cls text orientation voting.
     """
     h, w = gray.shape[:2]
     reasons: List[str] = []
@@ -62,10 +141,9 @@ def detect_coarse_rotation_deg(gray: np.ndarray, pdf_rotation_deg: int) -> Tuple
     if crop.size == 0:
         return 0, reasons
 
-    _, fg = cv2.threshold(crop, 205, 255, cv2.THRESH_BINARY_INV)
+    fg = adaptive_foreground_mask(crop)
     num_labels, labels, stats, _ = cv2.connectedComponentsWithStats(fg, connectivity=8)
 
-    # Ignore background (0), giant border frames, shaft lines, and tiny noise specks
     valid = (
         (stats[1:, cv2.CC_STAT_WIDTH] >= 3)
         & (stats[1:, cv2.CC_STAT_WIDTH] <= 65)
@@ -79,7 +157,6 @@ def detect_coarse_rotation_deg(gray: np.ndarray, pdf_rotation_deg: int) -> Tuple
     keep_lut[1:][valid] = 255
     glyph_mask = keep_lut[labels]
 
-    # Merge glyphs horizontally vs vertically and measure total span of true word chains (>= 2.5x aspect)
     horiz_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (13, 1))
     vert_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (1, 13))
     h_merged = cv2.dilate(glyph_mask, horiz_kernel)
@@ -102,25 +179,59 @@ def detect_coarse_rotation_deg(gray: np.ndarray, pdf_rotation_deg: int) -> Tuple
     )
 
     is_portrait_canvas = h > w * 1.05
+    is_vertical_axis = (
+        (pdf_rotation_deg in (90, 270) and is_portrait_canvas and v_span > max(120, h_span * 1.25))
+        or (glyph_count >= 12 and v_span > max(150, h_span * 1.30))
+    )
 
-    if pdf_rotation_deg in (90, 270) and is_portrait_canvas:
-        fix = (360 - pdf_rotation_deg) % 360
-        if v_span > max(120, h_span * 1.25):
+    if is_vertical_axis:
+        cand_deg = 270 if pdf_rotation_deg == 0 else ((360 - pdf_rotation_deg) % 360 or 270)
+        if pdf_rotation_deg in (90, 270) and is_portrait_canvas and cand_deg == (360 - pdf_rotation_deg) % 360:
             reasons.append(f"Sideways PDF rotation metadata ({pdf_rotation_deg}°) restored upright")
-            return fix, reasons
+        else:
+            reasons.append(f"Vertical text flow detected; normalized {cand_deg}° clockwise")
+    else:
+        cand_deg = 0 if pdf_rotation_deg != 180 else 180
+        if cand_deg == 180:
+            reasons.append("PDF 180° inverted page flag normalized")
 
-    if glyph_count >= 12 and v_span > max(180, h_span * 1.35):
-        suggested = 270 if pdf_rotation_deg == 0 else (360 - pdf_rotation_deg) % 360
-        if suggested == 0:
-            suggested = 270
-        reasons.append(f"Vertical text flow detected; normalized {suggested}° clockwise")
-        return suggested, reasons
+    if is_raster_like or pdf_rotation_deg != 0:
+        upright_cand = rotate_bgr_clockwise(gray, cand_deg)
+        uh, uw = upright_cand.shape[:2]
+        fg_up = adaptive_foreground_mask(upright_cand)
+        br_roi = fg_up[int(uh * 0.78) :, int(uw * 0.65) :]
+        tl_roi = fg_up[: int(uh * 0.22), : int(uw * 0.35)]
+        br_density = float(np.mean(br_roi > 0)) if br_roi.size > 0 else 0.0
+        tl_density = float(np.mean(tl_roi > 0)) if tl_roi.size > 0 else 0.0
 
-    if pdf_rotation_deg == 180:
-        reasons.append("PDF 180° inverted page flag normalized")
-        return 180, reasons
+        crops_bgr = _extract_word_line_crops_bgr(upright_cand, max_crops=16)
+        cls_0_votes = 0
+        cls_180_votes = 0
+        if crops_bgr:
+            engine = cls_engine if cls_engine is not None else _get_cls_engine()
+            for crop_bgr in crops_bgr:
+                out = engine(crop_bgr)
+                cls_res = getattr(out, "cls_res", None)
+                if not cls_res:
+                    continue
+                label = str(cls_res[0][0]).strip()
+                score = float(cls_res[0][1])
+                if score < 0.60:
+                    continue
+                if label == "180":
+                    cls_180_votes += 1
+                elif label == "0":
+                    cls_0_votes += 1
 
-    return 0, reasons
+        valid_cls_votes = cls_0_votes + cls_180_votes
+        if valid_cls_votes > 0 and (
+            cls_180_votes >= max(2, int(0.65 * valid_cls_votes))
+            or (cls_180_votes > cls_0_votes and tl_density >= max(0.002, br_density * 1.4))
+        ):
+            cand_deg = (cand_deg + 180) % 360
+            reasons.append("Text-orientation classifier detected 180° inversion; flipped upright")
+
+    return cand_deg, reasons
 
 
 def detect_fine_skew_deg(gray_upright: np.ndarray, is_raster_like: bool) -> float:
@@ -210,18 +321,21 @@ def classify_page_type(
     h, w = bgr_upright.shape[:2]
     gray = cv2.cvtColor(bgr_upright, cv2.COLOR_BGR2GRAY)
     inner = gray[int(h * 0.02) : int(h * 0.98), int(w * 0.02) : int(w * 0.98)]
-    ink_ratio = float(np.mean(inner < 215)) if inner.size > 0 else 0.0
+    ink_ratio = float(np.mean(adaptive_foreground_mask(inner) > 0)) if inner.size > 0 else 0.0
 
     if ink_ratio < 0.004 and vector_path_count < 30:
         reasons.append("Blank or near-empty separator page")
         return "ADMIN_NON_DRAWING", True, 0.96, reasons
 
-    # Strong CAD indicator (vector stroke paths or CAD sheet header strings)
     cad_keywords = (
         "general arrangement",
         "general drawing",
         "installation layout",
         "floor chart",
+        "technical specification",
+        "car interior",
+        "cop drawing",
+        "landing drawing",
         "hoistway",
         "machine room",
         "pit depth",
@@ -229,6 +343,7 @@ def classify_page_type(
         "car dimensions",
         "layout for builder",
         "sl drawing",
+        "equipment number",
     )
     has_cad_text = any(kw in text_lower for kw in cad_keywords)
     admin_keywords = (
@@ -239,6 +354,9 @@ def classify_page_type(
         "warm regards",
         "sent:",
         "subject:",
+        "from:",
+        "invoice",
+        "covering letter",
     )
     has_admin_text = any(kw in text_lower for kw in admin_keywords)
 
@@ -250,7 +368,6 @@ def classify_page_type(
         reasons.append("Verified engineering drawing structure / CAD vector density")
         return "CAD_DRAWING", False, 0.95, reasons
 
-    # Visual image/geometry checks for pure scanned pages or visual finish slides
     hsv = cv2.cvtColor(bgr_upright, cv2.COLOR_BGR2HSV)
     saturated_ratio = float(np.mean((hsv[:, :, 1] > 65) & (hsv[:, :, 2] < 245)))
 
@@ -270,29 +387,50 @@ def classify_page_type(
         reasons.append("High color photo coverage (finishes or visual presentation sheet)")
         return "FINISHES_OR_SUPPLEMENTAL", False, 0.84, reasons
 
-    max_pt = max(width_pt, height_pt)
-    min_pt = min(width_pt, height_pt)
-    is_a4_or_smaller_scan = max_pt <= 860.0 and min_pt <= 620.0
-
-    # A4 (595x842pt) raster scans without CAD text/vectors match office emails & SDS cover forms;
-    # genuine KONE GAD sheets arrive on A3/A1 paper (~1190x842 or 2384x1684) or vector viewports.
-    if is_a4_or_smaller_scan and image_count >= 1 and text_char_count < 50:
-        reasons.append("A4 raster form/email size without CAD drawing vector geometry")
-        return "ADMIN_NON_DRAWING", True, 0.88, reasons
-
-    # Larger scanned sheets or engineering landscape/wide layouts
+    has_cad_frame, has_tb_grid = detect_cad_frame_and_title_block(gray)
     aspect_ratio = float(w) / float(max(h, 1))
-    if not is_a4_or_smaller_scan and (long_line_count >= 4 or aspect_ratio >= 1.15):
-        reasons.append("Large-format engineering sheet (A3/A1 CAD scan)")
+
+    if image_count >= 1 and text_char_count < 50 and vector_path_count < 400:
+        if has_cad_frame or has_tb_grid:
+            reasons.append("Detected CAD border frame / title-block grid")
+            return "CAD_DRAWING", False, 0.90, reasons
+
+        ocr_eng = _get_triage_ocr_engine()
+        top_roi = bgr_upright[: max(1, int(h * 0.45)), :]
+        bot_roi = bgr_upright[int(h * 0.75) :, :]
+        ocr_chunks: List[str] = []
+        for roi in (top_roi, bot_roi):
+            if roi.size == 0:
+                continue
+            rh, rw = roi.shape[:2]
+            if rw > 1000:
+                scale = 1000.0 / float(rw)
+                roi = cv2.resize(roi, (1000, max(1, int(round(rh * scale)))), interpolation=cv2.INTER_AREA)
+            out = ocr_eng(roi)
+            txts = getattr(out, "txts", None)
+            if txts:
+                ocr_chunks.extend(str(t) for t in txts if str(t).strip())
+        ocr_text_lower = " ".join(ocr_chunks).lower()
+
+        if any(kw in ocr_text_lower for kw in cad_keywords):
+            reasons.append("Fast scan OCR matched CAD drawing header keywords")
+            return "CAD_DRAWING", False, 0.88, reasons
+        if any(kw in ocr_text_lower for kw in admin_keywords):
+            reasons.append("Fast scan OCR matched administrative submittal/email keywords")
+            return "ADMIN_NON_DRAWING", True, 0.90, reasons
+        if aspect_ratio < 0.85 and long_line_count < 4:
+            reasons.append("Portrait scan without CAD border frame or engineering keywords")
+            return "ADMIN_NON_DRAWING", True, 0.74, reasons
+        reasons.append("Defaulted scanned sheet to active drawing pending mapping verification")
+        return "CAD_DRAWING", False, 0.72, reasons
+
+    if aspect_ratio >= 1.15 or long_line_count >= 4 or has_cad_frame or has_tb_grid:
+        reasons.append("Engineering layout sheet geometry")
         return "CAD_DRAWING", False, 0.88, reasons
 
     if aspect_ratio < 0.85 and long_line_count < 5:
         reasons.append("Portrait form/email layout without outer CAD drawing border frame")
         return "ADMIN_NON_DRAWING", True, 0.84, reasons
-
-    if image_count >= 1 and text_char_count == 0 and long_line_count <= 2:
-        reasons.append("Scanned form/letter page without engineering drawing frame")
-        return "ADMIN_NON_DRAWING", True, 0.78, reasons
 
     reasons.append("Defaulted to active drawing sheet pending mapping verification")
     return "CAD_DRAWING", False, 0.72, reasons
@@ -319,18 +457,42 @@ def triage_pdf(pdf_path: Path, norm_thumbs_dir: Path) -> Dict[str, Any]:
             vector_paths = len(page.get_drawings())
             image_count = len(page.get_images(full=False))
             is_raster_like = text_chars < 60 or image_count >= 1
+            is_scan_raster = image_count >= 1 or (text_chars < 60 and vector_paths < 400)
+            embedded_max_px: Optional[int] = None
+            if image_count >= 1:
+                try:
+                    img_infos = page.get_image_info(xrefs=False)
+                    dims = [
+                        max(int(info.get("width", 0)), int(info.get("height", 0)))
+                        for info in img_infos
+                    ]
+                    if dims and max(dims) > 0:
+                        embedded_max_px = max(dims)
+                except Exception:
+                    embedded_max_px = None
 
             bgr_raw = render_page_bgr(page, MAX_WORK_DIM_PX)
             gray_raw = cv2.cvtColor(bgr_raw, cv2.COLOR_BGR2GRAY)
 
-            rot_fix_deg, rot_reasons = detect_coarse_rotation_deg(gray_raw, pdf_rot)
+            rot_fix_deg, rot_reasons = detect_coarse_rotation_deg(
+                gray_raw, pdf_rot, is_raster_like=is_raster_like
+            )
             bgr_rot = rotate_bgr_clockwise(bgr_raw, rot_fix_deg)
             gray_rot = cv2.cvtColor(bgr_rot, cv2.COLOR_BGR2GRAY)
 
             skew_deg = detect_fine_skew_deg(gray_rot, is_raster_like)
             bgr_norm = deskew_bgr(bgr_rot, skew_deg)
+            gray_norm = cv2.cvtColor(bgr_norm, cv2.COLOR_BGR2GRAY)
             if abs(skew_deg) >= 0.45:
                 rot_reasons.append(f"Deskewed {skew_deg:+.2f}°")
+
+            scan_quality = assess_scan_quality(
+                gray_norm,
+                float(page.rect.width),
+                float(page.rect.height),
+                is_scan_raster,
+                embedded_max_px=embedded_max_px,
+            )
 
             norm_thumb_name = f"page_{idx + 1:04d}.png"
             save_thumbnail(bgr_norm, norm_thumbs_dir / norm_thumb_name)
@@ -359,6 +521,7 @@ def triage_pdf(pdf_path: Path, norm_thumbs_dir: Path) -> Dict[str, Any]:
                     "confidence": round(confidence, 2),
                     "reasons": all_reasons,
                     "normThumbFilename": norm_thumb_name,
+                    "scanQuality": scan_quality,
                 }
             )
 

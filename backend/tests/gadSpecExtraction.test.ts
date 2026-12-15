@@ -23,6 +23,7 @@ import {
   SpecExtractionInput,
   SpecExtractionWorker,
 } from '../src/services/gads/specExtraction.service.js';
+import { resolvePythonExecutable } from '../src/services/gads/pythonWorker.js';
 import { GadWorkspaceStore } from '../src/services/gads/workspace.store.js';
 import { GadPageDiscovery, GadPageTriageState, GadSheetCategory } from '../src/types/gad.js';
 
@@ -627,7 +628,7 @@ eq_map = {s["canonicalKey"]: s["numericValue"] for s in b_eq_params}
 assert eq_map.get("b_equip_count_lcs") == 2.0 and eq_map.get("b_equip_count_hli") == 1.0 and eq_map.get("b_equip_count_frd") == 1.0, b_eq_params
 assert len(b_eq_inv) == 3, b_eq_inv
 
-# 5. Floor-chart fixture normalization ("HL-H", "LCSS", clipped "-7;9-51", "10152") + bottom Floor NO=1 recovery
+# 5. Floor-chart fixture normalization ("HL-H", "LCSS", clipped "-7;9-51", "52") + bottom Floor NO=1 recovery
 fc_toks = [
     se.SpatialToken(0.30, 0.05, 0.32, 0.06, "Floor NO", "RAPIDOCR_CROP"),
     se.SpatialToken(0.36, 0.05, 0.39, 0.06, "Floor Mark", "RAPIDOCR_CROP"),
@@ -639,7 +640,7 @@ fc_toks = [
     se.SpatialToken(0.10, 0.16, 0.14, 0.17, "HL-H", "RAPIDOCR_CROP"),
     se.SpatialToken(0.18, 0.16, 0.21, 0.17, "1-7;9-51", "RAPIDOCR_CROP"),
     se.SpatialToken(0.10, 0.18, 0.14, 0.19, "HU-H", "RAPIDOCR_CROP"),
-    se.SpatialToken(0.18, 0.18, 0.21, 0.19, "10152", "RAPIDOCR_CROP"),
+    se.SpatialToken(0.18, 0.18, 0.21, 0.19, "52", "RAPIDOCR_CROP"),
     se.SpatialToken(0.30, 0.20, 0.32, 0.21, "53", "RAPIDOCR_CROP"),
     se.SpatialToken(0.36, 0.20, 0.39, 0.21, "52", "RAPIDOCR_CROP"),
     se.SpatialToken(0.30, 0.212, 0.32, 0.222, "3", "RAPIDOCR_CROP"),
@@ -1531,5 +1532,246 @@ describe('GAD-F7 Extraction Gate & REST API (/api/v1/gads/projects/:id/extract)'
     assert.strictEqual(timeoutRes.body.error.code, 'GAD_EXTRACTION_TIMEOUT');
     assert.strictEqual(typeof timeoutRes.body.error.message, 'string');
     assert.strictEqual(timeoutRes.body.error.correlationId, 'req-timeout-504-test');
+  });
+
+  it('GH-6 localizes shifted G-sheet spec grids, detects shifted title blocks, and runs 2x2 tiled dual-orientation OCR', async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'kone-gh6-grid-'));
+    try {
+      const pyExe = await resolvePythonExecutable();
+      const pyDir = path.resolve(process.cwd(), 'python');
+      const gPdfPath = path.join(tmpDir, 'right_shifted_g.pdf');
+      const iPdfPath = path.join(tmpDir, 'tiled_i_sheet.pdf');
+
+      const script = `
+import json, sys
+import fitz
+import numpy as np
+
+sys.path.insert(0, ${JSON.stringify(pyDir)})
+import spec_extractor as se
+from extractors.table_grid import extract_raster_table_cells, extract_vector_table_cells, find_spec_table_grid
+from extractors.tokens import ocr_bgr_tiled_dual_orientation
+
+W, H = 1190, 842
+
+# 1. Right-shifted G-Sheet table (x=0.54..0.94, y=0.14..0.44) + shifted title block (x=0.55..0.92, y=0.72..0.92)
+doc = fitz.open()
+pg = doc.new_page(width=W, height=H)
+col_xs = [0.54 * W, 0.78 * W, 0.94 * W]
+row_ys = [0.14 * H, 0.19 * H, 0.24 * H, 0.29 * H, 0.34 * H, 0.39 * H, 0.44 * H]
+shape = pg.new_shape()
+for y in row_ys:
+    shape.draw_line((col_xs[0], y), (col_xs[-1], y))
+for x in col_xs:
+    shape.draw_line((x, row_ys[0]), (x, row_ys[-1]))
+# Shifted bottom-right title block grid
+tb_xs = [0.55 * W, 0.74 * W, 0.92 * W]
+tb_ys = [0.72 * H, 0.79 * H, 0.86 * H, 0.92 * H]
+for y in tb_ys:
+    shape.draw_line((tb_xs[0], y), (tb_xs[-1], y))
+for x in tb_xs:
+    shape.draw_line((x, tb_ys[0]), (x, tb_ys[-1]))
+shape.finish(color=(0, 0, 0), width=1.2)
+shape.commit()
+
+rows_text = [
+    ("Equipment Number", "P1"),
+    ("Rated load", "1000 kg"),
+    ("Rated speed", "1.75 m/s"),
+    ("Travel", "36000 mm"),
+    ("Stops", "12"),
+    ("Suspension", "2:1"),
+]
+for idx, (lbl, val) in enumerate(rows_text):
+    y_txt = row_ys[idx] + 24
+    pg.insert_text((col_xs[0] + 10, y_txt), lbl, fontsize=11)
+    pg.insert_text((col_xs[1] + 14, y_txt), val, fontsize=11)
+pg.insert_text((tb_xs[0] + 10, tb_ys[0] + 25), "GENERAL DRAWING", fontsize=11)
+pg.insert_text((tb_xs[1] + 10, tb_ys[1] + 25), "PRJ-99-G-1", fontsize=11)
+
+# Verify vector title block + vector spec grid before rasterizing
+vec_info = extract_vector_table_cells(pg, 0)
+assert vec_info["titleBlockBbox"] is not None, vec_info
+tbx0, tby0, tbx1, tby1 = vec_info["titleBlockBbox"]
+assert 0.50 <= tbx0 <= 0.60 and 0.68 <= tby0 <= 0.76, vec_info["titleBlockBbox"]
+
+pix = pg.get_pixmap(matrix=fitz.Matrix(2.0, 2.0), alpha=False)
+g_scan = fitz.open()
+g_spg = g_scan.new_page(width=W, height=H)
+g_spg.insert_image(g_spg.rect, pixmap=pix)
+g_scan.save(${JSON.stringify(gPdfPath)})
+g_scan.close()
+doc.close()
+
+# Test raster grid localization + end-to-end extraction on rasterized shifted G-Sheet
+g_check = fitz.open(${JSON.stringify(gPdfPath)})
+r_grid = find_spec_table_grid(g_check[0], 0, 0.0)
+assert r_grid is not None and r_grid["bbox"][0] >= 0.48, r_grid
+g_check.close()
+
+g_res = se.extract_project_specs({
+    "slPdfPath": ${JSON.stringify(gPdfPath)},
+    "approvedPdfPath": "",
+    "slPages": [{"pageNumber": 1, "sheetCategory": "G_SHEET", "sheetCode": "G-1", "rotationDeg": 0, "skewDeg": 0.0, "elevatorIds": ["P1"]}],
+    "approvedPages": [],
+})
+g_vals = {p["canonicalKey"]: p["numericValue"] for p in g_res["slPages"][0]["specParams"]}
+assert g_vals.get("rated_load") == 1000.0, g_vals
+assert g_vals.get("rated_speed") == 1.75, g_vals
+assert g_vals.get("travel") == 36000.0, g_vals
+
+# 2. Tiled dual-orientation OCR near center seam on raster I-Sheet
+idoc = fitz.open()
+ipg = idoc.new_page(width=W, height=H)
+ipg.insert_text((0.49 * W, 0.30 * H), "SH 6200", fontsize=14)
+ipg.insert_text((0.28 * W, 0.51 * H), "4550 PH", fontsize=14, rotate=90)
+ipg.insert_text((0.68 * W, 0.51 * H), "2600 CH", fontsize=14, rotate=90)
+ipix = ipg.get_pixmap(matrix=fitz.Matrix(2.0, 2.0), alpha=False)
+iscan = fitz.open()
+ispg = iscan.new_page(width=W, height=H)
+ispg.insert_image(ispg.rect, pixmap=ipix)
+iscan.save(${JSON.stringify(iPdfPath)})
+iscan.close()
+idoc.close()
+
+i_res = se.extract_project_specs({
+    "slPdfPath": ${JSON.stringify(iPdfPath)},
+    "approvedPdfPath": "",
+    "slPages": [{"pageNumber": 1, "sheetCategory": "I_SHEET", "sheetCode": "I-1", "rotationDeg": 0, "skewDeg": 0.0, "elevatorIds": ["P1"]}],
+    "approvedPages": [],
+})
+idims = {d["canonicalKey"]: d["numericValue"] for d in i_res["slPages"][0]["dimensionCallouts"]}
+assert idims.get("shaft_headroom_sh") == 6200.0, idims
+assert idims.get("pit_depth_ph") == 4550.0, idims
+assert idims.get("car_height_ch") == 2600.0, idims
+
+# Verify seam deduplication does not emit duplicate SH callouts
+sh_count = sum(1 for d in i_res["slPages"][0]["dimensionCallouts"] if d["canonicalKey"] == "shaft_headroom_sh")
+assert sh_count == 1, i_res["slPages"][0]["dimensionCallouts"]
+print(json.dumps({"ok": True, "g_vals": g_vals, "idims": idims}))
+`;
+
+      const { stdout } = await execFileAsync(pyExe, ['-c', script], { timeout: 90000 });
+      const parsed = JSON.parse(stdout.trim());
+      assert.strictEqual(parsed.ok, true);
+    } finally {
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('GH-7 enforces view-cluster lift scoping, DBG safety checks, shifted item matching, and MAD floor-chart outlier verification', async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'kone-gh7-views-mad-'));
+    try {
+      const pyExe = await resolvePythonExecutable();
+      const pyDir = path.resolve(process.cwd(), 'python');
+      const script = `
+import json, sys
+import fitz
+
+sys.path.insert(0, ${JSON.stringify(pyDir)})
+import extractors.callouts_and_msl as cm
+import extractors.floor_chart as fc_mod
+from extractors.tokens import SpatialToken
+
+# 1. Multi-view proximity clustering (side-by-side L1 left vs L2 right, dy = 0.24 > 0.16)
+view_toks = [
+    SpatialToken(0.18, 0.12, 0.36, 0.14, "CAR AND SHAFT PLAN FOR ELEVATOR(S): L1", "RAPIDOCR_CROP"),
+    SpatialToken(0.72, 0.12, 0.90, 0.14, "CAR AND SHAFT PLAN FOR ELEVATOR(S): L2", "RAPIDOCR_CROP"),
+    SpatialToken(0.20, 0.36, 0.26, 0.38, "2800 WW", "RAPIDOCR_CROP"),
+    SpatialToken(0.74, 0.36, 0.80, 0.38, "2950 WW", "RAPIDOCR_CROP"),
+]
+clusters = cm.detect_drawing_view_clusters(view_toks)
+assert len(clusters) == 2, clusters
+multi_callouts = cm.extract_dimension_and_hardware_callouts(view_toks, 1, ["L1", "L2"], "RAPIDOCR_CROP", "I_SHEET")
+ww_by_scope = {tuple(c["elevatorScope"]): c["numericValue"] for c in multi_callouts if c["canonicalKey"] == "shaft_width_ww"}
+assert ww_by_scope.get(("L1",)) == 2800.0, ww_by_scope
+assert ww_by_scope.get(("L2",)) == 2950.0, ww_by_scope
+
+# 2. Single ambiguous DBG without Car/CWT label or BB reference -> NEEDS_VERIFICATION
+single_dbg = cm.extract_dimension_and_hardware_callouts(
+    [SpatialToken(0.45, 0.40, 0.52, 0.42, "1830 DBG", "RAPIDOCR_CROP")],
+    2,
+    ["L1"],
+    "RAPIDOCR_CROP",
+    "I_SHEET",
+)
+assert len(single_dbg) == 1 and single_dbg[0]["canonicalKey"] == "car_dbg", single_dbg
+assert single_dbg[0]["verificationStatus"] == "NEEDS_VERIFICATION", single_dbg
+assert "without Car/CWT label or BB reference" in (single_dbg[0].get("verificationNote") or ""), single_dbg
+
+# 3. Relational sanity check: Car DBG <= CWT DBG flags BOTH NEEDS_VERIFICATION without dropping
+doc = fitz.open()
+pg = doc.new_page(width=1190, height=842)
+bad_dbg_toks = [
+    SpatialToken(0.40, 0.30, 0.46, 0.32, "CAR 1800 DBG", "RAPIDOCR_CROP"),
+    SpatialToken(0.40, 0.45, 0.46, 0.47, "CWT 1850 DBG", "RAPIDOCR_CROP"),
+    SpatialToken(0.40, 0.25, 0.46, 0.27, "1650 BB", "RAPIDOCR_CROP"),
+]
+cands = cm.extract_dimension_and_hardware_callouts(bad_dbg_toks, 2, ["L1"], "RAPIDOCR_CROP", "I_SHEET")
+# Disable OCR recrop side-effects for pure relational check
+verified_bad = cm.verify_and_recover_page_dimensions(pg, bad_dbg_toks, cands, 2, ["L1"], 0, 0.0, None, "RAPIDOCR_CROP", "I_SHEET")
+car_dbg_row = next((c for c in verified_bad if c["canonicalKey"] == "car_dbg"), None)
+cwt_dbg_row = next((c for c in verified_bad if c["canonicalKey"] == "cwt_dbg"), None)
+assert car_dbg_row is not None and cwt_dbg_row is not None, verified_bad
+assert car_dbg_row["verificationStatus"] == "NEEDS_VERIFICATION", car_dbg_row
+assert cwt_dbg_row["verificationStatus"] == "NEEDS_VERIFICATION", cwt_dbg_row
+assert "Car DBG <= CWT DBG" in (car_dbg_row.get("verificationNote") or ""), car_dbg_row
+
+# 4. Shifted DESCRIPTION OF ITEMS numbering
+assert cm.match_desc_item_row("7 Top Panel")[0] == "item_6_top_panel"
+assert cm.match_desc_item_row("12 Handrail")[0] == "item_9_handrail"
+
+# 5. Floor-chart sample hack removal ("10152") + MAD confidence outlier verification
+assert fc_mod.expand_floor_range_tokens("10152") == ["10152"]
+
+fc_obj = {
+    "stops": [
+        {"floorNo": 5, "floorMark": "4", "floorDistanceMm": None},
+        {"floorNo": 4, "floorMark": "3", "floorDistanceMm": 5800},
+        {"floorNo": 3, "floorMark": "2", "floorDistanceMm": 3050},
+        {"floorNo": 2, "floorMark": "1", "floorDistanceMm": 3050},
+        {"floorNo": 1, "floorMark": "G", "floorDistanceMm": 3100},
+    ]
+}
+urows = [SpatialToken(0.3, 0.2 + i * 0.05, 0.32, 0.22 + i * 0.05, str(5 - i), "RAPIDOCR_CROP") for i in range(5)]
+
+orig_fc_recrop = fc_mod.recrop_verify_token
+# 5a: Genuine 5800 double-height floor confirmed at >= 0.90 confidence beats weaker close-to-median distractor
+fc_mod.recrop_verify_token = lambda *a, **kw: [
+    SpatialToken(0.4, 0.25, 0.44, 0.27, "3050", "RAPIDOCR_RECROP", confidence=0.72),
+    SpatialToken(0.4, 0.25, 0.44, 0.27, "5800", "RAPIDOCR_RECROP", confidence=0.96),
+]
+try:
+    fc_mod.verify_floor_chart_outliers(pg, fc_obj, urows, 0.42, 0, 0.0, None)
+    assert fc_obj["stops"][1]["floorDistanceMm"] == 5800, fc_obj["stops"][1]
+    assert fc_obj["stops"][1].get("distanceVerification") is None, fc_obj["stops"][1]
+    assert fc_obj["travelSumMm"] == 5800 + 3050 + 3050 + 3100, fc_obj
+
+    # 5b: Low-confidence (< 0.90) re-crop on outlier marks NEEDS_VERIFICATION
+    fc_obj_low = {
+        "stops": [
+            {"floorNo": 4, "floorMark": "3", "floorDistanceMm": None},
+            {"floorNo": 3, "floorMark": "2", "floorDistanceMm": 5900},
+            {"floorNo": 2, "floorMark": "1", "floorDistanceMm": 3050},
+            {"floorNo": 1, "floorMark": "G", "floorDistanceMm": 3050},
+        ]
+    }
+    fc_mod.recrop_verify_token = lambda *a, **kw: [
+        SpatialToken(0.4, 0.25, 0.44, 0.27, "5900", "RAPIDOCR_RECROP", confidence=0.81),
+    ]
+    fc_mod.verify_floor_chart_outliers(pg, fc_obj_low, urows[:4], 0.42, 0, 0.0, None)
+    assert fc_obj_low["stops"][1].get("distanceVerification") == "NEEDS_VERIFICATION", fc_obj_low["stops"][1]
+finally:
+    fc_mod.recrop_verify_token = orig_fc_recrop
+    doc.close()
+
+print(json.dumps({"ok": True}))
+`;
+      const { stdout } = await execFileAsync(pyExe, ['-c', script], { timeout: 60000 });
+      const parsed = JSON.parse(stdout.trim());
+      assert.strictEqual(parsed.ok, true);
+    } finally {
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    }
   });
 });

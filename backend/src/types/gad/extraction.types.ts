@@ -26,6 +26,7 @@ export interface GadSpecParamEntry {
   verificationStatus?: 'VERIFIED' | 'NEEDS_VERIFICATION';
   verificationNote?: string;
   alternateValues?: string[];
+  fallbackSource?: 'G_SHEET' | 'A_SHEET' | 'B_SHEET' | null;
 }
 
 export interface GadFloorStopRow {

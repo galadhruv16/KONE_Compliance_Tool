@@ -2,15 +2,14 @@ import json
 import logging
 import os
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Set
 
 os.environ.setdefault("OMP_NUM_THREADS", "2")
 
 import fitz  # PyMuPDF  # noqa: E402
 import numpy as np  # noqa: E402
 
-logging.getLogger("RapidOCR").setLevel(logging.ERROR)
-from rapidocr import RapidOCR  # noqa: E402
+from pdf_utils import create_rapidocr  # noqa: E402
 
 from discovery.classifiers import (
     classify_sheet_category,
@@ -19,6 +18,7 @@ from discovery.classifiers import (
     extract_revision_and_page_label,
 )
 from discovery.equipment import (
+    collect_trusted_slot_lift_vocab,
     extract_equipment_and_towers,
     extract_similar_to_and_exceptions,
 )
@@ -44,17 +44,20 @@ def discover_pages(spec_path: Path) -> Dict[str, Any]:
     except Exception:
         return {"ok": False, "code": "CORRUPT_PDF_FILE", "message": "Could not open PDF for sheet discovery."}
 
-    ocr_engine: Optional[RapidOCR] = None
+    ocr_engine: Optional[Any] = None
 
-    def get_ocr() -> RapidOCR:
+    def get_ocr() -> Any:
         nonlocal ocr_engine
         if ocr_engine is None:
-            ocr_engine = RapidOCR(params={"Global.use_cls": False, "Global.log_level": "error"})
+            ocr_engine = create_rapidocr(use_det=True, use_cls=False, use_rec=True)
         return ocr_engine
 
     try:
-        discovered: List[Dict[str, Any]] = []
+        pass1_records: List[Dict[str, Any]] = []
+        project_lift_vocab: Set[str] = set()
 
+        # Pass 1: Extract text/annotations, classify pages, and build the project-wide
+        # lift identifier vocabulary from trusted structural slots across all sheets.
         for pg_cfg in pages_spec:
             pg_num = int(pg_cfg["pageNumber"])
             rot_deg = int(pg_cfg.get("rotationDeg", 0))
@@ -151,17 +154,7 @@ def discover_pages(spec_path: Path) -> Dict[str, Any]:
                 top_joined,
                 "\n".join(body_lines),
             )
-            similar_rules, exceptions = extract_similar_to_and_exceptions(all_joined)
-            equipment_raw, tower_tags, elevator_ids, contract_elevator_ids = extract_equipment_and_towers(
-                tb_lines,
-                all_lines,
-                similar_rules,
-                source_filename,
-                sheet_category=sheet_cat,
-                panel_lines=panel_lines,
-                mid_lines=mid_lines,
-                top_lines=top_lines,
-            )
+            spec_hdr_lines: List[str] = []
             if sheet_cat == "G_SHEET" and not use_native_only:
                 engine = get_ocr()
                 bgr_norm = (
@@ -171,43 +164,105 @@ def discover_pages(spec_path: Path) -> Dict[str, Any]:
                 )
                 spec_hdr_crop = crop_norm_box(bgr_norm, (0.02, 0.048, 0.43, 0.095), 980)
                 spec_hdr_lines = ocr_crop(engine, spec_hdr_crop)
-                if spec_hdr_lines:
-                    equipment_raw2, tower_tags2, elevator_ids2, contract2 = extract_equipment_and_towers(
-                        tb_lines,
-                        spec_hdr_lines + all_lines,
-                        similar_rules,
-                        source_filename,
-                        sheet_category=sheet_cat,
-                        panel_lines=panel_lines,
-                        mid_lines=[],
-                        top_lines=spec_hdr_lines,
-                    )
-                    if elevator_ids2:
-                        equipment_raw = equipment_raw2 or equipment_raw
-                        tower_tags = tower_tags2
-                        elevator_ids = elevator_ids2
-                        if not contract_elevator_ids:
-                            contract_elevator_ids = contract2
-            rev_tag, sheet_page_label = extract_revision_and_page_label(tb_lines)
 
-            discovered.append(
+            prelim_similar_rules, _ = extract_similar_to_and_exceptions(all_joined)
+            project_lift_vocab.update(
+                collect_trusted_slot_lift_vocab(
+                    sheet_category=sheet_cat,
+                    title_block_lines=tb_lines,
+                    panel_lines=panel_lines,
+                    mid_lines=mid_lines,
+                    top_lines=top_lines,
+                    spec_hdr_lines=spec_hdr_lines,
+                    similar_rules=prelim_similar_rules,
+                )
+            )
+            pass1_records.append(
                 {
                     "pageNumber": pg_num,
                     "sheetCategory": sheet_cat,
                     "sheetCode": sheet_code,
                     "drawingNumber": drawing_no,
+                    "subViews": sub_views,
+                    "sourceMethod": source_method,
+                    "confidence": round(conf, 2),
+                    "reasons": reasons,
+                    "tb_lines": tb_lines,
+                    "top_lines": top_lines,
+                    "panel_lines": panel_lines,
+                    "mid_lines": mid_lines,
+                    "all_lines": all_lines,
+                    "all_joined": all_joined,
+                    "spec_hdr_lines": spec_hdr_lines,
+                }
+            )
+
+        # Pass 2: Resolve per-page lift ownership and Similar To rules using project_lift_vocab.
+        discovered: List[Dict[str, Any]] = []
+        vocab_arg: Optional[Set[str]] = project_lift_vocab if project_lift_vocab else None
+        for rec in pass1_records:
+            sheet_cat = rec["sheetCategory"]
+            tb_lines = rec["tb_lines"]
+            top_lines = rec["top_lines"]
+            panel_lines = rec["panel_lines"]
+            mid_lines = rec["mid_lines"]
+            all_lines = rec["all_lines"]
+            all_joined = rec["all_joined"]
+            spec_hdr_lines = rec["spec_hdr_lines"]
+
+            similar_rules, exceptions = extract_similar_to_and_exceptions(
+                all_joined,
+                project_lift_vocab=vocab_arg,
+            )
+            equipment_raw, tower_tags, elevator_ids, contract_elevator_ids = extract_equipment_and_towers(
+                tb_lines,
+                all_lines,
+                similar_rules,
+                source_filename,
+                sheet_category=sheet_cat,
+                panel_lines=panel_lines,
+                mid_lines=mid_lines,
+                top_lines=top_lines,
+                project_lift_vocab=vocab_arg,
+            )
+            if sheet_cat == "G_SHEET" and spec_hdr_lines:
+                equipment_raw2, tower_tags2, elevator_ids2, contract2 = extract_equipment_and_towers(
+                    tb_lines,
+                    spec_hdr_lines + all_lines,
+                    similar_rules,
+                    source_filename,
+                    sheet_category=sheet_cat,
+                    panel_lines=panel_lines,
+                    mid_lines=[],
+                    top_lines=spec_hdr_lines,
+                    project_lift_vocab=vocab_arg,
+                )
+                if elevator_ids2:
+                    equipment_raw = equipment_raw2 or equipment_raw
+                    tower_tags = tower_tags2
+                    elevator_ids = elevator_ids2
+                    if not contract_elevator_ids:
+                        contract_elevator_ids = contract2
+            rev_tag, sheet_page_label = extract_revision_and_page_label(tb_lines)
+
+            discovered.append(
+                {
+                    "pageNumber": rec["pageNumber"],
+                    "sheetCategory": sheet_cat,
+                    "sheetCode": rec["sheetCode"],
+                    "drawingNumber": rec["drawingNumber"],
                     "revisionTag": rev_tag,
                     "sheetPageLabel": sheet_page_label,
                     "towerOrGroupTags": tower_tags,
                     "equipmentRaw": equipment_raw,
                     "elevatorIds": elevator_ids,
                     "contractElevatorIds": contract_elevator_ids,
-                    "subViews": sub_views,
+                    "subViews": rec["subViews"],
                     "similarToRules": similar_rules,
                     "exceptionNotes": exceptions,
-                    "sourceMethod": source_method,
-                    "confidence": round(conf, 2),
-                    "reasons": reasons,
+                    "sourceMethod": rec["sourceMethod"],
+                    "confidence": rec["confidence"],
+                    "reasons": rec["reasons"],
                 }
             )
 

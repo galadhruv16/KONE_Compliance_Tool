@@ -5,6 +5,14 @@ import path from 'node:path';
 import { after, describe, it } from 'node:test';
 import request from 'supertest';
 import { createApp } from '../src/app.js';
+import { buildFloorDiffForLift } from '../src/services/gads/comparison/floorChartDiff.js';
+import { collectHierarchicalStructuralDimsForLift } from '../src/services/gads/comparison/specDiff.js';
+import {
+  areSpecValuesEquivalent,
+  areUnitsCompatible,
+  extractStrictAlphanumericCodes,
+  toCanonicalMetricValue,
+} from '../src/services/gads/comparison/specEquivalence.js';
 import { runDeterministicComparison } from '../src/services/gads/comparisonEngine.service.js';
 import { PageTriageWorker } from '../src/services/gads/pageTriage.service.js';
 import {
@@ -2090,7 +2098,15 @@ describe('GAD-F9 Fleet Normalization, 3-Layer Diff & MS2 Gate Engine', () => {
       approvedDiscovery: appDisc,
     });
 
-    assert.strictEqual(res.findings.length, 0);
+    // GH-2 (D.2): Priority 5 G_SHEET structural fallbacks (Approved DD and SL/Approved Travel)
+    // are tagged fallbackSource='G_SHEET' + NEEDS_VERIFICATION and block MS2 under REQUIRES_REVIEW
+    // instead of silently clearing as MATCH.
+    assert.strictEqual(res.ms2Verdict, 'REQUIRES_REVIEW');
+    assert.deepStrictEqual(
+      res.findings.map((f) => f.parameterKey).sort(),
+      ['car_depth_dd', 'travel']
+    );
+    assert.ok(res.findings.every((f) => f.classification === 'REQUIRES_ENGINEERING_REVIEW'));
     const tbl = res.elevatorTables?.[0];
     assert.ok(tbl);
     const ddRow = tbl.rows.find(
@@ -2102,11 +2118,13 @@ describe('GAD-F9 Fleet Normalization, 3-Layer Diff & MS2 Gate Engine', () => {
     const travelRow = tbl.rows.find(
       (r) => r.section === 'STRUCTURAL_DIM' && r.parameterKey === 'travel'
     );
-    assert.strictEqual(ddRow?.status, 'MATCH');
+    assert.strictEqual(ddRow?.status, 'VERIFY');
+    assert.strictEqual(ddRow?.fallbackSource, 'G_SHEET');
     assert.strictEqual(ddRow?.approvedSheetCode, 'G-1');
     assert.strictEqual(ddRow?.approvedValue, '1800 mm');
     assert.strictEqual(llRow?.status, 'MATCH');
-    assert.strictEqual(travelRow?.status, 'MATCH');
+    assert.strictEqual(travelRow?.status, 'VERIFY');
+    assert.strictEqual(travelRow?.fallbackSource, 'G_SHEET');
   });
 
   it('compares floors_stops slash pairs strictly (53/51 vs 53/52 -> MISMATCH; 53 / 52 vs 53/52 -> MATCH)', () => {
@@ -2396,6 +2414,401 @@ describe('GAD-F9 Fleet Normalization, 3-Layer Diff & MS2 Gate Engine', () => {
     );
     assert.ok(pe02Floors);
     assert.strictEqual(pe02Floors.classification, 'REQUIRES_ENGINEERING_REVIEW');
+  });
+
+  it('blocks MS2 when any G_SHEET_CORE or STRUCTURAL_DIM field is missing on one side (GH-2 D.1)', () => {
+    const slDisc: GadPageDiscovery[] = [
+      makeDiscoveryPage(1, 'G_SHEET', { sheetCode: 'G-1', elevatorIds: ['L1'] }),
+      makeDiscoveryPage(2, 'I_SHEET', { sheetCode: 'I-1', elevatorIds: ['L1'] }),
+    ];
+    const appDisc = slDisc;
+    const mapping: GadProjectMapping = {
+      version: 1,
+      locked: true,
+      generatedAt: new Date().toISOString(),
+      lockedAt: new Date().toISOString(),
+      elevators: [
+        { elevatorId: 'L1', inSl: true, inApproved: true, status: 'MATCHED', similarToElevatorId: null, notes: '' },
+      ],
+      sheetPairs: [
+        {
+          pairId: 'pair-g1',
+          pairKind: 'EXACT_MATCH',
+          sheetCategory: 'G_SHEET',
+          label: 'G-1',
+          slPageNumbers: [1],
+          approvedPageNumbers: [1],
+          coveredElevators: ['L1'],
+          resolutionStatus: 'CONFIRMED',
+          notes: '',
+        },
+        {
+          pairId: 'pair-i1',
+          pairKind: 'EXACT_MATCH',
+          sheetCategory: 'I_SHEET',
+          label: 'I-1',
+          slPageNumbers: [2],
+          approvedPageNumbers: [2],
+          coveredElevators: ['L1'],
+          resolutionStatus: 'CONFIRMED',
+          notes: '',
+        },
+      ],
+    };
+
+    const mkParam = (
+      canonicalKey: string,
+      parameterName: string,
+      rawValue: string,
+      numericValue: number | null,
+      unit: string | null,
+      sourcePage: number,
+      region: 'SPEC_TABLE' | 'DIMENSION_CALLOUT'
+    ) => ({
+      parameterName,
+      canonicalKey,
+      elevatorScope: ['L1'],
+      rawValue,
+      numericValue,
+      unit,
+      sourcePage,
+      sourceRegion: region,
+      extractionMethod: 'RAPIDOCR_CROP' as const,
+      confidence: 0.93,
+    });
+
+    const extraction: GadProjectExtractionData = {
+      version: 1,
+      mappingVersion: 1,
+      extractedAt: new Date().toISOString(),
+      slPages: [
+        {
+          slot: 'slPdf',
+          pageNumber: 1,
+          sheetCategory: 'G_SHEET',
+          sheetCode: 'G-1',
+          extractionMethod: 'NATIVE_TEXT',
+          // rated_load present on SL, missing on Approved
+          specParams: [mkParam('rated_load', 'Rated Load', '1600 kg', 1600, 'kg', 1, 'SPEC_TABLE')],
+          dimensionCallouts: [],
+          floorCharts: [],
+          digitalAnnotations: [],
+          warnings: [],
+        },
+        {
+          slot: 'slPdf',
+          pageNumber: 2,
+          sheetCategory: 'I_SHEET',
+          sheetCode: 'I-1',
+          extractionMethod: 'NATIVE_TEXT',
+          specParams: [],
+          // pit_depth_ph missing on SL, present on Approved
+          dimensionCallouts: [mkParam('shaft_width_ww', 'Shaft Width (WW)', '2500 WW', 2500, 'mm', 2, 'DIMENSION_CALLOUT')],
+          floorCharts: [],
+          digitalAnnotations: [],
+          warnings: [],
+        },
+      ],
+      approvedPages: [
+        {
+          slot: 'approvedPdf',
+          pageNumber: 1,
+          sheetCategory: 'G_SHEET',
+          sheetCode: 'G-1',
+          extractionMethod: 'RAPIDOCR_CROP',
+          specParams: [],
+          dimensionCallouts: [],
+          floorCharts: [],
+          digitalAnnotations: [],
+          warnings: [],
+        },
+        {
+          slot: 'approvedPdf',
+          pageNumber: 2,
+          sheetCategory: 'I_SHEET',
+          sheetCode: 'I-1',
+          extractionMethod: 'RAPIDOCR_CROP',
+          specParams: [],
+          dimensionCallouts: [
+            mkParam('shaft_width_ww', 'Shaft Width (WW)', '2500 WW', 2500, 'mm', 2, 'DIMENSION_CALLOUT'),
+            mkParam('pit_depth_ph', 'Pit Depth (PH)', '1900 PH', 1900, 'mm', 2, 'DIMENSION_CALLOUT'),
+          ],
+          floorCharts: [],
+          digitalAnnotations: [],
+          warnings: [],
+        },
+      ],
+      summary: {
+        extractedAt: new Date().toISOString(),
+        mappingVersion: 1,
+        slPagesExtracted: 2,
+        approvedPagesExtracted: 2,
+        specParamCount: 1,
+        dimensionCalloutCount: 3,
+        floorChartCount: 0,
+        digitalAnnotationCount: 0,
+      },
+    };
+
+    const res = runDeterministicComparison({
+      mapping,
+      extraction,
+      redlines: null,
+      slDiscovery: slDisc,
+      approvedDiscovery: appDisc,
+    });
+
+    assert.strictEqual(res.ms2Verdict, 'REQUIRES_REVIEW');
+    assert.strictEqual(res.findingCounts.requiresReview, 2);
+    const loadMissing = res.findings.find((f) => f.parameterKey === 'rated_load');
+    const phMissing = res.findings.find((f) => f.parameterKey === 'pit_depth_ph');
+    assert.ok(loadMissing && phMissing);
+    assert.strictEqual(loadMissing.classification, 'REQUIRES_ENGINEERING_REVIEW');
+    assert.strictEqual(phMissing.classification, 'REQUIRES_ENGINEERING_REVIEW');
+
+    const tbl = res.elevatorTables?.[0];
+    const loadRow = tbl?.rows.find((r) => r.parameterKey === 'rated_load');
+    const phRow = tbl?.rows.find((r) => r.parameterKey === 'pit_depth_ph');
+    assert.strictEqual(loadRow?.status, 'MISSING');
+    assert.strictEqual(loadRow?.linkedFindingId, loadMissing.findingId);
+    assert.strictEqual(phRow?.status, 'MISSING');
+    assert.strictEqual(phRow?.linkedFindingId, phMissing.findingId);
+  });
+
+  it('enforces metric unit conversion/compatibility and strict 1-character BOM code equivalence (GH-2 D.1 & D.4)', () => {
+    const mk = (rawValue: string, numericValue: number | null, unit: string | null) => ({
+      parameterName: 'Test',
+      canonicalKey: 'test',
+      elevatorScope: ['L1'],
+      rawValue,
+      numericValue,
+      unit,
+      sourcePage: 1,
+      sourceRegion: 'SPEC_TABLE' as const,
+      extractionMethod: 'NATIVE_TEXT' as const,
+      confidence: 0.95,
+    });
+
+    // Convertible metric pairs
+    assert.strictEqual(areUnitsCompatible('m', 'mm', 'travel'), true);
+    assert.deepStrictEqual(toCanonicalMetricValue(45.5, 'm', 'travel'), { value: 45500, unit: 'mm' });
+    assert.strictEqual(areSpecValuesEquivalent('travel', mk('45.5 m', 45.5, 'm'), mk('45500 mm', 45500, 'mm')), true);
+    assert.strictEqual(areSpecValuesEquivalent('rated_speed', mk('90 m/min', 90, 'm/min'), mk('1.5 m/s', 1.5, 'm/s')), true);
+    assert.strictEqual(areSpecValuesEquivalent('num_persons', mk('5', 5, null), mk('5 persons', 5, 'persons')), true);
+    assert.strictEqual(areSpecValuesEquivalent('car_width_bb', mk('2100 mm', 2100, 'mm'), mk('2100', 2100, null)), true);
+
+    // Ambiguous bare number vs mm on non-structural travel -> incompatible (false)
+    assert.strictEqual(areUnitsCompatible(null, 'mm', 'travel', 45), false);
+    assert.strictEqual(areSpecValuesEquivalent('travel', mk('45', 45, null), mk('45000 mm', 45000, 'mm')), false);
+
+    // Strict alphanumeric code extraction & 1-char delta protection
+    assert.deepStrictEqual(extractStrictAlphanumericCodes('BRUSHED STEEL ST-43 2100 MM'), ['ST43']);
+    assert.strictEqual(
+      areSpecValuesEquivalent(
+        'item_5_side_wall',
+        mk('Painted steel finish ST43', null, null),
+        mk('Painted steel finish ST44', null, null)
+      ),
+      false
+    );
+    assert.strictEqual(
+      areSpecValuesEquivalent(
+        'item_4_front_wall',
+        mk('Laminate CL82', null, null),
+        mk('Laminate CL88', null, null)
+      ),
+      false
+    );
+    assert.strictEqual(
+      areSpecValuesEquivalent(
+        'item_9_handrail',
+        mk('Handrail HR64 brushed', null, null),
+        mk('Handrail HR65 brushed', null, null)
+      ),
+      false
+    );
+    assert.strictEqual(
+      areSpecValuesEquivalent(
+        'item_3_car_door',
+        mk('Powder coated RAL7016', null, null),
+        mk('Powder coated RAL7015', null, null)
+      ),
+      false
+    );
+    assert.strictEqual(
+      areSpecValuesEquivalent(
+        'item_1_display',
+        mk('Signalization KDS330 dot matrix', null, null),
+        mk('Signalization KDS220 dot matrix', null, null)
+      ),
+      false
+    );
+  });
+
+  it('resolves conflicting I_SHEET values without G_SHEET tie-break bias and tags fallbackSource cleanly (GH-2 D.2)', () => {
+    const pages: GadPageExtractionData['slPages'] = [
+      {
+        slot: 'slPdf',
+        pageNumber: 1,
+        sheetCategory: 'G_SHEET',
+        sheetCode: 'G-1',
+        extractionMethod: 'NATIVE_TEXT',
+        specParams: [
+          {
+            parameterName: 'Car internal width',
+            canonicalKey: 'car_internal_width',
+            elevatorScope: ['L1'],
+            rawValue: '2200 mm',
+            numericValue: 2200,
+            unit: 'mm',
+            sourcePage: 1,
+            sourceRegion: 'SPEC_TABLE',
+            extractionMethod: 'NATIVE_TEXT',
+            confidence: 0.96,
+          },
+          {
+            parameterName: 'Car internal depth',
+            canonicalKey: 'car_internal_depth',
+            elevatorScope: ['L1'],
+            rawValue: '1600 mm',
+            numericValue: 1600,
+            unit: 'mm',
+            sourcePage: 1,
+            sourceRegion: 'SPEC_TABLE',
+            extractionMethod: 'NATIVE_TEXT',
+            confidence: 0.96,
+          },
+        ],
+        dimensionCallouts: [],
+        floorCharts: [],
+        digitalAnnotations: [],
+        warnings: [],
+      },
+      {
+        slot: 'slPdf',
+        pageNumber: 2,
+        sheetCategory: 'I_SHEET',
+        sheetCode: 'I-1',
+        extractionMethod: 'RAPIDOCR_CROP',
+        specParams: [],
+        dimensionCallouts: [
+          {
+            parameterName: 'Car Internal Width (BB)',
+            canonicalKey: 'car_width_bb',
+            elevatorScope: ['L1'],
+            rawValue: '2100 BB',
+            numericValue: 2100,
+            unit: 'mm',
+            sourcePage: 2,
+            sourceRegion: 'DIMENSION_CALLOUT',
+            extractionMethod: 'RAPIDOCR_CROP',
+            confidence: 0.95,
+          },
+          {
+            parameterName: 'Car Internal Width (BB)',
+            canonicalKey: 'car_width_bb',
+            elevatorScope: ['L1'],
+            rawValue: '2200 BB',
+            numericValue: 2200,
+            unit: 'mm',
+            sourcePage: 2,
+            sourceRegion: 'DIMENSION_CALLOUT',
+            extractionMethod: 'RAPIDOCR_CROP',
+            confidence: 0.88,
+          },
+        ],
+        floorCharts: [],
+        digitalAnnotations: [],
+        warnings: [],
+      },
+      {
+        slot: 'slPdf',
+        pageNumber: 3,
+        sheetCategory: 'LAYOUT_A_SHEET',
+        sheetCode: 'A-1',
+        extractionMethod: 'RAPIDOCR_CROP',
+        specParams: [],
+        dimensionCallouts: [
+          {
+            parameterName: 'Pit Depth (PH)',
+            canonicalKey: 'pit_depth_ph',
+            elevatorScope: ['L1'],
+            rawValue: '1850 PH',
+            numericValue: 1850,
+            unit: 'mm',
+            sourcePage: 3,
+            sourceRegion: 'DIMENSION_CALLOUT',
+            extractionMethod: 'RAPIDOCR_CROP',
+            confidence: 0.92,
+          },
+        ],
+        floorCharts: [],
+        digitalAnnotations: [],
+        warnings: [],
+      },
+    ];
+
+    const dims = collectHierarchicalStructuralDimsForLift(pages, 'L1', null);
+    const bb = dims.get('car_width_bb');
+    assert.ok(bb);
+    // Higher-confidence 2100 BB wins primary (NOT biased by G_SHEET 2200), AND flagged NEEDS_VERIFICATION
+    assert.strictEqual(bb.rawValue, '2100 BB');
+    assert.strictEqual(bb.verificationStatus, 'NEEDS_VERIFICATION');
+    assert.deepStrictEqual(bb.alternateValues, ['2200 BB']);
+    assert.ok(bb.verificationNote?.includes('Conflicting values detected on same sheet tier'));
+
+    const ph = dims.get('pit_depth_ph');
+    assert.ok(ph);
+    assert.strictEqual(ph.fallbackSource, 'A_SHEET');
+    assert.notStrictEqual(ph.verificationStatus, 'NEEDS_VERIFICATION');
+
+    const dd = dims.get('car_depth_dd');
+    assert.ok(dd);
+    assert.strictEqual(dd.fallbackSource, 'G_SHEET');
+    assert.strictEqual(dd.verificationStatus, 'NEEDS_VERIFICATION');
+  });
+
+  it('uses real sheetCode, catches missing/unverified distances, travel sum deltas, and G-sheet vs Floor Chart mismatches (GH-2 D.4)', () => {
+    const slChart = {
+      scheduleId: 'fc-sl',
+      elevatorIds: ['L1'],
+      sourcePage: 9,
+      totalRows: 2,
+      travelSumMm: 6200,
+      signalizationSeries: null,
+      fixtureBindings: [],
+      stops: [
+        { floorNo: 2, floorMark: '1', serviceSideA: 'X', serviceSideC: null, floorDistanceMm: 3100, cumulativeLevelMm: 6200, landingDevices: [] },
+        { floorNo: 1, floorMark: 'G', serviceSideA: 'X', serviceSideC: null, floorDistanceMm: 3100, cumulativeLevelMm: 3100, landingDevices: [] },
+      ],
+      extractionMethod: 'NATIVE_TEXT' as const,
+      confidence: 0.94,
+    };
+    const appChart = {
+      ...slChart,
+      scheduleId: 'fc-app',
+      sourcePage: 10,
+      travelSumMm: 6500,
+      stops: [
+        { floorNo: 2, floorMark: '1', serviceSideA: 'X', serviceSideC: null, floorDistanceMm: null, cumulativeLevelMm: 6500, landingDevices: [], distanceVerification: 'NEEDS_VERIFICATION' as const },
+        { floorNo: 1, floorMark: 'G', serviceSideA: 'X', serviceSideC: null, floorDistanceMm: 3100, cumulativeLevelMm: 3100, landingDevices: [] },
+      ],
+    };
+
+    const res = buildFloorDiffForLift('L1', slChart, appChart, {
+      slSheetCode: 'B-8',
+      appSheetCode: 'B-9',
+      gSheetTravelMmSl: 7000,
+      gSheetTravelMmApproved: 6500,
+      gSheetStopsSl: 3,
+      gSheetStopsApproved: 2,
+    });
+
+    assert.ok(res.findings.every((f) => f.sheetCode !== 'B-4'));
+    assert.ok(res.findings.some((f) => f.findingId === 'fc-L1-f2' && f.classification === 'REQUIRES_ENGINEERING_REVIEW' && f.sheetCode === 'B-8'));
+    assert.ok(res.findings.some((f) => f.findingId === 'fc-travel-sum-L1' && f.classification === 'SUPPLY_LINE_IMPACT'));
+    assert.ok(res.findings.some((f) => f.findingId === 'fc-travel-vs-g-sl-L1' && f.classification === 'REQUIRES_ENGINEERING_REVIEW'));
+    assert.ok(res.findings.some((f) => f.findingId === 'fc-stops-vs-g-sl-L1' && f.classification === 'REQUIRES_ENGINEERING_REVIEW'));
   });
 });
 

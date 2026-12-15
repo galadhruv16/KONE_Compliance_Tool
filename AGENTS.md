@@ -54,16 +54,18 @@ This repository is a strictly local/offline modular monolith supporting two acti
 - **Python Spatial/CV Worker (`backend/python/.venv`, Python `3.10+`):**
   - `pymupdf>=1.25.0,<1.27.0` (PDF inventory, vector/SHX inspection, high-DPI & 2600px Hi-Res rendering)
   - `opencv-python-headless>=4.10.0,<4.13.0` & `numpy>=2.0.0,<2.4.0` (skew/rotation, HSV ink isolation, template matching, residual diffing)
-  - `rapidocr>=3.4.0,<4.0.0` & `onnxruntime>=1.20.0,<1.35.0` (100% offline CPU OCR)
-  - Shared Python helpers live in [`backend/python/pdf_utils.py`](backend/python/pdf_utils.py) — always reuse them instead of duplicating PDF/image utilities.
+  - `rapidocr>=3.4.0,<4.0.0` & `onnxruntime>=1.20.0,<1.35.0` (100% offline CPU OCR using English PP-OCRv5 `en_PP-OCRv5_rec_mobile.onnx`, pre-warmed by `npm run setup`)
+  - Shared Python helpers live in [`backend/python/pdf_utils.py`](backend/python/pdf_utils.py), [`backend/python/rule_pack.py`](backend/python/rule_pack.py), and [`backend/python/extractors/table_grid.py`](backend/python/extractors/table_grid.py) — always reuse them instead of duplicating PDF/image utilities.
+  - Centralized versioned GAD rules live in [`backend/rules/gad-rules.v1.json`](backend/rules/gad-rules.v1.json) and load through [`backend/src/services/gads/rulePack.ts`](backend/src/services/gads/rulePack.ts) (`rulePackVersion`).
 
 ### Workspace Commands (Run from Root)
 ```bash
-npm start         # Auto-provisions setup if needed, builds, and launches backend (:5050) + frontend (:3030)
-npm run dev       # Starts backend + Vite dev frontend concurrently
-npm run setup     # Installs npm dependencies + provisions backend/python/.venv packages
-npm run build     # Type-checks and builds backend (tsc) and frontend (tsc -b && vite build)
-npm test          # Runs backend automated tests (13 test files / 18 suites / 71 tests)
+npm start            # Auto-provisions setup if needed, builds, and launches backend (:5050) + frontend (:3030)
+npm run dev          # Starts backend + Vite dev frontend concurrently
+npm run setup        # Installs npm dependencies + provisions backend/python/.venv + caches English RapidOCR ONNX model
+npm run build        # Type-checks and builds backend (tsc) and frontend (tsc -b && vite build)
+npm test             # Runs backend automated tests (16 test files / 21 suites / 93 tests)
+npm run eval:corpus  # Benchmarks offline accuracy/metrics against eval_corpus/ (or --corpus <dir>)
 ```
 
 ---
@@ -80,7 +82,7 @@ npm test          # Runs backend automated tests (13 test files / 18 suites / 71
 2. **Never Track Private Docs, Uploads, Workspaces, or Secrets in Git:**
    - The following must **ALWAYS** remain gitignored and excluded from Git commits/pushes:
      - `Docs/` and `docs/` (private documentation, reference PDFs/PPTX)
-     - `uploads/`, `backend/uploads/`, `drawings/`, `workspaces/`, `backend/workspaces/`, `test_fixtures/`, `reports/`
+     - `uploads/`, `backend/uploads/`, `drawings/`, `workspaces/`, `backend/workspaces/`, `eval_corpus/`, `test_fixtures/`, `reports/`
      - `.env`, `.env.*`, `backend/.env*`, `frontend/.env*` (only `.env.example` templates are tracked)
      - `.pdf`, `.xlsx`, `.xls`, `.xlsm`, `.csv`, `.docx`, `.dwg`, `.dxf`, `.pptx`, `.ppt`, `.zip`
    - Before every commit or push, verify `git status -s` and `git ls-files` contain **zero** private files, uploads, `Docs/` entries, or credentials.

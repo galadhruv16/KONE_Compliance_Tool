@@ -57,11 +57,134 @@ export function extractCriticalTokenSignature(normalizedProse: string): string {
   return `${uniqCodes.join(',')}|${uniqNums.join(',')}`;
 }
 
-export function areUnitsCompatible(u1: string | null, u2: string | null): boolean {
-  if (!u1 || !u2) return true;
-  const norm = (u: string) =>
-    u.trim().toLowerCase().replace(/²/g, '2').replace(/³/g, '3').replace(/\s+/g, '');
-  return norm(u1) === norm(u2);
+export const UNITLESS_SPEC_KEYS = new Set<string>([
+  'num_persons',
+  'car_entrances',
+  'floors_stops',
+  'safety_code',
+  'kone_product_type',
+  'equipment_number',
+]);
+
+const STRUCTURAL_MM_DIMENSION_KEYS = new Set<string>([
+  'shaft_headroom_sh',
+  'pit_depth_ph',
+  'car_height_ch',
+  'top_floor_datum_e',
+  'top_height_ht',
+  'door_clear_height_hh',
+  'door_raw_height_hr',
+  'shaft_width_ww',
+  'shaft_depth_wd',
+  'car_dbg',
+  'cwt_dbg',
+  'guide_rail_dbg',
+  'car_width_bb',
+  'car_depth_dd',
+  'door_clear_width_ll',
+  'door_raw_width_lr',
+  'car_internal_width',
+  'car_internal_depth',
+  'car_internal_height',
+  'door_width',
+  'door_height',
+  'b_sheet_shaft_height',
+  'cop_main_width_mm',
+  'cop_ext_width_mm',
+  'cop_lower_plate_width_mm',
+  'cop_ext_display_width_mm',
+]);
+
+const LENGTH_CONVERSION_KEYS = new Set<string>([
+  ...STRUCTURAL_MM_DIMENSION_KEYS,
+  'travel',
+  'b_sheet_travel',
+  'travel_height',
+]);
+
+const PURE_UNIT_CODES = new Set<string>([
+  'MM',
+  'CM',
+  'M2',
+  'M3',
+  'KG',
+  'HZ',
+  'KW',
+  'AMP',
+  'VAC',
+  'VDC',
+]);
+
+export function normalizeUnitString(u: string | null | undefined): string | null {
+  if (!u) return null;
+  const cleaned = u
+    .trim()
+    .toLowerCase()
+    .replace(/²/g, '2')
+    .replace(/³/g, '3')
+    .replace(/\s+/g, '');
+  if (!cleaned) return null;
+  if (cleaned === 'mps' || cleaned === 'm/sec') return 'm/s';
+  if (cleaned === 'mps2' || cleaned === 'm/s^2') return 'm/s2';
+  if (cleaned === 'sq.m' || cleaned === 'sqm' || cleaned === 'm^2') return 'm2';
+  return cleaned;
+}
+
+export function extractStrictAlphanumericCodes(normalizedProse: string): string[] {
+  const matches =
+    normalizedProse.match(/\b(?:[A-Z]{1,5}-?\d+[A-Z0-9-]*|\d+[A-Z]{1,4}\d*)\b/g) ?? [];
+  const codes = new Set<string>();
+  for (const m of matches) {
+    const compact = m.replace(/[\s-]+/g, '').toUpperCase();
+    if (!compact || PURE_UNIT_CODES.has(compact)) continue;
+    codes.add(compact);
+  }
+  return Array.from(codes).sort();
+}
+
+export function areUnitsCompatible(
+  u1: string | null,
+  u2: string | null,
+  canonKey?: string,
+  bareNumericVal?: number | null
+): boolean {
+  const nu1 = normalizeUnitString(u1);
+  const nu2 = normalizeUnitString(u2);
+  if (!nu1 && !nu2) return true;
+  if ((nu1 && !nu2) || (!nu1 && nu2)) {
+    if (!canonKey) return true;
+    if (UNITLESS_SPEC_KEYS.has(canonKey)) return true;
+    if (STRUCTURAL_MM_DIMENSION_KEYS.has(canonKey)) {
+      const unitPresent = nu1 ?? nu2;
+      if (unitPresent !== 'mm') return false;
+      if (bareNumericVal === undefined || bareNumericVal === null) return true;
+      return Number.isInteger(bareNumericVal) && bareNumericVal >= 400 && bareNumericVal <= 15000;
+    }
+    return false;
+  }
+  if (nu1 === nu2) return true;
+  if ((nu1 === 'mm' && nu2 === 'm') || (nu1 === 'm' && nu2 === 'mm')) {
+    return !canonKey || LENGTH_CONVERSION_KEYS.has(canonKey);
+  }
+  if ((nu1 === 'm/s' && nu2 === 'm/min') || (nu1 === 'm/min' && nu2 === 'm/s')) {
+    return !canonKey || canonKey === 'rated_speed';
+  }
+  return false;
+}
+
+export function toCanonicalMetricValue(
+  val: number,
+  unit: string | null,
+  canonKey: string
+): { value: number; unit: string | null } {
+  const nu = normalizeUnitString(unit);
+  if (nu === 'm' && LENGTH_CONVERSION_KEYS.has(canonKey)) {
+    return { value: val * 1000, unit: 'mm' };
+  }
+  if (nu === 'm/min' && canonKey === 'rated_speed') {
+    return { value: val / 60, unit: 'm/s' };
+  }
+  return { value: val, unit: nu };
 }
 
 export function hasUnverifiedSide(
@@ -100,12 +223,26 @@ export function areSpecValuesEquivalent(
     const normSlash = (v: string) => normalizeText(v).replace(/\s*\/\s*/g, '/');
     return normSlash(slParam.rawValue) === normSlash(appParam.rawValue);
   }
-  if (
-    slParam.numericValue !== null &&
-    appParam.numericValue !== null &&
-    areUnitsCompatible(slParam.unit, appParam.unit)
-  ) {
-    return Math.abs(slParam.numericValue - appParam.numericValue) <= 1e-6;
+  if (slParam.numericValue !== null && appParam.numericValue !== null) {
+    const bareVal = !normalizeUnitString(slParam.unit)
+      ? slParam.numericValue
+      : !normalizeUnitString(appParam.unit)
+        ? appParam.numericValue
+        : null;
+    if (!areUnitsCompatible(slParam.unit, appParam.unit, canonKey, bareVal)) {
+      return false;
+    }
+    const c1 = toCanonicalMetricValue(slParam.numericValue, slParam.unit, canonKey);
+    const c2 = toCanonicalMetricValue(appParam.numericValue, appParam.unit, canonKey);
+    const nu1 = normalizeUnitString(slParam.unit);
+    const nu2 = normalizeUnitString(appParam.unit);
+    const tol =
+      nu1 === 'm/min' || nu2 === 'm/min'
+        ? 0.005
+        : nu1 === 'm' || nu2 === 'm'
+          ? 1e-3
+          : 1e-6;
+    return Math.abs(c1.value - c2.value) <= tol;
   }
   const n1 = normalizeText(slParam.rawValue);
   const n2 = normalizeText(appParam.rawValue);
@@ -120,7 +257,15 @@ export function areSpecValuesEquivalent(
     if (compact1 === compact2) return true;
     const sig1 = extractCriticalTokenSignature(p1);
     const sig2 = extractCriticalTokenSignature(p2);
-    if (sig1 !== sig2 || sig1 === '|') return false;
+    const codes1 = extractStrictAlphanumericCodes(p1);
+    const codes2 = extractStrictAlphanumericCodes(p2);
+    if (
+      sig1 !== sig2 ||
+      sig1 === '|' ||
+      JSON.stringify(codes1) !== JSON.stringify(codes2)
+    ) {
+      return false;
+    }
     return levenshteinSimilarity(compact1, compact2) >= 0.86;
   }
   return false;

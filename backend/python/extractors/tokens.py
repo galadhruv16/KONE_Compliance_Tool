@@ -1,6 +1,6 @@
 from contextlib import contextmanager
 import re
-from typing import Any, Dict, Iterator, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 import cv2
 import fitz  # PyMuPDF
@@ -497,3 +497,71 @@ def recrop_verify_token(
     h, w = enhanced.shape[:2]
     toks = ocr_bgr_to_tokens(ocr_engine, enhanced, region_box=crop_box, source_tag="RAPIDOCR_RECROP")
     return _filter_horizontal_tokens(toks, w, h, crop_box)
+
+
+def ocr_bgr_tiled_dual_orientation(
+    engine: Any,
+    page: fitz.Page,
+    rotation_deg: int,
+    skew_deg: float,
+    grid: Tuple[int, int] = (2, 2),
+    overlap: float = 0.12,
+    tile_scale: float = 3.0,
+    tile_max_side: int = 2200,
+    dual_fn: Optional[Callable[..., List[SpatialToken]]] = None,
+) -> List[SpatialToken]:
+    """
+    Run orientation-aware 0-deg + 90-deg CW RapidOCR over overlapping page tiles
+    and deduplicate seam detections by IoU >= 0.45 (or close normalized center).
+    """
+    cols = max(1, int(grid[0]))
+    rows = max(1, int(grid[1]))
+    tile_w = 1.0 / cols
+    tile_h = 1.0 / rows
+    half_ov = max(0.0, float(overlap)) * 0.5
+    run_dual = dual_fn if dual_fn is not None else ocr_bgr_dual_orientation
+
+    merged: List[SpatialToken] = []
+    for r in range(rows):
+        ry0 = max(0.0, r * tile_h - (half_ov if r > 0 else 0.0))
+        ry1 = min(1.0, (r + 1) * tile_h + (half_ov if r + 1 < rows else 0.0))
+        for c in range(cols):
+            tx0 = max(0.0, c * tile_w - (half_ov if c > 0 else 0.0))
+            tx1 = min(1.0, (c + 1) * tile_w + (half_ov if c + 1 < cols else 0.0))
+            tile_box = (tx0, ry0, tx1, ry1)
+            tile_bgr = render_crop_bgr(
+                page,
+                tile_box,
+                rotation_deg,
+                skew_deg,
+                scale=tile_scale,
+                max_side=tile_max_side,
+            )
+            tile_toks = run_dual(engine, tile_bgr, region_box=tile_box)
+            for tok in tile_toks:
+                nt = re.sub(r"\s+", "", tok.text.upper())
+                if not nt:
+                    continue
+                replaced = False
+                is_dup = False
+                for idx, ex in enumerate(merged):
+                    iou = _bbox_iou(tok, ex)
+                    close_center = (
+                        abs(tok.cx - ex.cx) <= 0.015 and abs(tok.cy - ex.cy) <= 0.015
+                    )
+                    if iou < 0.45 and not close_center:
+                        continue
+                    ne = re.sub(r"\s+", "", ex.text.upper())
+                    same_or_clipped = nt == ne or (
+                        len(nt) >= 3 and len(ne) >= 3 and (nt in ne or ne in nt)
+                    )
+                    if same_or_clipped:
+                        is_dup = True
+                        if len(nt) > len(ne) or (len(nt) == len(ne) and tok.confidence > ex.confidence):
+                            merged[idx] = tok
+                            replaced = True
+                        break
+                if not is_dup and not replaced:
+                    merged.append(tok)
+
+    return merged

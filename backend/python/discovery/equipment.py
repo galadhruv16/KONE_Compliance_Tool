@@ -1,10 +1,42 @@
 import re
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
-from pdf_utils import expand_lift_token_or_range
+from pdf_utils import expand_lift_token_or_range, extract_slot_lift_ids
 
 
-def extract_similar_to_and_exceptions(text_all: str) -> Tuple[List[Dict[str, Any]], List[str]]:
+def _match_vocab_tokens(text: str, project_lift_vocab: Optional[Set[str]]) -> List[str]:
+    if not text or not project_lift_vocab:
+        return []
+    hits: List[str] = []
+    # Match longest tokens first so "T1-PE01" wins before any suffix
+    for tok in sorted(project_lift_vocab, key=len, reverse=True):
+        if re.search(rf"(?<![A-Za-z0-9-]){re.escape(tok)}(?![A-Za-z0-9-])", text, re.IGNORECASE):
+            up = tok.upper()
+            if up not in hits:
+                hits.append(up)
+    return hits
+
+
+def _extract_lifts_with_vocab(
+    text: str,
+    project_lift_vocab: Optional[Set[str]] = None,
+    trusted_slot: bool = False,
+) -> List[str]:
+    if not text:
+        return []
+    base = extract_slot_lift_ids(text) if trusted_slot else expand_lift_token_or_range(text)
+    merged = list(base)
+    for tok in _match_vocab_tokens(text, project_lift_vocab):
+        if tok not in merged:
+            merged.append(tok)
+    prefixed_tails = {lid.split("-", 1)[1] for lid in merged if "-" in lid}
+    return [lid for lid in merged if "-" in lid or lid not in prefixed_tails]
+
+
+def extract_similar_to_and_exceptions(
+    text_all: str,
+    project_lift_vocab: Optional[Set[str]] = None,
+) -> Tuple[List[Dict[str, Any]], List[str]]:
     rules: List[Dict[str, Any]] = []
     seen_rules = set()
     exceptions: List[str] = []
@@ -18,7 +50,11 @@ def extract_similar_to_and_exceptions(text_all: str) -> Tuple[List[Dict[str, Any
         entry: Dict[str, Any] = {
             "rawText": normalized_line,
             "ruleType": rule_type,
-            "coveredLiftIds": expand_lift_token_or_range(normalized_line),
+            "coveredLiftIds": _extract_lifts_with_vocab(
+                normalized_line,
+                project_lift_vocab=project_lift_vocab,
+                trusted_slot=(rule_type in {"SIMILAR_TO", "MIRROR", "TYPICAL_FOR"}),
+            ),
         }
         if primary is not None:
             entry["primaryLiftId"] = primary
@@ -35,7 +71,7 @@ def extract_similar_to_and_exceptions(text_all: str) -> Tuple[List[Dict[str, Any
         elif "all elevator" in low or "same view" in low:
             add_rule("ALL_ELEVATORS_SAME", line)
         elif "similar" in low or "same as" in low:
-            lifts = expand_lift_token_or_range(line)
+            lifts = _extract_lifts_with_vocab(line, project_lift_vocab=project_lift_vocab, trusted_slot=True)
             m_pair = re.search(
                 r"\b([A-Z0-9-]{2,12})\s+(?:is\s+)?similar(?:\s+elevator)?\s+(?:of|to)\s+(.+)$",
                 line,
@@ -44,7 +80,9 @@ def extract_similar_to_and_exceptions(text_all: str) -> Tuple[List[Dict[str, Any
             primary: Optional[str] = None
             if m_pair:
                 left_id = m_pair.group(1).upper()
-                right_lifts = expand_lift_token_or_range(m_pair.group(2))
+                right_lifts = _extract_lifts_with_vocab(
+                    m_pair.group(2), project_lift_vocab=project_lift_vocab, trusted_slot=True
+                )
                 # Distinguish "T1-PE01 similar to T1-PE02, T1-PE05, T1-PE06" (left is drawn primary)
                 # from "PL02 is similar elevator of PL01" / "PE02 similar to PE01" (right single ID is primary).
                 if " of " in line.lower() or "same as" in line.lower():
@@ -86,6 +124,7 @@ def _extract_scoped_lift_candidates(
     mid_lines: List[str],
     top_lines: List[str],
     similar_rules: List[Dict[str, Any]],
+    project_lift_vocab: Optional[Set[str]] = None,
 ) -> Tuple[Optional[str], List[str]]:
     """
     Extract lift ownership strictly from explicit per-sheet / per-table headers rather
@@ -93,13 +132,13 @@ def _extract_scoped_lift_candidates(
     """
     scoped_texts: List[str] = []
     for idx, line in enumerate(panel_lines):
-        if re.search(r"(?:for\s*elevator|equ[iprnuaewlm]*m[aeo]nt\s*numb|headroom\s*&\s*pit)", line, re.I):
+        if re.search(r"(?:for\s*elevator|equ[iprnuaewlm]*m[aeo]nt\s*numb|headroom\s*&\s*pit|floor\s*chart)", line, re.I):
             scoped_texts.append(" ".join(panel_lines[idx : min(len(panel_lines), idx + 5)]))
 
-    if sheet_category in {"I_SHEET", "LAYOUT_A_SHEET", "LAYOUT_B_SHEET", "CAR_INTERIOR_DRAWING", "COP_DRAWING", "LANDING_DRAWING"}:
+    if sheet_category in {"I_SHEET", "LAYOUT_A_SHEET", "LAYOUT_B_SHEET", "CAR_INTERIOR_DRAWING", "COP_DRAWING", "LANDING_DRAWING", "FLOOR_CHART"}:
         for line in mid_lines + top_lines:
             if re.search(
-                r"(?:car and shaft plan|plumbing|guides|clearances|forces on pit|dividing beam|accessories|car interior|cop drawing|landing drawing)\s*[:\-]\s*(?:[A-Z]\d?-)?[A-Z]{1,4}\d",
+                r"(?:car and shaft plan|plumbing|guides|clearances|forces on pit|dividing beam|accessories|car interior|cop drawing|landing drawing|floor chart)\s*[:\-]?\s*(?:[A-Z]\d?-)?[A-Z]{1,4}\d",
                 line,
                 re.I,
             ):
@@ -107,11 +146,18 @@ def _extract_scoped_lift_candidates(
 
     if sheet_category == "G_SHEET":
         for line in top_lines:
-            if re.search(r"equipment\s*numb|technical\s*spec|^(?:[A-Z]\d-)?[A-Z]{2,4}0?\d", line, re.I):
+            if re.search(r"equipment\s*numb|technical\s*spec|^(?:[A-Z]\d-)?(?:[A-Z]{2,4}0?\d|[A-Z]\d{1,2})\b", line, re.I):
                 scoped_texts.append(line.strip())
 
     raw_scope = ", ".join(scoped_texts).strip() if scoped_texts else None
-    lifts = expand_lift_token_or_range(raw_scope or "", from_equipment_field=bool(scoped_texts)) if raw_scope else []
+    lifts = (
+        _extract_lifts_with_vocab(raw_scope, project_lift_vocab=project_lift_vocab, trusted_slot=True)
+        if raw_scope
+        else []
+    )
+    if not lifts and project_lift_vocab:
+        scoped_region_text = "\n".join(panel_lines + mid_lines + top_lines)
+        lifts = _match_vocab_tokens(scoped_region_text, project_lift_vocab)
 
     for rule in similar_rules:
         for lid in rule.get("coveredLiftIds") or []:
@@ -119,6 +165,46 @@ def _extract_scoped_lift_candidates(
                 lifts.append(lid)
 
     return raw_scope, lifts
+
+
+def collect_trusted_slot_lift_vocab(
+    sheet_category: str,
+    title_block_lines: List[str],
+    panel_lines: List[str],
+    mid_lines: List[str],
+    top_lines: List[str],
+    spec_hdr_lines: List[str],
+    similar_rules: List[Dict[str, Any]],
+) -> Set[str]:
+    """
+    Collect candidate lift IDs from trusted structural slots (Equipment Number blocks,
+    For Elevator(s) headers, Floor Chart headers, and Similar To captions) across the packet.
+    """
+    vocab: Set[str] = set()
+    slot_chunks: List[str] = []
+
+    if sheet_category == "G_SHEET" and spec_hdr_lines:
+        slot_chunks.append(" ".join(spec_hdr_lines))
+
+    for src in (title_block_lines, panel_lines, top_lines, mid_lines):
+        for idx, line in enumerate(src):
+            if re.search(
+                r"(?:for\s*elevator|equ[iprnuaewlm]*m[aeo]nt\s*numb|headroom\s*&\s*pit|floor\s*chart\s*(?:for|:)|similar\s+(?:of|to)|same\s+as)",
+                line,
+                re.I,
+            ):
+                slot_chunks.append(" ".join(src[idx : min(len(src), idx + 6)]))
+
+    for rule in similar_rules:
+        for lid in rule.get("coveredLiftIds") or []:
+            if lid:
+                vocab.add(str(lid).upper())
+
+    for chunk in slot_chunks:
+        for lid in extract_slot_lift_ids(chunk):
+            vocab.add(lid.upper())
+
+    return vocab
 
 
 def extract_equipment_and_towers(
@@ -130,6 +216,7 @@ def extract_equipment_and_towers(
     panel_lines: Optional[List[str]] = None,
     mid_lines: Optional[List[str]] = None,
     top_lines: Optional[List[str]] = None,
+    project_lift_vocab: Optional[Set[str]] = None,
 ) -> Tuple[Optional[str], List[str], List[str], List[str]]:
     equipment_raw: Optional[str] = None
     tower_tags: List[str] = []
@@ -181,7 +268,13 @@ def extract_equipment_and_towers(
         if t not in tower_tags:
             tower_tags.append(t)
 
-    contract_lifts = expand_lift_token_or_range(equipment_raw or "", from_equipment_field=True)
+    contract_lifts = _extract_lifts_with_vocab(
+        equipment_raw or "",
+        project_lift_vocab=project_lift_vocab,
+        trusted_slot=True,
+    )
+    if not contract_lifts and project_lift_vocab:
+        contract_lifts = _match_vocab_tokens("\n".join(title_block_lines), project_lift_vocab)
     for rule in similar_rules:
         for lid in rule.get("coveredLiftIds") or []:
             if lid not in contract_lifts:
@@ -193,6 +286,7 @@ def extract_equipment_and_towers(
         mid_lines or [],
         top_lines or [],
         similar_rules,
+        project_lift_vocab=project_lift_vocab,
     )
 
     if scoped_lifts and sheet_category in {
@@ -214,11 +308,13 @@ def extract_equipment_and_towers(
                 lifts.append(lid)
 
     if not lifts and fallback_filename:
-        lifts = expand_lift_token_or_range(fallback_filename)
+        lifts = _extract_lifts_with_vocab(fallback_filename, project_lift_vocab=project_lift_vocab)
     prefixed_tails = {lid.split("-", 1)[1] for lid in lifts if "-" in lid}
     lifts = [lid for lid in lifts if "-" in lid or lid not in prefixed_tails]
     if not lifts and mid_lines:
-        lifts = expand_lift_token_or_range("\n".join(mid_lines))
+        lifts = _extract_lifts_with_vocab("\n".join(mid_lines), project_lift_vocab=project_lift_vocab)
+    if not lifts and project_lift_vocab:
+        lifts = _match_vocab_tokens("\n".join(all_lines), project_lift_vocab)
     if not contract_lifts:
         contract_lifts = list(lifts)
 

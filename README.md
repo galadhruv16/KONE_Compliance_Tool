@@ -59,13 +59,18 @@ KONE_Compliance_Tool/
 │   │   ├── requirements.txt         # pymupdf, opencv-python-headless, numpy, rapidocr, onnxruntime
 │   │   ├── pdf_utils.py             # Shared PDF/image conversion, rotation, deskew & lift helpers
 │   │   ├── pdf_inventory.py         # Encoding detection & raw thumbnail rendering
-│   │   ├── page_triage.py           # Scan orientation normalization & admin-page filtering
-│   │   ├── sheet_discovery.py       # Discovery CLI + facade -> discovery/ package
-│   │   ├── discovery/               # Modular OCR regions, classifiers, equipment & pipeline
+│   │   ├── page_triage.py           # 4-way scan orientation, scanQuality & admin-page filtering
+│   │   ├── sheet_discovery.py       # Discovery CLI + facade -> discovery/ package (multi-pass lift vocab)
+│   │   ├── discovery/               # Dynamic TB regions, weighted classifiers, equipment & pipeline
 │   │   ├── spec_extractor.py        # Spec extraction CLI + facade -> extractors/ package
-│   │   ├── extractors/              # Modular tokens, spec tables, callouts/MSL & floor charts
+│   │   ├── extractors/              # table_grid, tiled tokens, spec tables, callouts/MSL & floor charts
+│   │   ├── rule_pack.py             # Offline Python loader for backend/rules/gad-rules.v1.json
 │   │   ├── redline_hunter.py        # Redline CLI + facade -> redline/ package
 │   │   └── redline/                 # Modular detectors, noise filters, alignment & pipeline
+│   ├── rules/
+│   │   └── gad-rules.v1.json        # Versioned extraction matchers, bounds & MS2 classification rules
+│   ├── scripts/
+│   │   └── evalCorpus.ts            # Local corpus evaluation harness (npm run eval:corpus)
 │   ├── src/
 │   │   ├── app.ts / server.ts       # Express server (:5050), CORS, error & upload middleware
 │   │   ├── types/
@@ -78,11 +83,12 @@ KONE_Compliance_Tool/
 │   │   │   └── gads/                # Modular REST handlers, Zod schemas & error mappers
 │   │   ├── engine/ / parsers/       # Branch A Excel/PDF parsers & deterministic compliance engine
 │   │   └── services/gads/
+│   │       ├── rulePack.ts          # Zod-validated singleton loader for gad-rules.v1.json
 │   │       ├── workspace/           # Atomic persistence, project mutexes & stage orchestrators
 │   │       ├── comparison/          # MS2 classifier, actionSummaryBuilder, spec/elevator-table/floor-chart/coverage diff modules
 │   │       ├── workspace.store.ts / comparisonEngine.service.ts  # Service facades
 │   │       └── ...                  # Mapping proposal, triage, workers & checklist export
-│   └── tests/                       # Node test suite (13 test files / 18 suites / 71 tests)
+│   └── tests/                       # Node test suite (16 test files / 21 suites / 93 tests)
 └── frontend/
     └── src/
         ├── App.tsx                  # Client routes: /, /gads, /gads/projects/:id, /ktoc-tds
@@ -148,6 +154,9 @@ npm run build
 
 # 5. Run all backend automated tests (unit, Python worker & REST API integration)
 npm test
+
+# 6. Run offline accuracy benchmarking against an optional local eval corpus directory
+npm run eval:corpus
 ```
 
 ---
@@ -182,12 +191,14 @@ npm test
 
 - **Backend:** Node.js `>=22`, Express `^4.21.2`, TypeScript `^5.7.2`, Zod `^4.6.7`, Multer `^2.5.0`, ExcelJS `^4.4.0`, `pdf-parse` `^2.4.5`, Node built-in `node --test` + `tsx` + Supertest
 - **Frontend:** React `^18.3.1`, TypeScript `^5.7.2`, Vite `^6.0.7`
-- **Python CV / OCR Worker (`backend/python/.venv`):** PyMuPDF (`>=1.25.0,<1.27.0`), OpenCV Headless (`>=4.10.0,<4.13.0`), NumPy (`>=2.0.0,<2.4.0`), RapidOCR (`>=3.4.0,<4.0.0`), ONNX Runtime (`>=1.20.0,<1.35.0`)
+- **Python CV / OCR Worker (`backend/python/.venv`):** PyMuPDF (`>=1.25.0,<1.27.0`), OpenCV Headless (`>=4.10.0,<4.13.0`), NumPy (`>=2.0.0,<2.4.0`), RapidOCR (`>=3.4.0,<4.0.0`, English PP-OCRv5 `en_PP-OCRv5_rec_mobile.onnx` pre-warmed offline by `npm run setup`), ONNX Runtime (`>=1.20.0,<1.35.0`)
+- **Rule Pack & Evaluation:** Centralized JSON rule pack at [`backend/rules/gad-rules.v1.json`](backend/rules/gad-rules.v1.json) (`rulePackVersion`) and corpus benchmarking script `npm run eval:corpus` (`backend/scripts/evalCorpus.ts`).
 
 ---
 
 ## Verification Status
 
 - **`npm run build`:** Backend TypeScript (`tsc`) and Frontend (`tsc -b && vite build`) pass cleanly.
-- **`npm test`:** **`71 / 71` tests passing across `18 / 18` suites** in `13` test files (`fail 0`, `skipped 0`), covering both Branch A (`TDS ↔ KTOC`) and Branch B (`Compare GADs` V2, Elevator Table, Inline Verify & Per-Elevator Action Summary).
+- **`npm test`:** **`93 / 93` tests passing across `21 / 21` suites** in `16` test files (`fail 0`, `skipped 0`), covering Branch A (`TDS ↔ KTOC`) and hardened Branch B (`Compare GADs` V2, centralized rule pack, 4-way triage, tiled OCR, MS2 safety checks & generalization stress suite).
+- **`npm run eval:corpus`:** Local corpus evaluation harness (`backend/scripts/evalCorpus.ts`) computes `FMR`, `Discrepancy Recall`, `Missing Rate`, `Verification Burden`, `Sheet Class Accuracy`, and runtime (exits `0` gracefully when no local `eval_corpus/` folder is present).
 - **Development Log:** See [`CHANGELOG.md`](CHANGELOG.md) for the complete chronological change history.

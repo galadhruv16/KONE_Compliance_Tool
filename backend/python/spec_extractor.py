@@ -11,6 +11,7 @@ from extractors.callouts_and_msl import (  # noqa: E402, F401
     DIM_BOUNDS,
     DIM_COMPONENT_META,
     DIM_KEY_MAP,
+    detect_drawing_view_clusters,
     extract_b_sheet_equipment_counts,
     extract_b_sheet_shaft_specs,
     extract_dimension_and_hardware_callouts,
@@ -36,6 +37,11 @@ from extractors.spec_tables import (  # noqa: E402, F401
     match_spec_canonical_key,
     parse_spec_table_from_tokens,
 )
+from extractors.table_grid import (  # noqa: E402, F401
+    extract_raster_table_cells,
+    extract_vector_table_cells,
+    find_spec_table_grid,
+)
 from extractors.tokens import (  # noqa: E402, F401
     REV_MARKUP_SUBTYPES,
     SpatialToken,
@@ -43,6 +49,7 @@ from extractors.tokens import (  # noqa: E402, F401
     collect_native_and_annot_tokens,
     is_boilerplate_token,
     ocr_bgr_dual_orientation,
+    ocr_bgr_tiled_dual_orientation,
     ocr_bgr_to_tokens,
     parse_numeric_and_unit,
     recrop_verify_token,

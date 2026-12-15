@@ -4,86 +4,17 @@ import {
   GadMs2Classification,
   GadMs2Verdict,
 } from '../../../types/gad.js';
+import { getRulePack } from '../rulePack.js';
 
-export const SUPPLY_LINE_IMPACT_KEYS = new Set<string>([
-  'safety_code',
-  'kone_product_type',
-  'rated_load',
-  'num_persons',
-  'rated_speed',
-  'accel_rate',
-  'travel',
-  'stops_floors',
-  'floors_stops',
-  'car_entrances',
-  'door_width',
-  'door_height',
-  'car_internal_height',
-  'car_internal_width',
-  'car_internal_depth',
-  'car_area',
-  'shaft_headroom_sh',
-  'pit_depth_ph',
-  'car_height_ch',
-  'car_width_bb',
-  'car_depth_dd',
-  'shaft_width_ww',
-  'shaft_depth_wd',
-  'door_clear_width_ll',
-  'door_clear_height_hh',
-  'door_raw_height_hr',
-  'door_raw_width_lr',
-  'car_dbg',
-  'cwt_dbg',
-  'guide_rail_dbg',
-  'top_floor_datum_e',
-  'top_height_ht',
-  'travel_height',
-  'b_sheet_travel',
-  'b_sheet_shaft_height',
-  'handrail',
-  'false_ceiling',
-  'finish_spec',
-  'fireman_switch',
-  // M / S / L Sheet Description-of-Items & geometry keys
-  'item_1_button',
-  'item_2_display',
-  'item_3_faceplate',
-  'item_1_floor_decoration',
-  'item_2_roof',
-  'item_3_car_door',
-  'item_4_front_wall',
-  'item_5_side_wall',
-  'item_6_rear_wall',
-  'item_7_car_operating_panel',
-  'item_8_skirting',
-  'item_9_handrail',
-  'item_10_mirror',
-  'item_11_ventilation_hole',
-  'item_1_display',
-  'item_1_1_display',
-  'item_2_intercom',
-  'item_4_key_switch',
-  'item_5_faceplate',
-  'item_6_top_panel',
-  'item_7_mini_usb',
-  'item_8_equipment_mark',
-  'cop_wall_position',
-  'ceiling_trap_door',
-  'cop_main_width_mm',
-  'cop_ext_width_mm',
-  'cop_lower_plate_width_mm',
-  'cop_ext_display_width_mm',
-]);
+const rulePack = getRulePack();
 
-export const BOM_IMPACT_REGEX =
-  /\b(SH|PH|CH|BB|DD|WW|WD|LL|HH|LR|HR|DBG|LOAD|SPEED|TRAVEL|STOPS?|HANDRAIL|CEILING|FINISH|FIREMAN|FRD|DCS|DOP|COP|LOP|LCS|LCI|HLI|KDS|(?:LANDING\s*|CAR\s*)?DOOR\s*(?:TYPE|WIDTH|HEIGHT|FINISH|MODEL|OPENING|SIZE)|CAR\s*HEIGHT|MACHINE|DRIVE|ADD|REMOVE|ROSE\s*GOLD|DOT\s*MATRIX|TRAP\s*DOOR)\b/i;
+export const SUPPLY_LINE_IMPACT_KEYS = rulePack.supplyLineImpactKeySet;
 
-export const LOCAL_POSITION_ONLY_REGEX =
-  /\b(left\s*side|right\s*side|on\s*left|on\s*right|wall\s*filling|masonry|builder\s*work|site\s*note|illumination|pit\s*clean)\b/i;
+export const BOM_IMPACT_REGEX = rulePack.bomImpactRegex;
 
-export const CROSS_SHEET_POINTER_REGEX =
-  /\b(comments?\s+as\s+per|refer\s+(?:comments?|n[o0][lt]e|sheet|page|tower|drawing)|see\s+sheet)\b/i;
+export const LOCAL_POSITION_ONLY_REGEX = rulePack.localPositionOnlyRegex;
+
+export const CROSS_SHEET_POINTER_REGEX = rulePack.crossSheetPointerRegex;
 
 export function classifySpecKeyMs2(canonicalKey: string | null): GadMs2Classification {
   if (

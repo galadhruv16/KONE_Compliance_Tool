@@ -4,6 +4,7 @@ import cv2
 import fitz  # PyMuPDF
 import numpy as np
 
+from extractors.table_grid import extract_raster_table_cells, extract_vector_table_cells
 from pdf_utils import pixmap_to_bgr, render_page_bgr, rotate_bgr_clockwise
 
 MAX_TB_OCR_WIDTH = 880
@@ -62,12 +63,32 @@ def run_rapidocr_regions(
     w_pt = max(float(page.rect.width), 1.0)
     h_pt = max(float(page.rect.height), 1.0)
 
-    tb_corner_crop = crop_norm_box(bgr_norm, (0.79, 0.87, 0.99, 0.99), MAX_TB_OCR_WIDTH)
+    vec_tb = extract_vector_table_cells(page, rot_deg).get("titleBlockBbox")
+    dyn_tb = vec_tb or extract_raster_table_cells(bgr_norm).get("titleBlockBbox")
+
+    if dyn_tb is not None:
+        tb_x0, tb_y0, tb_x1, tb_y1 = dyn_tb
+        tb_x0 = max(0.0, tb_x0 - 0.01)
+        tb_y0 = max(0.0, tb_y0 - 0.01)
+        tb_x1 = min(1.0, tb_x1 + 0.01)
+        tb_y1 = min(1.0, tb_y1 + 0.01)
+        if (tb_x1 - tb_x0) > 0.32:
+            corner_box = (tb_x0 + 0.45 * (tb_x1 - tb_x0), tb_y0, tb_x1, tb_y1)
+            mid_box = (tb_x0, tb_y0, tb_x0 + 0.65 * (tb_x1 - tb_x0), tb_y1)
+        else:
+            corner_box = (tb_x0, tb_y0, tb_x1, tb_y1)
+            mid_box = (max(0.45, tb_x0 - 0.25), max(0.76, tb_y0 - 0.04), min(0.95, tb_x0 + 0.12), 0.99)
+    else:
+        corner_box = (0.79, 0.87, 0.99, 0.99)
+        mid_box = (0.48, 0.84, 0.83, 0.99)
+
+    tb_corner_crop = crop_norm_box(bgr_norm, corner_box, MAX_TB_OCR_WIDTH)
     tb_res = ocr_crop(engine, tb_corner_crop) + ([native_text] if native_text else [])
     tb_joined_preview = "\n".join(tb_res).lower()
     if "drawing title" not in tb_joined_preview and "equipment" not in tb_joined_preview:
-        tb_mid_crop = crop_norm_box(bgr_norm, (0.48, 0.84, 0.83, 0.99), MAX_TB_OCR_WIDTH)
+        tb_mid_crop = crop_norm_box(bgr_norm, mid_box, MAX_TB_OCR_WIDTH)
         tb_res = ocr_crop(engine, tb_mid_crop) + tb_res
+        tb_joined_preview = "\n".join(tb_res).lower()
 
     top_crop = crop_norm_box(bgr_norm, (0.02, 0.02, 0.98, 0.18), 1500)
     top_res = ocr_crop(engine, top_crop)

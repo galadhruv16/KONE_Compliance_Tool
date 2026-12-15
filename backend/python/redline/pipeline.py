@@ -10,8 +10,7 @@ import cv2  # noqa: E402
 import fitz  # PyMuPDF  # noqa: E402
 import numpy as np  # noqa: E402
 
-logging.getLogger("RapidOCR").setLevel(logging.ERROR)
-from rapidocr import RapidOCR  # noqa: E402
+from pdf_utils import create_rapidocr  # noqa: E402
 
 from redline.alignment import (
     prepare_sl_match_surfaces,
@@ -164,12 +163,12 @@ def hunt_redlines_for_project(payload: Dict[str, Any]) -> Dict[str, Any]:
     crops_dir.mkdir(parents=True, exist_ok=True)
     pairs = payload.get("pairs") or []
 
-    ocr_engine: Optional[RapidOCR] = None
+    ocr_engine: Optional[Any] = None
 
-    def get_ocr() -> RapidOCR:
+    def get_ocr() -> Any:
         nonlocal ocr_engine
         if ocr_engine is None:
-            ocr_engine = RapidOCR(params={"Global.use_cls": False, "Global.log_level": "error"})
+            ocr_engine = create_rapidocr(use_det=True, use_cls=False, use_rec=True)
         return ocr_engine
 
     sl_doc: Optional[fitz.Document] = None

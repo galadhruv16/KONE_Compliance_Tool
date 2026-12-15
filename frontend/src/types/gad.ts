@@ -99,6 +99,14 @@ export interface GadDiscoverySummary {
   unknownSheetCount: number;
 }
 
+export interface GadScanQuality {
+  level: 'GOOD' | 'FAIR' | 'POOR';
+  blurScore: number;
+  contrastScore: number;
+  effectiveDpi: number | null;
+  warning: string | null;
+}
+
 export interface GadPageTriageState {
   pageNumber: number;
   pageClass: GadTriagePageClass;
@@ -111,6 +119,7 @@ export interface GadPageTriageState {
   confidence: number;
   reasons: string[];
   normThumbFilename: string;
+  scanQuality?: GadScanQuality;
 }
 
 export interface GadTriageSummary {
@@ -255,6 +264,7 @@ export interface GadSpecParamEntry {
   sourceRegion: 'SPEC_TABLE' | 'DIMENSION_CALLOUT' | 'NOTE_BLOCK' | 'ANNOTATION';
   extractionMethod: GadExtractionMethod;
   confidence: number;
+  fallbackSource?: 'G_SHEET' | 'A_SHEET' | 'B_SHEET' | null;
 }
 
 export interface GadFloorStopRow {
@@ -282,6 +292,7 @@ export interface GadFloorChartSchedule {
   stops: GadFloorStopRow[];
   extractionMethod: GadExtractionMethod;
   confidence: number;
+  fallbackSource?: 'G_SHEET' | 'A_SHEET' | 'B_SHEET' | null;
 }
 
 export interface GadDigitalAnnotationRecord {
@@ -517,6 +528,7 @@ export interface GadElevatorComparisonRow {
   status: GadTableRowStatus;
   initialStatus: GadTableRowStatus;
   verificationNote: string | null;
+  fallbackSource?: 'G_SHEET' | 'A_SHEET' | 'B_SHEET' | null;
   slRectNorm?: [number, number, number, number] | null;
   approvedRectNorm?: [number, number, number, number] | null;
   linkedFindingId: string | null;
@@ -600,6 +612,7 @@ export interface GadProjectComparisonResult {
   comparedAt: string;
   extractionVersion: number;
   redlineVersion: number | null;
+  rulePackVersion?: string;
   ms2Verdict: GadMs2Verdict;
   findingCounts: GadFindingCounts;
   hydratedElevators: string[];

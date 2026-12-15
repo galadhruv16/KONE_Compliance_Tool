@@ -12,6 +12,7 @@
     "start": "node scripts/bootstrap.mjs",
     "dev": "node scripts/bootstrap.mjs --dev",
     "build": "node scripts/bootstrap.mjs --build-only",
-    "test": "npm --prefix backend test"
+    "test": "npm --prefix backend test",
+    "eval:corpus": "npm --prefix backend run eval:corpus"
   }
 }

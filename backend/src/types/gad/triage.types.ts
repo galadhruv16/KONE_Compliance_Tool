@@ -11,6 +11,14 @@ export type GadTriagePageClass =
   | 'ADMIN_NON_DRAWING'
   | 'FINISHES_OR_SUPPLEMENTAL';
 
+export interface GadScanQuality {
+  level: 'GOOD' | 'FAIR' | 'POOR';
+  blurScore: number;
+  contrastScore: number;
+  effectiveDpi: number | null;
+  warning: string | null;
+}
+
 export interface GadPageTriageState {
   pageNumber: number;
   pageClass: GadTriagePageClass;
@@ -23,6 +31,7 @@ export interface GadPageTriageState {
   confidence: number;
   reasons: string[];
   normThumbFilename: string;
+  scanQuality?: GadScanQuality;
 }
 
 export interface GadTriageSummary {

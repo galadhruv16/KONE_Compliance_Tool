@@ -12,13 +12,14 @@ from extractors.tokens import (
     recrop_verify_token,
     render_crop_bgr,
 )
-from pdf_utils import expand_lift_token_or_range
+from pdf_utils import expand_lift_token_or_range, extract_slot_lift_ids
+from rule_pack import get_desc_item_matchers, get_dim_bounds, get_dim_component_meta
 
 MAX_RECROPS_PER_PAGE = 8
 MAX_RECROPS_PER_KEY = 2
 
 _BB_MISREAD_RE = re.compile(
-    r"([1-3]\d{3})\s+(88|B8|8B|BB|日日|8日|日8|ВВ)",
+    r"(\d{3,6})\s+(88|B8|8B|BB|日日|8日|日8|ВВ)",
     re.IGNORECASE,
 )
 _NORMALIZED_MISREAD_TOKEN_RE = re.compile(
@@ -60,69 +61,18 @@ DIM_KEY_MAP = {
     "DBG": "guide_rail_dbg",
 }
 
-DIM_COMPONENT_META: Dict[str, Tuple[str, str]] = {
-    "shaft_headroom_sh": ("Headroom Height (SH)", "Shaft Headroom"),
-    "pit_depth_ph": ("Pit Depth (PH)", "Shaft Pit"),
-    "car_height_ch": ("Car Clear Height (CH)", "Car Cabin"),
-    "top_floor_datum_e": ("Top Floor Datum (E)", "Shaft Structural Datum"),
-    "top_height_ht": ("Top Height (HT)", "Machine Room / Top Datum"),
-    "car_width_bb": ("Car Internal Width (BB)", "Car Cabin"),
-    "car_depth_dd": ("Car Internal Depth (DD)", "Car Cabin"),
-    "shaft_width_ww": ("Shaft Width (WW)", "Shaft Well"),
-    "shaft_depth_wd": ("Shaft Depth (WD)", "Shaft Well"),
-    "door_clear_width_ll": ("Clear Door Width (LL)", "Landing Door Clear"),
-    "door_clear_height_hh": ("Clear Door Height (HH)", "Landing Door Clear"),
-    "door_raw_width_lr": ("Structural Opening Width (LR)", "Landing Structural Opening"),
-    "door_raw_height_hr": ("Structural Opening Height (HR)", "Landing Structural Opening"),
-    "car_dbg": ("Car Guide Rail DBG", "Car Guide Rails"),
-    "cwt_dbg": ("CWT Guide Rail DBG", "Counterweight (CWT) Guide Rails"),
-    "guide_rail_dbg": ("Guide Rail DBG", "Guide Rails"),
-    "travel": ("Travel Height", "Shaft Travel"),
-}
+DIM_COMPONENT_META: Dict[str, Tuple[str, str]] = get_dim_component_meta()
 
-DIM_BOUNDS: Dict[str, Tuple[int, int]] = {
-    "PH": (1000, 9000),
-    "SH": (2500, 12000),
-    "CH": (2000, 4500),
-    "HH": (1900, 3500),
-    "HR": (2000, 4000),
-    "LL": (700, 3000),
-    "LR": (800, 3500),
-    "BB": (800, 4000),
-    "DD": (900, 4500),
-    "WW": (1200, 8000),
-    "WD": (1400, 6000),
-    "DBG": (400, 4500),
-    "E": (1500, 8000),
-    "HT": (2000, 8000),
-    "TRAVEL": (2000, 500000),
-}
+DIM_BOUNDS: Dict[str, Tuple[int, Optional[int]]] = get_dim_bounds()
 
-DESC_ITEM_MATCHERS: List[Tuple[str, str, str]] = [
-    ("item_1_1_display", "1.1 Display", r"^1[.,]1\s*d[il]s"),
-    ("item_1_display", "1 Display", r"^1\s+d[il]s"),
-    ("item_1_button", "1 Button", r"^1\s+butt"),
-    ("item_2_display", "2 Display", r"^2\s+d[il]s"),
-    ("item_2_intercom", "2 Intercom", r"^2\s+[il]nt"),
-    ("item_3_button", "3 Button", r"^3\s+butt"),
-    ("item_3_faceplate", "3 Faceplate", r"^3\s+face"),
-    ("item_4_key_switch", "4 Key switch", r"^4\s+key"),
-    ("item_5_faceplate", "5 Faceplate", r"^5\s+face"),
-    ("item_6_top_panel", "6 Top Panel", r"^6\s+top"),
-    ("item_7_mini_usb", "7 mini USB", r"^7\s*(?:m[il]n[il]\s*)?usb"),
-    ("item_8_equipment_mark", "8 Equipment Marking", r"^8\s*equ[il]"),
-    ("item_1_floor_decoration", "1 Floor Decoration", r"floor\s*dec"),
-    ("item_2_roof", "2 Roof", r"^(?:\d\s+)?r[o0]{2}f\b"),
-    ("item_3_car_door", "3 Car Door", r"car\s*d[o0]{2}r"),
-    ("item_4_front_wall", "4 Front Wall", r"fron[lt]\s*w[aeo]l+"),
-    ("item_5_side_wall", "5 Side Wall", r"s[il]de\s*w[aeo]l+"),
-    ("item_6_rear_wall", "6 Rear Wall", r"re[ae]r\s*w[aeo]l+"),
-    ("item_7_car_operating_panel", "7 Car Operating Panel", r"op.{1,7}t.{0,4}g?\s*pan|ating\s*pan|car[\s-]*op"),
-    ("item_8_skirting", "8 Skirting", r"(?:sk|sl|sa|sh|s)[ilra]{1,3}r?t[il]ng"),
-    ("item_9_handrail", "9 Handrail", r"handr[aoil]{2,3}"),
-    ("item_10_mirror", "10 Mirror", r"m[il]rr[o0]r"),
-    ("item_11_ventilation_hole", "11 Additional Ventilation Hole", r"vent[il]lat"),
-]
+DESC_ITEM_MATCHERS: List[Tuple[str, str, str]] = get_desc_item_matchers()
+
+
+_DESC_NUM_PREFIX_RE = re.compile(r"^\^\d+(?:\[.,\]\d+)?(?:\\s[*+]|\\s+)?")
+_VIEW_CLUSTER_RE = re.compile(
+    r"(?:for\s*elevators?|car\s+and\s+shaft\s+plan|machine\s+room|plumbing|view\s+from\s+landing|pit\s+clearances|top\s+clearances)",
+    re.IGNORECASE,
+)
 
 
 def match_desc_item_row(text: str) -> Optional[Tuple[str, str]]:
@@ -130,7 +80,58 @@ def match_desc_item_row(text: str) -> Optional[Tuple[str, str]]:
     for canon_key, display_name, pat in DESC_ITEM_MATCHERS:
         if re.search(pat, low, re.IGNORECASE):
             return canon_key, display_name
+
+    # Shifted-numbering fallback: if a numbered row (e.g. "7 Top Panel") has no exact
+    # item-number match, match its unanchored label body iff uniquely identified in the rule pack.
+    m_num = re.match(r"^\s*\d{1,2}(?:[.,]\d{1,2})?\s+(.+)$", low)
+    if m_num:
+        body = m_num.group(1).strip()
+        body_hits: List[Tuple[str, str]] = []
+        for canon_key, display_name, pat in DESC_ITEM_MATCHERS:
+            if not pat.startswith("^"):
+                continue
+            stripped = _DESC_NUM_PREFIX_RE.sub("", pat).strip()
+            if not stripped or stripped == pat:
+                continue
+            if re.match(rf"^(?:{stripped})", body, re.IGNORECASE):
+                body_hits.append((canon_key, display_name))
+        if len(body_hits) == 1:
+            return body_hits[0]
     return None
+
+
+def detect_drawing_view_clusters(
+    tokens: List[SpatialToken],
+) -> List[Tuple[float, float, List[str]]]:
+    """
+    Detect explicit drawing view captions (e.g. 'Car and Shaft Plan', 'For Elevator(s)',
+    'Machine Room Plan', 'Plumbing', 'View from Landing', 'Pit/Top Clearances') and bind
+    each caption's normalized position `(cx, cy)` to its referenced elevator IDs.
+    """
+    clusters: List[Tuple[float, float, List[str]]] = []
+    seen = set()
+    for cap in tokens:
+        if not _VIEW_CLUSTER_RE.search(cap.text):
+            continue
+        nearby_texts = [cap.text]
+        for other in tokens:
+            if other is cap:
+                continue
+            dx = other.cx - cap.cx
+            dy = other.cy - cap.cy
+            if (abs(dy) <= 0.025 and -0.05 <= dx <= 0.25) or (
+                abs(dx) <= 0.12 and 0.0 < dy <= 0.045
+            ):
+                nearby_texts.append(other.text)
+        lifts = extract_slot_lift_ids(" ".join(nearby_texts))
+        if not lifts:
+            continue
+        sig = (round(cap.cx, 2), round(cap.cy, 2), tuple(lifts))
+        if sig in seen:
+            continue
+        seen.add(sig)
+        clusters.append((cap.cx, cap.cy, lifts))
+    return clusters
 
 
 _DIM_CODE_ONLY_RE = re.compile(
@@ -243,11 +244,14 @@ def _disambiguate_dbg_callouts(
         cy = (rect[1] + rect[3]) * 0.5
         d_cwt = min((math.hypot(cx - px, cy - py) for px, py in cwt_pts), default=9.9)
         d_car = min((math.hypot(cx - px, cy - py) for px, py in car_pts), default=9.9)
+        single_uncertain_dbg = False
 
         if len(distinct_vals) >= 2:
             is_car = val >= max_dbg - 1e-6 and (max_bb is None or val >= max_bb * 0.90)
             if d_cwt < 0.08 and d_cwt + 0.02 < d_car:
                 is_car = False
+            elif d_car < 0.08 and d_car + 0.02 < d_cwt:
+                is_car = True
         else:
             if d_cwt < 0.08 and d_cwt + 0.02 < d_car:
                 is_car = False
@@ -255,12 +259,19 @@ def _disambiguate_dbg_callouts(
                 is_car = val >= max_bb * 0.92
             else:
                 is_car = val >= 1350.0
+                if d_cwt >= 0.08:
+                    single_uncertain_dbg = True
 
         canon = "car_dbg" if is_car else "cwt_dbg"
         pname, comp = DIM_COMPONENT_META[canon]
         c["canonicalKey"] = canon
         c["parameterName"] = pname
         c["component"] = comp
+        if single_uncertain_dbg:
+            c["verificationStatus"] = "NEEDS_VERIFICATION"
+            c["verificationNote"] = (
+                "Single DBG callout without Car/CWT label or BB reference; verify Car vs CWT DBG"
+            )
 
 
 def extract_dimension_and_hardware_callouts(
@@ -274,6 +285,8 @@ def extract_dimension_and_hardware_callouts(
     seen = set()
 
     work_tokens = _augment_adjacent_dim_tokens(tokens)
+
+    view_clusters = detect_drawing_view_clusters(work_tokens)
 
     lift_anchors: List[Tuple[float, float, List[str]]] = []
     for tok in work_tokens:
@@ -292,7 +305,21 @@ def extract_dimension_and_hardware_callouts(
             if d < best_dist:
                 best_dist = d
                 best_lifts = l_ids
-        return best_lifts if best_lifts else list(default_elevators)
+        if best_lifts:
+            return best_lifts
+        best_cluster_score = float("inf")
+        best_cluster_lifts: List[str] = []
+        for cap_x, cap_y, cap_lifts in view_clusters:
+            dx = abs(tok.cx - cap_x)
+            dy = tok.cy - cap_y
+            if dx <= 0.30 and -0.05 <= dy <= 0.35:
+                score = dx + 0.5 * max(0.0, dy)
+                if score < best_cluster_score:
+                    best_cluster_score = score
+                    best_cluster_lifts = cap_lifts
+        if best_cluster_lifts:
+            return best_cluster_lifts
+        return list(default_elevators)
 
     dim_pat = re.compile(
         r"(?<![A-Za-z0-9.])(?:"
@@ -364,7 +391,7 @@ def extract_dimension_and_hardware_callouts(
 
             lo, hi = DIM_BOUNDS.get(code, (100, 600000))
             val_int = int(num_str)
-            if val_int < lo or val_int > hi:
+            if val_int < lo or (hi is not None and val_int > hi):
                 continue
 
             raw_val = f"{num_str} {code}" if code != "TRAVEL" else f"{num_str} mm"
@@ -494,7 +521,7 @@ def verify_and_recover_page_dimensions(
                 continue
             lo, hi = DIM_BOUNDS.get(code, (100, 600000))
             val = int(num_s)
-            if val < lo or val > hi:
+            if val < lo or (hi is not None and val > hi):
                 suspect_boxes.append(Suspect(code, tok, priority=2, synthetic=False))
                 break
 
@@ -686,12 +713,13 @@ def verify_and_recover_page_dimensions(
                 for t in all_scan_toks
                 if expand_lift_token_or_range(t.text)
             ]
+            bb_lo, bb_hi = DIM_BOUNDS.get("BB", (800, None))
             for tok in all_scan_toks:
                 m88 = _BB_MISREAD_RE.fullmatch(tok.text.strip())
                 if not m88:
                     continue
                 val_int = int(m88.group(1))
-                if val_int < 800 or val_int > 4000:
+                if val_int < bb_lo or (bb_hi is not None and val_int > bb_hi):
                     continue
                 if max_car_dbg is not None and val_int >= max_car_dbg:
                     continue
@@ -764,6 +792,22 @@ def verify_and_recover_page_dimensions(
     _prune_pair("door_clear_width_ll", "door_raw_width_lr", False, "LL", "LR")
     _prune_pair("car_width_bb", "shaft_width_ww", True, "BB", "WW")
     _prune_pair("car_depth_dd", "shaft_depth_wd", True, "DD", "WD")
+
+    car_dbgs = [
+        c for c in callouts if c.get("canonicalKey") == "car_dbg" and c.get("numericValue") is not None
+    ]
+    cwt_dbgs = [
+        c for c in callouts if c.get("canonicalKey") == "cwt_dbg" and c.get("numericValue") is not None
+    ]
+    if car_dbgs and cwt_dbgs:
+        if any(
+            float(cd["numericValue"]) <= float(cw["numericValue"])
+            for cd in car_dbgs
+            for cw in cwt_dbgs
+        ):
+            for item in car_dbgs + cwt_dbgs:
+                item["verificationStatus"] = "NEEDS_VERIFICATION"
+                item["verificationNote"] = "Relational check failed: Car DBG <= CWT DBG"
 
     return callouts
 
