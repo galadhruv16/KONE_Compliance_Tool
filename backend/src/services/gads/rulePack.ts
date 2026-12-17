@@ -1,12 +1,74 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
+import type { GadSheetCategory, GadSubViewTag } from '../../types/gad/discovery.types.js';
+
+const GAD_SHEET_CATEGORIES = [
+  'G_SHEET',
+  'I_SHEET',
+  'LAYOUT_A_SHEET',
+  'LAYOUT_B_SHEET',
+  'FLOOR_CHART',
+  'LANDING_DRAWING',
+  'CAR_INTERIOR_DRAWING',
+  'COP_DRAWING',
+  'UNKNOWN_NEEDS_REVIEW',
+] as const satisfies readonly GadSheetCategory[];
+
+const GAD_SUB_VIEW_TAGS = [
+  'TECH_SPEC_TABLE',
+  'CAR_SHAFT_SECTION',
+  'CAR_SHAFT_PLAN',
+  'LIFT_SECTION_VIEW',
+  'MACHINE_ROOM_PLAN',
+  'SHAFT_OVERVIEW',
+  'HOOK_TERRACE_PLAN',
+  'AUTHORITY_CLEARANCE_TABLE',
+  'BUILDER_PIT_FORCES',
+  'BUILDER_GUIDE_RAILS',
+  'REACTION_LOADS_MR',
+  'REACTION_LOADS_PIT',
+  'LANDING_OPENING_VIEW',
+  'FLOOR_CHART_SCHEDULE',
+  'CAR_INTERIOR_ITEMS',
+  'COP_PANEL_VIEW',
+  'BRACKET_DETAIL',
+] as const satisfies readonly GadSubViewTag[];
+
+const GadSheetCategorySchema = z.enum(GAD_SHEET_CATEGORIES);
+const GadSubViewTagSchema = z.enum(GAD_SUB_VIEW_TAGS);
 
 const NumericBoundsSchema = z
   .tuple([z.number().finite(), z.number().finite().nullable()])
   .refine(([lo, hi]) => hi === null || lo <= hi, {
     message: 'Lower bound must be <= upper bound when upper bound is specified.',
   });
+
+const RegexPatternStringSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .refine(
+    (pattern) => {
+      try {
+        new RegExp(pattern, 'i');
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    { message: 'Pattern must be a valid regular expression.' }
+  );
+
+export const ViewSignatureSchema = z.object({
+  patterns: z.array(RegexPatternStringSchema).min(1),
+  excludePatterns: z.array(RegexPatternStringSchema).default([]),
+  categoryAffinity: GadSheetCategorySchema,
+  weight: z.number().finite().positive(),
+  minHits: z.number().int().positive().optional().default(1),
+});
+
+export type GadViewSignatureConfig = z.infer<typeof ViewSignatureSchema>;
 
 export const GadRulePackSchema = z.object({
   version: z.string().trim().min(1),
@@ -31,6 +93,8 @@ export const GadRulePackSchema = z.object({
   bomImpactPattern: z.string().min(1),
   localPositionPattern: z.string().min(1),
   crossSheetPointerPattern: z.string().min(1),
+  viewSignatures: z.record(GadSubViewTagSchema, ViewSignatureSchema),
+  coverPageExclusions: z.array(RegexPatternStringSchema).min(1),
 });
 
 export type GadRulePackConfig = z.infer<typeof GadRulePackSchema>;

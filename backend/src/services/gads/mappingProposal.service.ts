@@ -20,6 +20,43 @@ const CATEGORY_DISPLAY: Record<GadSheetCategory, string> = {
   UNKNOWN_NEEDS_REVIEW: 'Unclassified Drawing Sheet',
 };
 
+const CONTENT_VIEW_WEIGHTS: Partial<Record<GadSubViewTag, number>> = {
+  TECH_SPEC_TABLE: 65,
+  FLOOR_CHART_SCHEDULE: 65,
+  AUTHORITY_CLEARANCE_TABLE: 60,
+  CAR_SHAFT_PLAN: 58,
+  BUILDER_PIT_FORCES: 58,
+  BUILDER_GUIDE_RAILS: 58,
+  LIFT_SECTION_VIEW: 55,
+  MACHINE_ROOM_PLAN: 55,
+  CAR_INTERIOR_ITEMS: 55,
+  COP_PANEL_VIEW: 55,
+  CAR_SHAFT_SECTION: 45,
+  LANDING_OPENING_VIEW: 40,
+};
+
+const CONTENT_VIEW_CATEGORY_AFFINITY: Partial<Record<GadSubViewTag, GadSheetCategory>> = {
+  TECH_SPEC_TABLE: 'G_SHEET',
+  FLOOR_CHART_SCHEDULE: 'FLOOR_CHART',
+  AUTHORITY_CLEARANCE_TABLE: 'LAYOUT_A_SHEET',
+  CAR_SHAFT_PLAN: 'I_SHEET',
+  LIFT_SECTION_VIEW: 'I_SHEET',
+  CAR_SHAFT_SECTION: 'I_SHEET',
+  MACHINE_ROOM_PLAN: 'I_SHEET',
+  BUILDER_PIT_FORCES: 'LAYOUT_B_SHEET',
+  BUILDER_GUIDE_RAILS: 'LAYOUT_B_SHEET',
+  LANDING_OPENING_VIEW: 'LANDING_DRAWING',
+  CAR_INTERIOR_ITEMS: 'CAR_INTERIOR_DRAWING',
+  COP_PANEL_VIEW: 'COP_DRAWING',
+};
+
+const LANDING_VIEW_ELIGIBLE_CATEGORIES = new Set<GadSheetCategory>([
+  'LAYOUT_B_SHEET',
+  'LANDING_DRAWING',
+  'FLOOR_CHART',
+  'UNKNOWN_NEEDS_REVIEW',
+]);
+
 function normalizeBaseSheetCode(sheetCode: string | null): string {
   if (!sheetCode) return '';
   return sheetCode.replace(/\s*\(Floor Chart\)\s*/i, '').trim().toUpperCase();
@@ -32,6 +69,97 @@ function shareOrEmptyLifts(a: string[], b: string[]): { compatible: boolean; ove
   const setB = new Set(b);
   const overlap = a.filter((id) => setB.has(id));
   return { compatible: overlap.length > 0, overlap };
+}
+
+function buildSimilarTargetMap(
+  slSheets: GadPageDiscovery[],
+  approvedSheets: GadPageDiscovery[]
+): Map<string, string> {
+  const map = new Map<string, string>();
+  for (const sheet of [...slSheets, ...approvedSheets]) {
+    for (const rule of sheet.similarToRules) {
+      if (rule.primaryLiftId) {
+        for (const covered of rule.coveredLiftIds) {
+          if (covered !== rule.primaryLiftId && !map.has(covered)) {
+            map.set(covered, rule.primaryLiftId);
+          }
+        }
+      }
+    }
+  }
+  return map;
+}
+
+function resolveSimilarRoot(liftId: string, similarTargetMap: Map<string, string>): string {
+  const visited = new Set<string>([liftId]);
+  let current = similarTargetMap.get(liftId);
+  while (current && !visited.has(current)) {
+    visited.add(current);
+    const next = similarTargetMap.get(current);
+    if (!next) return current;
+    current = next;
+  }
+  return current ?? liftId;
+}
+
+function evaluateLiftCompatibility(
+  sl: GadPageDiscovery,
+  app: GadPageDiscovery,
+  similarTargetMap: Map<string, string>
+): { compatible: boolean; overlap: string[]; bridgedBySimilar: boolean } {
+  const direct = shareOrEmptyLifts(sl.elevatorIds, app.elevatorIds);
+  if (direct.compatible) {
+    return { compatible: true, overlap: direct.overlap, bridgedBySimilar: false };
+  }
+
+  const appRuleLifts = app.similarToRules.flatMap((r) => r.coveredLiftIds);
+  const slRuleLifts = sl.similarToRules.flatMap((r) => r.coveredLiftIds);
+  if (
+    (appRuleLifts.length > 0 && shareOrEmptyLifts(sl.elevatorIds, appRuleLifts).compatible) ||
+    (slRuleLifts.length > 0 && shareOrEmptyLifts(slRuleLifts, app.elevatorIds).compatible)
+  ) {
+    return { compatible: true, overlap: [], bridgedBySimilar: true };
+  }
+
+  const slRoots = new Set(sl.elevatorIds.map((id) => resolveSimilarRoot(id, similarTargetMap)));
+  const sharedRoots = app.elevatorIds
+    .map((id) => resolveSimilarRoot(id, similarTargetMap))
+    .filter((root) => slRoots.has(root));
+  if (sharedRoots.length > 0) {
+    return { compatible: true, overlap: Array.from(new Set(sharedRoots)), bridgedBySimilar: true };
+  }
+
+  return { compatible: false, overlap: [], bridgedBySimilar: false };
+}
+
+function getTier2ContentViews(sheet: GadPageDiscovery): GadSubViewTag[] {
+  const views = sheet.subViews ?? [];
+  return views.filter((view) => {
+    if (CONTENT_VIEW_WEIGHTS[view] === undefined) return false;
+    // LANDING_OPENING_VIEW frequently appears as incidental text on G/I/A/M/S sheets
+    if (
+      view === 'LANDING_OPENING_VIEW' &&
+      !LANDING_VIEW_ELIGIBLE_CATEGORIES.has(sheet.sheetCategory)
+    ) {
+      return false;
+    }
+    return true;
+  });
+}
+
+function getEffectiveSheetLifts(sheet: GadPageDiscovery): string[] {
+  return Array.from(
+    new Set([...sheet.elevatorIds, ...sheet.similarToRules.flatMap((r) => r.coveredLiftIds)])
+  );
+}
+
+function appendBoundedNote(existing: string, addition: string): string {
+  const combined = existing ? `${existing} ${addition}` : addition;
+  return combined.length <= 580 ? combined : `${combined.slice(0, 577)}...`;
+}
+
+function truncateLabel(label: string): string {
+  return label.length <= 160 ? label : `${label.slice(0, 157)}...`;
 }
 
 function buildElevatorInventory(
@@ -143,11 +271,44 @@ function evaluateSubViewMatch(
     return { compatible: false, bonusScore: 0, sharedViews };
   }
 
-  // Builder sheets: Landing Opening elevations should not pair with Pit Forces / Guide Rail sheets
-  const slLandingOnly = slSet.has('LANDING_OPENING_VIEW') && !slSet.has('BUILDER_PIT_FORCES');
-  const appLandingOnly = appSet.has('LANDING_OPENING_VIEW') && !appSet.has('BUILDER_PIT_FORCES');
-  if (slLandingOnly !== appLandingOnly) {
-    return { compatible: false, bonusScore: 0, sharedViews };
+  // Split I-Sheet plans vs vertical section views when each sheet carries a distinct sub-view
+  if (isISheetPair) {
+    const slPlanOnly = slSet.has('CAR_SHAFT_PLAN') && !slSet.has('LIFT_SECTION_VIEW');
+    const slSectionOnly = slSet.has('LIFT_SECTION_VIEW') && !slSet.has('CAR_SHAFT_PLAN');
+    const appPlanOnly = appSet.has('CAR_SHAFT_PLAN') && !appSet.has('LIFT_SECTION_VIEW');
+    const appSectionOnly = appSet.has('LIFT_SECTION_VIEW') && !appSet.has('CAR_SHAFT_PLAN');
+    if ((slPlanOnly && appSectionOnly) || (slSectionOnly && appPlanOnly)) {
+      return { compatible: false, bonusScore: 0, sharedViews };
+    }
+  }
+
+  // Builder sheets: Landing Opening elevations should not pair with Pit Forces / Guide Rail sheets,
+  // and dedicated Guide Rail / Bracket sheets should not pair with Pit Forces / Lifting Hook sheets.
+  const isBSheetPair = sl.sheetCategory === 'LAYOUT_B_SHEET' && app.sheetCategory === 'LAYOUT_B_SHEET';
+  if (isBSheetPair) {
+    const slLandingOnly = slSet.has('LANDING_OPENING_VIEW') && !slSet.has('BUILDER_PIT_FORCES');
+    const appLandingOnly = appSet.has('LANDING_OPENING_VIEW') && !appSet.has('BUILDER_PIT_FORCES');
+    if (slLandingOnly !== appLandingOnly) {
+      return { compatible: false, bonusScore: 0, sharedViews };
+    }
+
+    const slGuideOnly =
+      slSet.has('BUILDER_GUIDE_RAILS') &&
+      !slSet.has('BUILDER_PIT_FORCES') &&
+      !slSet.has('REACTION_LOADS_PIT');
+    const appGuideOnly =
+      appSet.has('BUILDER_GUIDE_RAILS') &&
+      !appSet.has('BUILDER_PIT_FORCES') &&
+      !appSet.has('REACTION_LOADS_PIT');
+    const slPitOnly =
+      (slSet.has('BUILDER_PIT_FORCES') || slSet.has('REACTION_LOADS_PIT')) &&
+      !slSet.has('BUILDER_GUIDE_RAILS');
+    const appPitOnly =
+      (appSet.has('BUILDER_PIT_FORCES') || appSet.has('REACTION_LOADS_PIT')) &&
+      !appSet.has('BUILDER_GUIDE_RAILS');
+    if ((slGuideOnly && appPitOnly) || (slPitOnly && appGuideOnly)) {
+      return { compatible: false, bonusScore: 0, sharedViews };
+    }
   }
 
   let bonusScore = sharedViews.length * 40;
@@ -157,8 +318,408 @@ function evaluateSubViewMatch(
   if (slShaftOverviewOnly && appShaftOverviewOnly) {
     bonusScore += 65;
   }
+  if (isISheetPair && ((slSet.has('CAR_SHAFT_PLAN') && appSet.has('CAR_SHAFT_PLAN')) || (slSet.has('LIFT_SECTION_VIEW') && appSet.has('LIFT_SECTION_VIEW')))) {
+    bonusScore += 65;
+  }
+  if (isBSheetPair && ((slSet.has('BUILDER_GUIDE_RAILS') && appSet.has('BUILDER_GUIDE_RAILS')) || (slSet.has('BUILDER_PIT_FORCES') && appSet.has('BUILDER_PIT_FORCES')))) {
+    bonusScore += 65;
+  }
 
   return { compatible: true, bonusScore, sharedViews };
+}
+
+function evaluateTier2ViewMatch(
+  sl: GadPageDiscovery,
+  app: GadPageDiscovery,
+  hasStandaloneMrInSl: boolean,
+  hasStandaloneMrInApp: boolean
+): { compatible: boolean; score: number; sharedViews: GadSubViewTag[] } {
+  const slViews = getTier2ContentViews(sl);
+  const appViews = getTier2ContentViews(app);
+  if (slViews.length === 0 || appViews.length === 0) {
+    return { compatible: false, score: 0, sharedViews: [] };
+  }
+
+  const slAllSet = new Set<GadSubViewTag>(sl.subViews ?? []);
+  const appAllSet = new Set<GadSubViewTag>(app.subViews ?? []);
+  const sharedViews = slViews.filter((v) => appViews.includes(v));
+  if (sharedViews.length === 0) {
+    return { compatible: false, score: 0, sharedViews };
+  }
+
+  // Reject incompatible view mixes (DEC-011)
+  if (slAllSet.has('HOOK_TERRACE_PLAN') !== appAllSet.has('HOOK_TERRACE_PLAN')) {
+    return { compatible: false, score: 0, sharedViews: [] };
+  }
+
+  const slShaftOverviewOnly =
+    slAllSet.has('SHAFT_OVERVIEW') && !slAllSet.has('CAR_SHAFT_SECTION');
+  const appShaftOverviewOnly =
+    appAllSet.has('SHAFT_OVERVIEW') && !appAllSet.has('CAR_SHAFT_SECTION');
+  if (slShaftOverviewOnly !== appShaftOverviewOnly) {
+    return { compatible: false, score: 0, sharedViews: [] };
+  }
+
+  const slStandaloneMr =
+    slAllSet.has('MACHINE_ROOM_PLAN') && !slAllSet.has('CAR_SHAFT_SECTION');
+  const appStandaloneMr =
+    appAllSet.has('MACHINE_ROOM_PLAN') && !appAllSet.has('CAR_SHAFT_SECTION');
+  if (hasStandaloneMrInSl && hasStandaloneMrInApp && slStandaloneMr !== appStandaloneMr) {
+    return { compatible: false, score: 0, sharedViews: [] };
+  }
+
+  const slPlanOnly = slAllSet.has('CAR_SHAFT_PLAN') && !slAllSet.has('LIFT_SECTION_VIEW');
+  const slSectionOnly = slAllSet.has('LIFT_SECTION_VIEW') && !slAllSet.has('CAR_SHAFT_PLAN');
+  const appPlanOnly = appAllSet.has('CAR_SHAFT_PLAN') && !appAllSet.has('LIFT_SECTION_VIEW');
+  const appSectionOnly = appAllSet.has('LIFT_SECTION_VIEW') && !appAllSet.has('CAR_SHAFT_PLAN');
+  if ((slPlanOnly && appSectionOnly) || (slSectionOnly && appPlanOnly)) {
+    return { compatible: false, score: 0, sharedViews: [] };
+  }
+
+  const viewWeightSum = sharedViews.reduce(
+    (sum, view) => sum + (CONTENT_VIEW_WEIGHTS[view] ?? 40),
+    0
+  );
+  return { compatible: true, score: viewWeightSum, sharedViews };
+}
+
+function resolveTier2PairCategory(
+  sl: GadPageDiscovery,
+  app: GadPageDiscovery,
+  sharedViews: GadSubViewTag[]
+): GadSheetCategory {
+  let topView = sharedViews[0];
+  let topWeight = -1;
+  for (const view of sharedViews) {
+    const w = CONTENT_VIEW_WEIGHTS[view] ?? 0;
+    if (w > topWeight) {
+      topWeight = w;
+      topView = view;
+    }
+  }
+  const affinityCat = topView ? CONTENT_VIEW_CATEGORY_AFFINITY[topView] : undefined;
+  if (affinityCat && (sl.sheetCategory === affinityCat || app.sheetCategory === affinityCat)) {
+    return affinityCat;
+  }
+  if (
+    topView === 'LANDING_OPENING_VIEW' &&
+    (sl.sheetCategory === 'LAYOUT_B_SHEET' || app.sheetCategory === 'LAYOUT_B_SHEET')
+  ) {
+    return 'LAYOUT_B_SHEET';
+  }
+  if (affinityCat && affinityCat !== 'UNKNOWN_NEEDS_REVIEW') {
+    return affinityCat;
+  }
+  if (sl.sheetCategory !== 'UNKNOWN_NEEDS_REVIEW') return sl.sheetCategory;
+  if (app.sheetCategory !== 'UNKNOWN_NEEDS_REVIEW') return app.sheetCategory;
+  return 'UNKNOWN_NEEDS_REVIEW';
+}
+
+function buildTier2PairLabel(
+  sl: GadPageDiscovery,
+  app: GadPageDiscovery,
+  category: GadSheetCategory,
+  coveredElevators: string[]
+): string {
+  if (category === 'FLOOR_CHART') {
+    return truncateLabel(
+      `Floor Charts${coveredElevators.length > 0 ? ` (${coveredElevators.join(', ')})` : ''}`
+    );
+  }
+  if (sl.sheetCategory === category) return truncateLabel(buildPairLabel(sl));
+  if (app.sheetCategory === category) return truncateLabel(buildPairLabel(app));
+  return truncateLabel(CATEGORY_DISPLAY[category]);
+}
+
+function runTier2CrossCategoryMapping(params: {
+  slSheets: GadPageDiscovery[];
+  approvedSheets: GadPageDiscovery[];
+  sheetPairs: GadSheetPairMapping[];
+  usedSl: Set<number>;
+  usedApproved: Set<number>;
+  hasStandaloneMrInSl: boolean;
+  hasStandaloneMrInApp: boolean;
+  similarTargetMap: Map<string, string>;
+  nextPairId: () => string;
+}): void {
+  const {
+    slSheets,
+    approvedSheets,
+    sheetPairs,
+    usedSl,
+    usedApproved,
+    hasStandaloneMrInSl,
+    hasStandaloneMrInApp,
+    similarTargetMap,
+    nextPairId,
+  } = params;
+
+  const slByPage = new Map(slSheets.map((s) => [s.pageNumber, s]));
+  const appByPage = new Map(approvedSheets.map((a) => [a.pageNumber, a]));
+
+  // Tier 2A: Cross-category 1-to-1 view-overlap pairing for remaining unused SL & Approved sheets
+  interface Tier2Candidate {
+    sl: GadPageDiscovery;
+    app: GadPageDiscovery;
+    score: number;
+    sharedViews: GadSubViewTag[];
+  }
+
+  const tier2Candidates: Tier2Candidate[] = [];
+  for (const sl of slSheets) {
+    if (usedSl.has(sl.pageNumber)) continue;
+    for (const app of approvedSheets) {
+      if (usedApproved.has(app.pageNumber)) continue;
+
+      const viewCheck = evaluateTier2ViewMatch(
+        sl,
+        app,
+        hasStandaloneMrInSl,
+        hasStandaloneMrInApp
+      );
+      if (!viewCheck.compatible) continue;
+
+      const liftCheck = evaluateLiftCompatibility(sl, app, similarTargetMap);
+      if (!liftCheck.compatible) continue;
+
+      const slViews = getTier2ContentViews(sl);
+      const appViews = getTier2ContentViews(app);
+      const unionCount = new Set([...slViews, ...appViews]).size;
+      let score = viewCheck.score + liftCheck.overlap.length * 20;
+      score += Math.round((viewCheck.sharedViews.length / Math.max(1, unionCount)) * 20);
+      if (
+        sl.drawingNumber &&
+        app.drawingNumber &&
+        sl.drawingNumber.trim().toUpperCase() === app.drawingNumber.trim().toUpperCase()
+      ) {
+        score += 40;
+      }
+      const slCode = normalizeBaseSheetCode(sl.sheetCode);
+      const appCode = normalizeBaseSheetCode(app.sheetCode);
+      if (slCode && appCode && slCode === appCode) {
+        score += 30;
+      }
+
+      tier2Candidates.push({
+        sl,
+        app,
+        score,
+        sharedViews: viewCheck.sharedViews,
+      });
+    }
+  }
+
+  tier2Candidates.sort((a, b) => {
+    if (b.score !== a.score) return b.score - a.score;
+    if (a.sl.pageNumber !== b.sl.pageNumber) return a.sl.pageNumber - b.sl.pageNumber;
+    return a.app.pageNumber - b.app.pageNumber;
+  });
+
+  for (const cand of tier2Candidates) {
+    if (usedSl.has(cand.sl.pageNumber) || usedApproved.has(cand.app.pageNumber)) {
+      continue;
+    }
+    usedSl.add(cand.sl.pageNumber);
+    usedApproved.add(cand.app.pageNumber);
+
+    const covered = Array.from(
+      new Set([
+        ...getEffectiveSheetLifts(cand.sl),
+        ...getEffectiveSheetLifts(cand.app),
+      ])
+    ).sort();
+    const category = resolveTier2PairCategory(cand.sl, cand.app, cand.sharedViews);
+    const hasFloorChart = cand.sharedViews.includes('FLOOR_CHART_SCHEDULE');
+
+    sheetPairs.push({
+      pairId: nextPairId(),
+      pairKind: hasFloorChart ? 'FLOOR_CHART_LINK' : 'EXACT_MATCH',
+      sheetCategory: category,
+      label: buildTier2PairLabel(cand.sl, cand.app, category, covered),
+      slPageNumbers: [cand.sl.pageNumber],
+      approvedPageNumbers: [cand.app.pageNumber],
+      coveredElevators: covered,
+      resolutionStatus: 'PROPOSED',
+      notes: appendBoundedNote(
+        '',
+        `Cross-category view match [${cand.sharedViews.join(', ')}] (SL p${cand.sl.pageNumber} ↔ Approved p${cand.app.pageNumber}${covered.length > 0 ? `; lifts: ${covered.join(', ')}` : ''}).`
+      ),
+    });
+  }
+
+  // Tier 2B: M-to-N split/merge linking (attach remaining split sheets onto multi-view counterpart pairs)
+  interface Tier2MergeCandidate {
+    side: 'sl' | 'approved';
+    page: GadPageDiscovery;
+    pair: GadSheetPairMapping;
+    anchorPageNumber: number;
+    score: number;
+    sharedViews: GadSubViewTag[];
+  }
+
+  while (true) {
+    let bestMerge: Tier2MergeCandidate | null = null;
+
+    const considerMerge = (cand: Tier2MergeCandidate) => {
+      if (
+        !bestMerge ||
+        cand.score > bestMerge.score ||
+        (cand.score === bestMerge.score &&
+          (cand.page.pageNumber < bestMerge.page.pageNumber ||
+            (cand.page.pageNumber === bestMerge.page.pageNumber &&
+              cand.pair.pairId < bestMerge.pair.pairId)))
+      ) {
+        bestMerge = cand;
+      }
+    };
+
+    for (const app of approvedSheets) {
+      if (usedApproved.has(app.pageNumber)) continue;
+      if (getTier2ContentViews(app).length === 0) continue;
+
+      for (const pair of sheetPairs) {
+        if (
+          pair.slPageNumbers.length === 0 ||
+          pair.approvedPageNumbers.length === 0 ||
+          pair.approvedPageNumbers.includes(app.pageNumber)
+        ) {
+          continue;
+        }
+        const pairSlPages = pair.slPageNumbers
+          .map((n) => slByPage.get(n))
+          .filter((p): p is GadPageDiscovery => Boolean(p));
+        const pairAppPages = pair.approvedPageNumbers
+          .map((n) => appByPage.get(n))
+          .filter((p): p is GadPageDiscovery => Boolean(p));
+
+        const existingAppViews = new Set(pairAppPages.flatMap(getTier2ContentViews));
+        const existingAppLifts = new Set(pairAppPages.flatMap(getEffectiveSheetLifts));
+
+        for (const slSheet of pairSlPages) {
+          const viewCheck = evaluateTier2ViewMatch(
+            slSheet,
+            app,
+            hasStandaloneMrInSl,
+            hasStandaloneMrInApp
+          );
+          if (!viewCheck.compatible) continue;
+
+          const liftCheck = evaluateLiftCompatibility(slSheet, app, similarTargetMap);
+          if (!liftCheck.compatible) continue;
+
+          const hasUncoveredView = viewCheck.sharedViews.some((v) => !existingAppViews.has(v));
+          const slLifts = new Set(getEffectiveSheetLifts(slSheet));
+          const hasUncoveredLift = app.elevatorIds.some(
+            (id) =>
+              !existingAppLifts.has(id) &&
+              (slLifts.size === 0 || slLifts.has(id) || liftCheck.bridgedBySimilar)
+          );
+          if (!hasUncoveredView && !hasUncoveredLift) continue;
+
+          const score =
+            viewCheck.score + liftCheck.overlap.length * 20 + (hasUncoveredView ? 30 : 0);
+          considerMerge({
+            side: 'approved',
+            page: app,
+            pair,
+            anchorPageNumber: slSheet.pageNumber,
+            score,
+            sharedViews: viewCheck.sharedViews,
+          });
+        }
+      }
+    }
+
+    for (const sl of slSheets) {
+      if (usedSl.has(sl.pageNumber)) continue;
+      if (getTier2ContentViews(sl).length === 0) continue;
+
+      for (const pair of sheetPairs) {
+        if (
+          pair.slPageNumbers.length === 0 ||
+          pair.approvedPageNumbers.length === 0 ||
+          pair.slPageNumbers.includes(sl.pageNumber)
+        ) {
+          continue;
+        }
+        const pairSlPages = pair.slPageNumbers
+          .map((n) => slByPage.get(n))
+          .filter((p): p is GadPageDiscovery => Boolean(p));
+        const pairAppPages = pair.approvedPageNumbers
+          .map((n) => appByPage.get(n))
+          .filter((p): p is GadPageDiscovery => Boolean(p));
+
+        const existingSlViews = new Set(pairSlPages.flatMap(getTier2ContentViews));
+        const existingSlLifts = new Set(pairSlPages.flatMap(getEffectiveSheetLifts));
+
+        for (const appSheet of pairAppPages) {
+          const viewCheck = evaluateTier2ViewMatch(
+            sl,
+            appSheet,
+            hasStandaloneMrInSl,
+            hasStandaloneMrInApp
+          );
+          if (!viewCheck.compatible) continue;
+
+          const liftCheck = evaluateLiftCompatibility(sl, appSheet, similarTargetMap);
+          if (!liftCheck.compatible) continue;
+
+          const hasUncoveredView = viewCheck.sharedViews.some((v) => !existingSlViews.has(v));
+          const appLifts = new Set(getEffectiveSheetLifts(appSheet));
+          const hasUncoveredLift = sl.elevatorIds.some(
+            (id) =>
+              !existingSlLifts.has(id) &&
+              (appLifts.size === 0 || appLifts.has(id) || liftCheck.bridgedBySimilar)
+          );
+          if (!hasUncoveredView && !hasUncoveredLift) continue;
+
+          const score =
+            viewCheck.score + liftCheck.overlap.length * 20 + (hasUncoveredView ? 30 : 0);
+          considerMerge({
+            side: 'sl',
+            page: sl,
+            pair,
+            anchorPageNumber: appSheet.pageNumber,
+            score,
+            sharedViews: viewCheck.sharedViews,
+          });
+        }
+      }
+    }
+
+    const chosen = bestMerge as Tier2MergeCandidate | null;
+    if (!chosen) break;
+
+    if (chosen.side === 'approved') {
+      usedApproved.add(chosen.page.pageNumber);
+      chosen.pair.approvedPageNumbers = Array.from(
+        new Set([...chosen.pair.approvedPageNumbers, chosen.page.pageNumber])
+      ).sort((a, b) => a - b);
+      chosen.pair.notes = appendBoundedNote(
+        chosen.pair.notes,
+        `Linked split Approved p${chosen.page.pageNumber} (${chosen.page.sheetCode ?? chosen.page.sheetCategory}) via shared views [${chosen.sharedViews.join(', ')}] with SL p${chosen.anchorPageNumber}.`
+      );
+    } else {
+      usedSl.add(chosen.page.pageNumber);
+      chosen.pair.slPageNumbers = Array.from(
+        new Set([...chosen.pair.slPageNumbers, chosen.page.pageNumber])
+      ).sort((a, b) => a - b);
+      chosen.pair.notes = appendBoundedNote(
+        chosen.pair.notes,
+        `Linked split SL p${chosen.page.pageNumber} (${chosen.page.sheetCode ?? chosen.page.sheetCategory}) via shared views [${chosen.sharedViews.join(', ')}] with Approved p${chosen.anchorPageNumber}.`
+      );
+    }
+
+    chosen.pair.coveredElevators = Array.from(
+      new Set([...chosen.pair.coveredElevators, ...getEffectiveSheetLifts(chosen.page)])
+    ).sort();
+    if (
+      chosen.sharedViews.includes('FLOOR_CHART_SCHEDULE') &&
+      chosen.pair.pairKind === 'EXACT_MATCH'
+    ) {
+      chosen.pair.pairKind = 'FLOOR_CHART_LINK';
+    }
+  }
 }
 
 export function proposeProjectMapping(
@@ -461,6 +1022,20 @@ export function proposeProjectMapping(
       existingOneToMany.notes = `${existingOneToMany.notes} Also linked Approved p${app.pageNumber} (${existingOneToMany.approvedPageNumbers.join(', ')}).`;
     }
   }
+
+  // Tier 2: View-driven cross-category & M-to-N split/merge pairing for remaining unmatched sheets
+  const similarTargetMap = buildSimilarTargetMap(slSheets, approvedSheets);
+  runTier2CrossCategoryMapping({
+    slSheets,
+    approvedSheets,
+    sheetPairs,
+    usedSl,
+    usedApproved,
+    hasStandaloneMrInSl,
+    hasStandaloneMrInApp,
+    similarTargetMap,
+    nextPairId: () => `pair-${pairSeq++}`,
+  });
 
   // 4. Surface remaining unmatched SL sheets loudly (`FLAGGED_MISSING` per DEC-011)
   for (const sl of slSheets) {

@@ -244,4 +244,47 @@ out.close()
     assert.equal(pages[0]!.detectedRotationFixDeg, 0);
     assert.equal(pages[1]!.detectedRotationFixDeg, 180);
   });
+
+  it('keeps upright landscape CAD sheets with dense vertical dimension columns at 0 degrees when bottom-right title block is readable', async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'kone-upright-land-vert-'));
+    tempDirs.push(tmpDir);
+
+    const pdfPath = path.join(tmpDir, 'upright_landscape_vertical_dims.pdf');
+    const normDir = path.join(tmpDir, 'norm');
+    const pyExe = await resolvePythonExecutable();
+
+    await execFileAsync(
+      pyExe,
+      [
+        '-c',
+        `
+import sys, fitz
+doc = fitz.open()
+pg = doc.new_page(width=1191, height=842)
+pg.draw_rect(fitz.Rect(24, 24, 1167, 818), width=2)
+tb_x0, tb_y0 = 830, 650
+pg.draw_rect(fitz.Rect(tb_x0, tb_y0, 1167, 818), width=1.5)
+pg.insert_text((tb_x0 + 18, tb_y0 + 40), "KONE", fontsize=16)
+pg.insert_text((tb_x0 + 18, tb_y0 + 70), "Drawing title", fontsize=11)
+pg.insert_text((tb_x0 + 18, tb_y0 + 95), "GUIDE RAIL AND BRACKET FIXING", fontsize=11)
+pg.insert_text((tb_x0 + 18, tb_y0 + 125), "Equipment number(s): 45909971", fontsize=10)
+# Dense vertical dimension labels along 7 shaft columns (v_span >> h_span)
+for col in range(7):
+    x = 80 + col * 100
+    pg.draw_line((x, 60), (x, 760), width=1.2)
+    for row in range(14):
+        pg.insert_text((x + 12, 95 + row * 48), "3100  5000", fontsize=11, rotate=90)
+doc.save(sys.argv[1])
+doc.close()
+`,
+        pdfPath,
+      ],
+      { windowsHide: true }
+    );
+
+    const worker = new PythonPageTriageWorker();
+    const pages = await worker.triagePdf(pdfPath, normDir);
+    assert.equal(pages.length, 1);
+    assert.equal(pages[0]!.detectedRotationFixDeg, 0);
+  });
 });

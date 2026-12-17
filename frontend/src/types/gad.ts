@@ -50,6 +50,8 @@ export type GadSimilarToRuleType =
 export type GadSubViewTag =
   | 'TECH_SPEC_TABLE'
   | 'CAR_SHAFT_SECTION'
+  | 'CAR_SHAFT_PLAN'
+  | 'LIFT_SECTION_VIEW'
   | 'MACHINE_ROOM_PLAN'
   | 'SHAFT_OVERVIEW'
   | 'HOOK_TERRACE_PLAN'
@@ -60,6 +62,8 @@ export type GadSubViewTag =
   | 'REACTION_LOADS_PIT'
   | 'LANDING_OPENING_VIEW'
   | 'FLOOR_CHART_SCHEDULE'
+  | 'CAR_INTERIOR_ITEMS'
+  | 'COP_PANEL_VIEW'
   | 'BRACKET_DETAIL';
 
 export interface GadSimilarToRule {
@@ -81,6 +85,7 @@ export interface GadPageDiscovery {
   elevatorIds: string[];
   contractElevatorIds?: string[];
   subViews?: GadSubViewTag[];
+  discoveryMode?: 'TITLE_BLOCK_CONVENTION' | 'CONTENT_DRIVEN';
   similarToRules: GadSimilarToRule[];
   exceptionNotes: string[];
   sourceMethod: 'NATIVE_AND_SHX' | 'RAPIDOCR_REGIONS' | 'HYBRID';
@@ -265,6 +270,7 @@ export interface GadSpecParamEntry {
   extractionMethod: GadExtractionMethod;
   confidence: number;
   fallbackSource?: 'G_SHEET' | 'A_SHEET' | 'B_SHEET' | null;
+  sourceView?: GadSubViewTag | null;
 }
 
 export interface GadFloorStopRow {
@@ -293,6 +299,7 @@ export interface GadFloorChartSchedule {
   extractionMethod: GadExtractionMethod;
   confidence: number;
   fallbackSource?: 'G_SHEET' | 'A_SHEET' | 'B_SHEET' | null;
+  sourceView?: GadSubViewTag | null;
 }
 
 export interface GadDigitalAnnotationRecord {

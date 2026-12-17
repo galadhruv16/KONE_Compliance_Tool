@@ -85,7 +85,17 @@ ALWAYS_NON_LIFT_PREFIXES = (
     "LC",
     "OP",
     "PG",
-    "FL",
+    "FX",
+    "FY",
+    "FZ",
+    "FCWT",
+    "CWT",
+    "OSG",
+    "KDM",
+    "NMX",
+    "OBC",
+    "OL",
+    "PW",
     "SH",
     "PH",
     "CH",
@@ -114,7 +124,7 @@ _LIFT_SINGLE_PAT = re.compile(
     re.IGNORECASE,
 )
 _NON_LIFT_COMPOUND_PAT = re.compile(
-    r"^(?:[A-Z0-9]+-)?(?:FL|DR|PG|PP|UN|NO|TO|OF|PT|PW|OL|OB|T8|T11|CY)\d+"
+    r"^(?:[A-Z0-9]+-)?(?:FX|FY|FZ|FCWT|CWT|OSG|KDM|NMX|OBC|DR|PG|PP|UN|NO|TO|OF|PT|PW|OL|OB|T8|T11|CY)\d+"
 )
 _ALPHA_LEFT_SKIP = {
     "G",
@@ -122,7 +132,6 @@ _ALPHA_LEFT_SKIP = {
     "B",
     "I",
     "R",
-    "FL",
     "FFL",
     "REV",
     "SH",
@@ -138,6 +147,7 @@ _ALPHA_LEFT_SKIP = {
     "CN",
     "ON",
     "ED",
+    "PW",
 }
 _BAD_LIFT_SUBSTRINGS = (
     "CTS",
@@ -161,6 +171,7 @@ _BAD_LIFT_SUBSTRINGS = (
     "FFL",
     "CYO",
     "OBC",
+    "FCWT",
     "KDM",
     "NMX",
     "KCE",
@@ -268,6 +279,14 @@ def extract_slot_lift_ids(raw_text: str) -> List[str]:
     """
     if not raw_text or not raw_text.strip():
         return []
+
+    # Strip 3-phase electrical notation (e.g. "L1+L2+L3+N+PE") before slot lift matching
+    raw_text = re.sub(
+        r"\bL1\s*\+\s*L2(?:\s*\+\s*L3)?(?:\s*\+\s*N(?:\s*\+\s*PE)?)?\b",
+        " ",
+        raw_text,
+        flags=re.IGNORECASE,
+    )
 
     raw_expanded = expand_lift_token_or_range(raw_text, from_equipment_field=True)
     # Strip sheet-code / paper-size false positives (G1, A1, B4, I2, R1, X1, Y1, E81, EN81, IS14665)

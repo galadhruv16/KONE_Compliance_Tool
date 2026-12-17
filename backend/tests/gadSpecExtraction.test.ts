@@ -23,9 +23,16 @@ import {
   SpecExtractionInput,
   SpecExtractionWorker,
 } from '../src/services/gads/specExtraction.service.js';
+import { buildExtractionPageInputs } from '../src/services/gads/workspace/analysisStage.js';
 import { resolvePythonExecutable } from '../src/services/gads/pythonWorker.js';
 import { GadWorkspaceStore } from '../src/services/gads/workspace.store.js';
-import { GadPageDiscovery, GadPageTriageState, GadSheetCategory } from '../src/types/gad.js';
+import {
+  GadDocumentSlotMetadata,
+  GadPageDiscovery,
+  GadPageTriageState,
+  GadSheetCategory,
+  GadSubViewTag,
+} from '../src/types/gad.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -1773,5 +1780,430 @@ print(json.dumps({"ok": True}))
     } finally {
       await fs.rm(tmpDir, { recursive: true, force: true });
     }
+  });
+
+  it('Phase A4: propagates subViews through buildExtractionPageInputs and /extract, extracts shifted bottom-right spec tables + rotated combined dims, stamps sourceView provenance, and preserves F5a guard', async () => {
+    // 1. Direct unit check on buildExtractionPageInputs subViews propagation
+    const mockSlot: GadDocumentSlotMetadata = {
+      slot: 'slPdf',
+      originalFilename: 'combined.pdf',
+      storedFilename: 'sl.pdf',
+      uploadedAt: new Date().toISOString(),
+      fileSizeBytes: 1024,
+      pageCount: 1,
+      producer: 'UnitTest',
+      creator: 'UnitTest',
+      documentEncodingSummary: 'NATIVE_TEXT',
+      pages: [],
+      discovery: [
+        makeDiscoveryPage(1, 'I_SHEET', {
+          elevatorIds: ['L1'],
+          subViews: ['TECH_SPEC_TABLE', 'CAR_SHAFT_PLAN'] as GadSubViewTag[],
+        }),
+      ],
+    };
+    const builtInputs = buildExtractionPageInputs(mockSlot, [1], new Map());
+    assert.deepStrictEqual(builtInputs[0]?.subViews, ['TECH_SPEC_TABLE', 'CAR_SHAFT_PLAN']);
+
+    // 2. REST API /extract propagation check
+    let capturedInput: SpecExtractionInput | null = null;
+    const { app } = await (async () => {
+      const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'kone-a4-api-'));
+      tempRoots.push(tmpRoot);
+      const store = new GadWorkspaceStore(tmpRoot);
+      const appInstance = createApp({
+        gadWorkspaceStore: store,
+        gadPdfInspector: {
+          async inspectAndRender(_pdfPath: string, thumbsDir: string): Promise<PdfInspectionResult> {
+            await fs.mkdir(thumbsDir, { recursive: true });
+            await fs.writeFile(path.join(thumbsDir, 'page_0001.png'), Buffer.from('PNG'));
+            return {
+              pageCount: 1,
+              producer: 'UnitTest',
+              creator: 'UnitTest',
+              documentEncodingSummary: 'NATIVE_TEXT',
+              pages: [
+                {
+                  pageNumber: 1,
+                  widthPt: 1190,
+                  heightPt: 842,
+                  orientation: 'LANDSCAPE',
+                  pdfRotationDeg: 0,
+                  textCharCount: 200,
+                  vectorPathCount: 100,
+                  imageCount: 0,
+                  annotCount: 0,
+                  hasShxAnnotations: false,
+                  hasAdobeMarkups: false,
+                  encodingKind: 'NATIVE_TEXT',
+                  thumbFilename: 'page_0001.png',
+                },
+              ],
+            };
+          },
+        },
+        gadPageTriageWorker: {
+          async triagePdf(_pdfPath: string, normDir: string): Promise<GadPageTriageState[]> {
+            await fs.mkdir(normDir, { recursive: true });
+            await fs.writeFile(path.join(normDir, 'page_0001_norm.png'), Buffer.from('PNG'));
+            return [
+              {
+                pageNumber: 1,
+                pageClass: 'CAD_DRAWING',
+                autoSkipped: false,
+                effectiveSkipped: false,
+                manualOverride: null,
+                detectedRotationFixDeg: 0,
+                effectiveRotationDeg: 0,
+                skewDeg: 0,
+                confidence: 0.99,
+                reasons: ['test'],
+                normThumbFilename: 'page_0001_norm.png',
+              },
+            ];
+          },
+          async renderSingleNormalizedThumb(_p, _n, outPng) {
+            await fs.writeFile(outPng, Buffer.from('PNG'));
+          },
+        },
+        gadSheetDiscoveryWorker: {
+          async discoverPages(): Promise<GadPageDiscovery[]> {
+            return [
+              makeDiscoveryPage(1, 'I_SHEET', {
+                sheetCode: null,
+                elevatorIds: ['L1'],
+                subViews: ['TECH_SPEC_TABLE', 'CAR_SHAFT_PLAN'],
+              }),
+            ];
+          },
+        },
+        gadSpecExtractionWorker: {
+          async extractSpecs(input: SpecExtractionInput) {
+            capturedInput = input;
+            return {
+              slPages: input.slPages.map((pg) => ({
+                slot: 'slPdf',
+                pageNumber: pg.pageNumber,
+                sheetCategory: pg.sheetCategory,
+                sheetCode: pg.sheetCode,
+                extractionMethod: 'NATIVE_TEXT',
+                specParams: [],
+                dimensionCallouts: [],
+                floorCharts: [],
+                digitalAnnotations: [],
+                warnings: [],
+              })),
+              approvedPages: input.approvedPages.map((pg) => ({
+                slot: 'approvedPdf',
+                pageNumber: pg.pageNumber,
+                sheetCategory: pg.sheetCategory,
+                sheetCode: pg.sheetCode,
+                extractionMethod: 'NATIVE_TEXT',
+                specParams: [],
+                dimensionCallouts: [],
+                floorCharts: [],
+                digitalAnnotations: [],
+                warnings: [],
+              })),
+            };
+          },
+        },
+      });
+      return { app: appInstance };
+    })();
+
+    const createRes = await request(app)
+      .post('/api/v1/gads/projects')
+      .send({ projectName: 'Adaptive SubViews Gate', towerOrScope: 'L1' });
+    const projectId = createRes.body.data.project.projectId as string;
+    await request(app)
+      .post(`/api/v1/gads/projects/${projectId}/files`)
+      .attach('slPdf', makeFakePdfBuffer(), 'sl.pdf')
+      .attach('approvedPdf', makeFakePdfBuffer(), 'app.pdf');
+    await request(app).post(`/api/v1/gads/projects/${projectId}/triage`);
+    await request(app).post(`/api/v1/gads/projects/${projectId}/discover`);
+    const propRes = await request(app).post(`/api/v1/gads/projects/${projectId}/mapping/propose`);
+    const mapping = propRes.body.data.mapping;
+    await request(app)
+      .put(`/api/v1/gads/projects/${projectId}/mapping`)
+      .send({ elevators: mapping.elevators, sheetPairs: mapping.sheetPairs, lock: true });
+    const extRes = await request(app).post(`/api/v1/gads/projects/${projectId}/extract`);
+    assert.strictEqual(extRes.status, 200);
+    assert.ok(capturedInput !== null);
+    assert.deepStrictEqual(
+      (capturedInput as SpecExtractionInput).slPages[0]?.subViews,
+      ['TECH_SPEC_TABLE', 'CAR_SHAFT_PLAN']
+    );
+
+    // 3. Python worker checks for shifted bottom-right G-spec table, subView triggers, sourceView provenance & F5a guard
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'kone-a4-py-'));
+    tempRoots.push(tmpDir);
+    const pyExe = await resolvePythonExecutable();
+    const pyDir = path.resolve(process.cwd(), 'python');
+    const shiftedPdfPath = path.join(tmpDir, 'shifted_gi.pdf');
+    const mslPdfPath = path.join(tmpDir, 'subview_ms.pdf');
+
+    const pyScript = `
+import json, sys, fitz
+sys.path.insert(0, ${JSON.stringify(pyDir)})
+import extractors.pipeline as pl
+import extractors.callouts_and_msl as cm
+from extractors.table_grid import find_spec_table_grid
+from extractors.tokens import SpatialToken
+
+W, H = 1190, 842
+
+# A) Shifted bottom-right G-Spec grid (y=0.54..0.90, x=0.52..0.95) + CAR AND SHAFT PLAN top-left (rasterized scan)
+vec_doc = fitz.open()
+vpg = vec_doc.new_page(width=W, height=H)
+vpg.insert_text((60, 80), "CAR AND SHAFT PLAN FOR ELEVATOR(S): L1", fontsize=13)
+vpg.insert_text((90, 160), "2800 WW", fontsize=14)
+vpg.insert_text((90, 220), "2400 WD", fontsize=14)
+vpg.insert_text((260, 220), "2600 CH", fontsize=14, rotate=90)
+
+col_xs = [0.52 * W, 0.78 * W, 0.95 * W]
+row_ys = [0.54 * H, 0.60 * H, 0.66 * H, 0.72 * H, 0.78 * H, 0.84 * H, 0.90 * H]
+shp = vpg.new_shape()
+for y in row_ys:
+    shp.draw_line((col_xs[0], y), (col_xs[-1], y))
+for x in col_xs:
+    shp.draw_line((x, row_ys[0]), (x, row_ys[-1]))
+shp.finish(color=(0, 0, 0), width=1.2)
+shp.commit()
+spec_rows = [
+    ("TECHNICAL SPECIFICATION FOR ELEVATOR", "L1"),
+    ("Equipment Number", "L1"),
+    ("Safety code", "EN81-20:2020"),
+    ("Rated load", "1600 kg"),
+    ("Rated speed", "2.5 m/s"),
+    ("Travel", "45000 mm"),
+]
+for idx, (lbl, val) in enumerate(spec_rows):
+    yt = row_ys[idx] + 24
+    vpg.insert_text((col_xs[0] + 8, yt), lbl, fontsize=10)
+    vpg.insert_text((col_xs[1] + 10, yt), val, fontsize=10)
+
+pix = vpg.get_pixmap(matrix=fitz.Matrix(2.0, 2.0), alpha=False)
+scan_doc = fitz.open()
+spg = scan_doc.new_page(width=W, height=H)
+spg.insert_image(spg.rect, pixmap=pix)
+scan_doc.save(${JSON.stringify(shiftedPdfPath)})
+scan_doc.close()
+vec_doc.close()
+
+chk_doc = fitz.open(${JSON.stringify(shiftedPdfPath)})
+grid_hit = find_spec_table_grid(chk_doc[0], 0, 0.0)
+assert grid_hit is not None and grid_hit["bbox"][1] >= 0.52, grid_hit
+chk_doc.close()
+
+shifted_ext = pl.extract_project_specs({
+    "slPdfPath": ${JSON.stringify(shiftedPdfPath)},
+    "approvedPdfPath": "",
+    "slPages": [{
+        "pageNumber": 1,
+        "sheetCategory": "I_SHEET",
+        "sheetCode": None,
+        "subViews": ["TECH_SPEC_TABLE", "CAR_SHAFT_PLAN", "CAR_SHAFT_SECTION"],
+        "rotationDeg": 0,
+        "skewDeg": 0.0,
+        "elevatorIds": ["L1"],
+    }],
+    "approvedPages": [],
+})
+s_pg = shifted_ext["slPages"][0]
+spec_by_k = {p["canonicalKey"]: p for p in s_pg["specParams"]}
+assert spec_by_k.get("rated_load", {}).get("numericValue") == 1600.0, s_pg["specParams"]
+assert spec_by_k.get("rated_speed", {}).get("numericValue") == 2.5, s_pg["specParams"]
+assert spec_by_k.get("travel", {}).get("numericValue") == 45000.0, s_pg["specParams"]
+assert spec_by_k["rated_load"].get("sourceView") == "TECH_SPEC_TABLE", spec_by_k["rated_load"]
+
+dim_by_k = {d["canonicalKey"]: d for d in s_pg["dimensionCallouts"]}
+assert dim_by_k.get("shaft_width_ww", {}).get("numericValue") == 2800.0, s_pg["dimensionCallouts"]
+assert dim_by_k.get("car_height_ch", {}).get("numericValue") == 2600.0, s_pg["dimensionCallouts"]
+assert dim_by_k["shaft_width_ww"].get("sourceView") == "CAR_SHAFT_PLAN", dim_by_k["shaft_width_ww"]
+
+# B) Multi-caption mixed page + bottom-left Floor Chart + UNKNOWN_NEEDS_REVIEW sourceView=None + B-shaft travel
+mixed_doc = fitz.open()
+mp = mixed_doc.new_page(width=W, height=H)
+mp.insert_text((60, 70), "CAR AND SHAFT PLAN", fontsize=11)
+mp.insert_text((80, 120), "2800 WW", fontsize=11)
+mp.insert_text((680, 70), "LIFT SECTION VIEW", fontsize=11)
+mp.insert_text((700, 120), "5500 SH", fontsize=11)
+mp.insert_text((700, 150), "TRAVEL: 48000 mm", fontsize=11)
+mp.insert_text((680, 420), "FORCES ON PIT", fontsize=11)
+mp.insert_text((700, 470), "1000 LL", fontsize=11)
+mp.insert_text((60, 490), "Floor NO", fontsize=9)
+mp.insert_text((115, 490), "A", fontsize=9)
+mp.insert_text((145, 490), "Floor Mark", fontsize=9)
+mp.insert_text((215, 490), "Floor Distance", fontsize=9)
+for sy, fno, sa, fm, fd in [(520, "3", "X", "2", ""), (545, "2", "X", "1", "3250"), (570, "1", "M", "G", "4000")]:
+    mp.insert_text((68, sy), fno, fontsize=9)
+    mp.insert_text((115, sy), sa, fontsize=9)
+    mp.insert_text((150, sy), fm, fontsize=9)
+    if fd:
+        mp.insert_text((220, sy), fd, fontsize=9)
+for idx in range(18):
+    mp.insert_text((360 + (idx % 3) * 80, 260 + (idx // 3) * 20), f"CAD {idx}", fontsize=8)
+
+# Page 2: UNKNOWN_NEEDS_REVIEW with no captions and empty subViews
+up = mixed_doc.new_page(width=W, height=H)
+up.insert_text((200, 220), "2500 WW", fontsize=11)
+for idx in range(26):
+    up.insert_text((60, 300 + idx * 14), f"COVER NOTE {idx}", fontsize=8)
+
+# Page 3: UNKNOWN_NEEDS_REVIEW with 0 dims (triggers dimOcrFallbackUsed)
+up0 = mixed_doc.new_page(width=W, height=H)
+for idx in range(28):
+    up0.insert_text((60, 120 + idx * 16), f"EMPTY SHEET LINE {idx}", fontsize=8)
+
+mp, up, up0 = mixed_doc[0], mixed_doc[1], mixed_doc[2]
+
+orig_dual = pl.ocr_bgr_dual_orientation
+pl.ocr_bgr_dual_orientation = lambda eng, bgr, region_box=(0.0, 0.0, 1.0, 1.0): []
+try:
+    mixed_res_p1 = pl.extract_page_structured(
+        mp,
+        {
+            "pageNumber": 1,
+            "sheetCategory": "I_SHEET",
+            "sheetCode": None,
+            "subViews": ["CAR_SHAFT_PLAN", "LIFT_SECTION_VIEW", "BUILDER_PIT_FORCES", "FLOOR_CHART_SCHEDULE"],
+            "rotationDeg": 0,
+            "skewDeg": 0.0,
+            "elevatorIds": ["L1"],
+        },
+        "slPdf",
+        None,
+    )
+    p1_dims = {d["canonicalKey"]: d for d in mixed_res_p1["dimensionCallouts"]}
+    assert p1_dims["shaft_width_ww"]["sourceView"] == "CAR_SHAFT_PLAN", p1_dims["shaft_width_ww"]
+    assert p1_dims["shaft_headroom_sh"]["sourceView"] == "LIFT_SECTION_VIEW", p1_dims["shaft_headroom_sh"]
+    assert p1_dims["door_clear_width_ll"]["sourceView"] == "BUILDER_PIT_FORCES", p1_dims["door_clear_width_ll"]
+    b_trav = next((s for s in mixed_res_p1["specParams"] if s["canonicalKey"] == "b_sheet_travel"), None)
+    assert b_trav is not None and b_trav["sourceView"] == "LIFT_SECTION_VIEW", mixed_res_p1["specParams"]
+    assert len(mixed_res_p1["floorCharts"]) == 1, mixed_res_p1
+    assert mixed_res_p1["floorCharts"][0]["travelSumMm"] == 7250, mixed_res_p1["floorCharts"][0]
+
+    unk_res = pl.extract_page_structured(
+        up,
+        {
+            "pageNumber": 2,
+            "sheetCategory": "UNKNOWN_NEEDS_REVIEW",
+            "sheetCode": None,
+            "subViews": [],
+            "rotationDeg": 0,
+            "skewDeg": 0.0,
+            "elevatorIds": ["L1"],
+        },
+        "slPdf",
+        None,
+    )
+    unk_ww = next((d for d in unk_res["dimensionCallouts"] if d["canonicalKey"] == "shaft_width_ww"), None)
+    assert unk_ww is not None and unk_ww.get("sourceView") is None, unk_ww
+
+    unk0_res = pl.extract_page_structured(
+        up0,
+        {
+            "pageNumber": 3,
+            "sheetCategory": "UNKNOWN_NEEDS_REVIEW",
+            "sheetCode": None,
+            "subViews": [],
+            "rotationDeg": 0,
+            "skewDeg": 0.0,
+            "elevatorIds": ["L1"],
+        },
+        "slPdf",
+        None,
+    )
+    assert unk0_res.get("dimOcrFallbackUsed") is True, unk0_res
+finally:
+    pl.ocr_bgr_dual_orientation = orig_dual
+    mixed_doc.close()
+
+# C) All caption mappings (MACHINE ROOM, VIEW FROM LANDING, HEADROOM & PIT, TOP/PIT CLEARANCES)
+cap_callouts = cm.extract_dimension_and_hardware_callouts(
+    [
+        SpatialToken(0.10, 0.10, 0.25, 0.12, "MACHINE ROOM PLAN", "NATIVE_TEXT"),
+        SpatialToken(0.12, 0.18, 0.18, 0.20, "3950 HT", "NATIVE_TEXT"),
+        SpatialToken(0.60, 0.10, 0.78, 0.12, "VIEW FROM LANDING", "NATIVE_TEXT"),
+        SpatialToken(0.62, 0.18, 0.68, 0.20, "1000 LL", "NATIVE_TEXT"),
+        SpatialToken(0.10, 0.55, 0.28, 0.57, "HEADROOM & PIT", "NATIVE_TEXT"),
+        SpatialToken(0.12, 0.62, 0.18, 0.64, "5200 SH", "NATIVE_TEXT"),
+        SpatialToken(0.60, 0.55, 0.76, 0.57, "TOP CLEARANCES", "NATIVE_TEXT"),
+        SpatialToken(0.62, 0.62, 0.68, 0.64, "4550 PH", "NATIVE_TEXT"),
+    ],
+    1,
+    ["L1"],
+    "NATIVE_TEXT",
+)
+cap_by_k = {c["canonicalKey"]: c["sourceView"] for c in cap_callouts}
+assert cap_by_k.get("top_height_ht") == "MACHINE_ROOM_PLAN", cap_by_k
+assert cap_by_k.get("door_clear_width_ll") == "LANDING_OPENING_VIEW", cap_by_k
+assert cap_by_k.get("shaft_headroom_sh") == "AUTHORITY_CLEARANCE_TABLE", cap_by_k
+assert cap_by_k.get("pit_depth_ph") == "LIFT_SECTION_VIEW", cap_by_k
+
+# D) M/S extraction triggered via subViews=['CAR_INTERIOR_ITEMS', 'COP_PANEL_VIEW'] on UNKNOWN_NEEDS_REVIEW
+ms_doc = fitz.open()
+ms_pg = ms_doc.new_page(width=W, height=H)
+ms_pg.insert_text((230, 120), "Main COP", fontsize=9)
+ms_pg.insert_text((240, 145), "325", fontsize=9)
+ms_pg.insert_text((600, 510), "DESCRIPTION OF ITEMS", fontsize=9)
+ms_pg.insert_text((600, 530), "5 Side Wall", fontsize=8)
+ms_pg.insert_text((730, 530), "PP10FT Steel", fontsize=8)
+ms_doc.save(${JSON.stringify(mslPdfPath)})
+ms_doc.close()
+
+ms_ext = pl.extract_project_specs({
+    "slPdfPath": ${JSON.stringify(mslPdfPath)},
+    "approvedPdfPath": "",
+    "slPages": [{
+        "pageNumber": 1,
+        "sheetCategory": "UNKNOWN_NEEDS_REVIEW",
+        "sheetCode": None,
+        "subViews": ["CAR_INTERIOR_ITEMS", "COP_PANEL_VIEW"],
+        "rotationDeg": 0,
+        "skewDeg": 0.0,
+        "elevatorIds": ["L1"],
+    }],
+    "approvedPages": [],
+})
+ms_by_k = {s["canonicalKey"]: s for s in ms_ext["slPages"][0]["specParams"]}
+assert ms_by_k.get("cop_main_width_mm", {}).get("sourceView") == "COP_PANEL_VIEW", ms_by_k
+assert ms_by_k.get("item_5_side_wall", {}).get("sourceView") == "CAR_INTERIOR_ITEMS", ms_by_k
+
+# E) F5a guard preserved even when subViews includes FLOOR_CHART_SCHEDULE on dense native-text FLOOR_CHART (< 800 drawings)
+fc_doc = fitz.open()
+fpg = fc_doc.new_page(width=W, height=H)
+for idx in range(30):
+    fpg.insert_text((60 + (idx % 5) * 120, 120 + (idx // 5) * 40), f"FC ITEM {idx}", fontsize=10)
+fc_called = {"count": 0}
+pl.ocr_bgr_dual_orientation = lambda *a, **kw: fc_called.__setitem__("count", fc_called["count"] + 1) or []
+try:
+    fc_res = pl.extract_page_structured(
+        fpg,
+        {
+            "pageNumber": 1,
+            "sheetCategory": "FLOOR_CHART",
+            "sheetCode": "B-9",
+            "subViews": ["FLOOR_CHART_SCHEDULE"],
+            "rotationDeg": 0,
+            "skewDeg": 0.0,
+            "elevatorIds": ["L1"],
+        },
+        "slPdf",
+        pl._LazyRapidOCR(),
+    )
+    assert fc_called["count"] == 0, "F5a regression: dual OCR must not run on dense native FLOOR_CHART"
+    assert fc_res["extractionMethod"] == "NATIVE_TEXT", fc_res["extractionMethod"]
+    assert fc_res.get("dimOcrFallbackUsed") is False, fc_res
+finally:
+    pl.ocr_bgr_dual_orientation = orig_dual
+    fc_doc.close()
+
+print(json.dumps({"ok": True}))
+`;
+    const { stdout } = await execFileAsync(pyExe, ['-c', pyScript], { timeout: 90000 });
+    const parsed = JSON.parse(stdout.trim());
+    assert.strictEqual(parsed.ok, true);
   });
 });

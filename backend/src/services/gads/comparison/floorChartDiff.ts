@@ -8,23 +8,35 @@ import {
 } from '../../../types/gad.js';
 import { normalizeText } from './specEquivalence.js';
 
+function pickBestMatchingChart(charts: GadFloorChartSchedule[]): GadFloorChartSchedule | null {
+  if (charts.length === 0) return null;
+  if (charts.length === 1) return charts[0]!;
+  return [...charts].sort((a, b) => {
+    const aHasStops = a.stops.length > 0 ? 0 : 1;
+    const bHasStops = b.stops.length > 0 ? 0 : 1;
+    if (aHasStops !== bHasStops) return aHasStops - bHasStops;
+    return a.elevatorIds.length - b.elevatorIds.length;
+  })[0]!;
+}
+
 export function selectFloorChartForLift(
   pages: GadPageExtractionResult[],
   targetLift: string,
   inheritedFromLift: string | null
 ): GadFloorChartSchedule | null {
   const allCharts = pages.flatMap((p) => p.floorCharts);
-  const direct = allCharts.find((fc) => fc.elevatorIds.includes(targetLift));
+  const direct = pickBestMatchingChart(allCharts.filter((fc) => fc.elevatorIds.includes(targetLift)));
   if (direct) return direct;
 
   if (inheritedFromLift) {
-    const inherited = allCharts.find((fc) => fc.elevatorIds.includes(inheritedFromLift));
+    const inherited = pickBestMatchingChart(
+      allCharts.filter((fc) => fc.elevatorIds.includes(inheritedFromLift))
+    );
     if (inherited) return inherited;
   }
 
   // Only fall back to un-scoped group charts (never match a chart explicitly scoped to unrelated lifts)
-  const genericChart = allCharts.find((fc) => fc.elevatorIds.length === 0);
-  return genericChart ?? null;
+  return pickBestMatchingChart(allCharts.filter((fc) => fc.elevatorIds.length === 0));
 }
 
 function computeTravelSumMm(chart: GadFloorChartSchedule | null): number | null {

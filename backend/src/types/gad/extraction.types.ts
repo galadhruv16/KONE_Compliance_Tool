@@ -1,4 +1,4 @@
-import { GadSheetCategory } from './discovery.types.js';
+import { GadSheetCategory, GadSubViewTag } from './discovery.types.js';
 
 export type GadPdfSlot = 'slPdf' | 'approvedPdf';
 export type GadPdfSlotKey = 'sl' | 'approved';
@@ -27,6 +27,7 @@ export interface GadSpecParamEntry {
   verificationNote?: string;
   alternateValues?: string[];
   fallbackSource?: 'G_SHEET' | 'A_SHEET' | 'B_SHEET' | null;
+  sourceView?: GadSubViewTag | null;
 }
 
 export interface GadFloorStopRow {

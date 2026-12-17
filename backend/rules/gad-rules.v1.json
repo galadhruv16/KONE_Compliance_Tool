@@ -1,5 +1,5 @@
 {
-  "version": "1.0.0",
+  "version": "1.1.0",
   "gSheetSpecRules": [
     { "key": "equipment_number", "patterns": ["equipment number", "equinment number", "equiomenl number"] },
     { "key": "safety_code", "patterns": ["safety code", "sofety code", "safely code"] },
@@ -116,5 +116,260 @@
   ],
   "bomImpactPattern": "\\b(SH|PH|CH|BB|DD|WW|WD|LL|HH|LR|HR|DBG|LOAD|SPEED|TRAVEL|STOPS?|HANDRAIL|CEILING|FINISH|FIREMAN|FRD|DCS|DOP|COP|LOP|LCS|LCI|HLI|KDS|(?:LANDING\\s*|CAR\\s*)?DOOR\\s*(?:TYPE|WIDTH|HEIGHT|FINISH|MODEL|OPENING|SIZE)|CAR\\s*HEIGHT|MACHINE|DRIVE|ADD|REMOVE|ROSE\\s*GOLD|DOT\\s*MATRIX|TRAP\\s*DOOR)\\b",
   "localPositionPattern": "\\b(left\\s*side|right\\s*side|on\\s*left|on\\s*right|wall\\s*filling|masonry|builder\\s*work|site\\s*note|illumination|pit\\s*clean)\\b",
-  "crossSheetPointerPattern": "\\b(comments?\\s+as\\s+per|refer\\s+(?:comments?|n[o0][lt]e|sheet|page|tower|drawing)|see\\s+sheet)\\b"
+  "crossSheetPointerPattern": "\\b(comments?\\s+as\\s+per|refer\\s+(?:comments?|n[o0][lt]e|sheet|page|tower|drawing)|see\\s+sheet)\\b",
+  "viewSignatures": {
+    "TECH_SPEC_TABLE": {
+      "patterns": [
+        "technical\\s+specificat[il][o0]n(?:\\s+f[o0]r\\s+elevat[o0]r)?",
+        "k[o0]ne\\s+pr[o0]duct\\s+type",
+        "car\\s+[il]nternal\\s+(?:w[il]dth|depth|he[il]ght)",
+        "acc[eo]lerat[il][o0]n\\s*/\\s*decelerat[il][o0]n",
+        "no\\.?\\s*of\\s*fl[o0]{2}rs\\s*/\\s*(?:no\\.?\\s*of\\s*)?st[o0]ps",
+        "rat[eo]d\\s+l[o0]ad[\\s\\S]{0,180}rat[eo]d\\s+sp[eo]{2}d",
+        "general\\s+(?:drawing|arrangement|specification)"
+      ],
+      "excludePatterns": [
+        "(?:see|refer)\\s+technical\\s+specification"
+      ],
+      "categoryAffinity": "G_SHEET",
+      "weight": 0.65,
+      "minHits": 1
+    },
+    "CAR_SHAFT_SECTION": {
+      "patterns": [
+        "car\\s+(?:and|&)\\s+shaft\\s+sect[il][o0]n",
+        "p[il]t\\s+and\\s+t[o0]p\\s+clearances?",
+        "f[o0]r\\s+elevat[o0]r\\(?s\\)?",
+        "[il]nstallat[il][o0]n\\s+lay[o0]ut"
+      ],
+      "excludePatterns": [
+        "buffer\\s+compressed",
+        "headroom\\s*&\\s*pit",
+        "headroom&pit"
+      ],
+      "categoryAffinity": "I_SHEET",
+      "weight": 0.45,
+      "minHits": 1
+    },
+    "CAR_SHAFT_PLAN": {
+      "patterns": [
+        "car\\s+(?:and|&)\\s+shaft\\s+plan",
+        "plumb[il]ng\\s*\\(wire\\)",
+        "plumb[il]ng\\s*:",
+        "plumb[il]ng\\s+and\\s+gu[il]des",
+        "gu[il]des?\\s*:[^\\n]*(?:dbg|ww|car\\s+and\\s+shaft)",
+        "cwt\\s+pos[il]t[il][o0]n"
+      ],
+      "excludePatterns": [
+        "buffer\\s+compressed",
+        "headroom\\s*&\\s*pit",
+        "headroom&pit"
+      ],
+      "categoryAffinity": "I_SHEET",
+      "weight": 0.58,
+      "minHits": 1
+    },
+    "LIFT_SECTION_VIEW": {
+      "patterns": [
+        "l[il]ft\\s+sect[il][o0]n\\s+v[il]ew",
+        "elevat[o0]r\\s+sect[il][o0]n\\s+v[il]ew",
+        "[o0]sg\\s+l[o0]cat[il][o0]n",
+        "tens[il][o0]n\\s+we[il]ght",
+        "r[o0]p[il]ng\\s+csw",
+        "t[o0]p\\s+clearances?",
+        "p[il]t\\s+clearances?"
+      ],
+      "excludePatterns": [
+        "buffer\\s+compressed",
+        "headroom\\s*&\\s*pit",
+        "headroom&pit"
+      ],
+      "categoryAffinity": "I_SHEET",
+      "weight": 0.55,
+      "minHits": 1
+    },
+    "MACHINE_ROOM_PLAN": {
+      "patterns": [
+        "mach[il]ne\\s+r[o0]{2}m\\s+(?:plan|lay[o0]ut|d[o0]{2}r)",
+        "m/?c\\s+r[o0]{2}m\\s+(?:plan|d[o0]{2}r)",
+        "mach[il]ne\\s+r[o0]{2}m\\s*:",
+        "m[ao]ch[il][nm]{1,2}e\\s*r[o0pm]{2,4}\\s*(?:plan|lay[o0]ut|d[o0]{2}r|:)",
+        "f[il]re\\s+tank",
+        "d[o0]m\\.?\\s+tank",
+        "flush[il]ng\\s+tank",
+        "exhaust\\s+fan",
+        "kceccg"
+      ],
+      "excludePatterns": [],
+      "categoryAffinity": "I_SHEET",
+      "weight": 0.55,
+      "minHits": 1
+    },
+    "SHAFT_OVERVIEW": {
+      "patterns": [
+        "pressur[il]zat[il][o0]n",
+        "trap\\s+d[o0]{2}r\\s+(?:of\\s+s[il]ze|agreed)",
+        "refer\\s+n[o0]te[^\\n]*page",
+        "shaft\\s+[o0]verv[il]ew"
+      ],
+      "excludePatterns": [],
+      "categoryAffinity": "I_SHEET",
+      "weight": 0.4,
+      "minHits": 1
+    },
+    "HOOK_TERRACE_PLAN": {
+      "patterns": [
+        "plan\\s+f[o0]r\\s+h[o0]{2}k",
+        "h[o0]{2}k\\s+at\\s+lmr",
+        "terrace\\s+plan",
+        "h[o0]{2}k\\s+plan"
+      ],
+      "excludePatterns": [],
+      "categoryAffinity": "I_SHEET",
+      "weight": 0.5,
+      "minHits": 1
+    },
+    "AUTHORITY_CLEARANCE_TABLE": {
+      "patterns": [
+        "headr[o0]{2}m\\s*&\\s*p[il]t",
+        "headr[o0]{2}m&p[il]t",
+        "refuge\\s+space",
+        "buffer\\s+c[o0]mpressed",
+        "t[o0]p\\s*&\\s*b[o0]tt[o0]m\\s+clearance",
+        "auth[o0]r[il]ty\\s+appr[o0]val",
+        "appr[o0]val\\s+lay[o0]ut",
+        "clause\\s*\\(en\\)"
+      ],
+      "excludePatterns": [],
+      "categoryAffinity": "LAYOUT_A_SHEET",
+      "weight": 0.6,
+      "minHits": 1
+    },
+    "BUILDER_PIT_FORCES": {
+      "patterns": [
+        "f[o0]rces?\\s+[o0]n\\s+p[il]t",
+        "l[il]ft[il]ng\\s+eye\\s+placement",
+        "l[il]ft[il]ng\\s+h[o0]{2}k\\s+deta[il]l",
+        "l[il]ft\\s+well\\s+access[o0]r[il]es",
+        "lay[o0]ut\\s+f[o0]r\\s+bu[il]lder"
+      ],
+      "excludePatterns": [],
+      "categoryAffinity": "LAYOUT_B_SHEET",
+      "weight": 0.58,
+      "minHits": 1
+    },
+    "BUILDER_GUIDE_RAILS": {
+      "patterns": [
+        "gu[ai]{1,2}de\\s*r[ao][il]?l\\s*(?:and|&)\\s*(?:[a-z]{4,9}\\s*be[ao]m|br[ao]cket)",
+        "gu[il]de\\s+ra[il]l\\s+(?:and|&)\\s+(?:dividing\\s+beam|bracket)",
+        "gu[il]de\\s+ra[il]l\\s+f[o0]rce"
+      ],
+      "excludePatterns": [],
+      "categoryAffinity": "LAYOUT_B_SHEET",
+      "weight": 0.58,
+      "minHits": 1
+    },
+    "REACTION_LOADS_MR": {
+      "patterns": [
+        "max[il]?mum\\s+react[il][o0]n\\s+l[o0]ads?[^\\n]*(?:mach[il]ne|rm\\s*\\d)",
+        "react[il][o0]n\\s+l[o0]ads?\\s*(?:on|in)\\s+mach[il]ne",
+        "\\brm(?:5|6|7|8|9|10)\\b"
+      ],
+      "excludePatterns": [],
+      "categoryAffinity": "I_SHEET",
+      "weight": 0.35,
+      "minHits": 1
+    },
+    "REACTION_LOADS_PIT": {
+      "patterns": [
+        "max[il]?mum\\s+react[il][o0]n\\s+l[o0]ads?\\s*(?:on\\s+)?p[il]t",
+        "react[il][o0]n\\s+l[o0]ads?[^\\n]*(?:p[il]t|rp\\s*\\d)",
+        "\\brp[1-5]\\b"
+      ],
+      "excludePatterns": [],
+      "categoryAffinity": "LAYOUT_B_SHEET",
+      "weight": 0.45,
+      "minHits": 1
+    },
+    "LANDING_OPENING_VIEW": {
+      "patterns": [
+        "v[il]?ew\\s+from\\s+l[ao]nd[il]ng",
+        "f[o0]r\\s+l[ao]nd[il]ng\\s+call",
+        "l[ao]nd[il]ng\\s+call\\s+fl[o0]{2}r",
+        "l[ao]nd[il]ng\\s+raw\\s+[o0]pen[il]ng",
+        "structur[ao]l\\s+[o0]pe[nh][il]ng",
+        "l[o0]p\\s+and\\s+h[lu][il]?",
+        "h[o0]le\\s+pr[o0]v[il]s[il][o0]n\\s+by\\s+cust[o0]mer",
+        "l[ao]nd[il]ng\\s+draw[il]ng"
+      ],
+      "excludePatterns": [],
+      "categoryAffinity": "LANDING_DRAWING",
+      "weight": 0.4,
+      "minHits": 1
+    },
+    "FLOOR_CHART_SCHEDULE": {
+      "patterns": [
+        "fl[o0]{2}r\\s*chart",
+        "fl[o0]{2}r\\s*n[o0]\\b[\\s\\S]{0,240}fl[o0]{2}r\\s*(?:m[ao]rk|d[il]st)",
+        "fl[o0]{2}r\\s*m[ao]rk[\\s\\S]{0,240}fl[o0]{2}r\\s*d[il]st",
+        "served\\s*s[il]de[\\s\\S]{0,240}fl[o0]{2}r\\s*d[il]st"
+      ],
+      "excludePatterns": [
+        "floor\\s+plan\\s+view"
+      ],
+      "categoryAffinity": "FLOOR_CHART",
+      "weight": 0.7,
+      "minHits": 1
+    },
+    "CAR_INTERIOR_ITEMS": {
+      "patterns": [
+        "car\\s+[il]nter[il][o0]r(?:\\s+draw[il]ng)?",
+        "(?:car\\s+wall|car\\s+ce[il]l[il]ng|car\\s+fl[o0]{2}r)[\\s\\S]{0,300}(?:handr[ao][il]{2,3}|m[il]rr[o0]r|sk[il]rt[il]ng|fr[o0]nt\\s+wall|s[il]de\\s+wall)",
+        "descript[il][o0]n\\s+of\\s+[il]tems[\\s\\S]{0,400}(?:fl[o0]{2}r\\s*dec|r[o0]{2}f|fr[o0]nt\\s*wall|s[il]de\\s*wall|handr[ao][il]{2,3})"
+      ],
+      "excludePatterns": [
+        "abbreviations\\s*:",
+        "reservation\\s+for\\s+car\\s+interior",
+        "car\\s+shell\\s+floor\\s+thickness"
+      ],
+      "categoryAffinity": "CAR_INTERIOR_DRAWING",
+      "weight": 0.55,
+      "minHits": 1
+    },
+    "COP_PANEL_VIEW": {
+      "patterns": [
+        "c[o0]p\\s+draw[il]ng",
+        "car\\s+[o0]perat[il]ng\\s+panel",
+        "c[o0]p\\s+face\\s*plate",
+        "c[o0]p\\s+p[o0]s[il]t[il][o0]n",
+        "descript[il][o0]n\\s+of\\s+[il]tems[\\s\\S]{0,400}(?:[il]nterc[o0]m|push\\s*butt[o0]n|m[il]n[il]\\s*usb|face\\s*plate|key\\s*sw[il]tch)",
+        "[il]nterc[o0]m[\\s\\S]{0,200}push\\s*butt[o0]n"
+      ],
+      "excludePatterns": [
+        "abbreviations\\s*:"
+      ],
+      "categoryAffinity": "COP_DRAWING",
+      "weight": 0.55,
+      "minHits": 1
+    },
+    "BRACKET_DETAIL": {
+      "patterns": [
+        "bracket\\s+deta[il]l",
+        "center\\s+beam",
+        "gu[il]de\\s+ra[il]l\\s+bracket"
+      ],
+      "excludePatterns": [],
+      "categoryAffinity": "UNKNOWN_NEEDS_REVIEW",
+      "weight": 0.25,
+      "minHits": 1
+    }
+  },
+  "coverPageExclusions": [
+    "floor plan view",
+    "list of drawings",
+    "drawing index",
+    "transmittal",
+    "cover sheet",
+    "document index"
+  ]
 }

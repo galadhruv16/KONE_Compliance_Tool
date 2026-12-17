@@ -187,7 +187,7 @@ def collect_native_and_annot_tokens(
         title = str(annot.info.get("title") or "").strip()
         content = str(annot.info.get("content") or "").strip()
         mod_date = str(annot.info.get("modDate") or "").strip() or None
-        rect_norm = transform_norm_rect(annot.rect, w, h, rotation_deg)
+        rect_norm = transform_norm_rect(annot.rect * page.rotation_matrix, w, h, rotation_deg)
 
         is_shx = "SHX" in subj.upper() or "SHX" in title.upper()
         is_bulk_cad_square = (

@@ -83,6 +83,8 @@ export const SHEET_CATEGORY_OPTIONS: Array<{ value: GadSheetCategory; label: str
 export const GAD_SUB_VIEW_LABELS: Record<GadSubViewTag, string> = {
   TECH_SPEC_TABLE: 'Spec Table',
   CAR_SHAFT_SECTION: 'Car & Shaft',
+  CAR_SHAFT_PLAN: 'Car & Shaft Plan',
+  LIFT_SECTION_VIEW: 'Lift Section View',
   MACHINE_ROOM_PLAN: 'Machine Room',
   SHAFT_OVERVIEW: 'Shaft Overview',
   HOOK_TERRACE_PLAN: 'Hook / Terrace Plan',
@@ -93,5 +95,7 @@ export const GAD_SUB_VIEW_LABELS: Record<GadSubViewTag, string> = {
   REACTION_LOADS_PIT: 'Pit Reactions',
   LANDING_OPENING_VIEW: 'Landing Openings',
   FLOOR_CHART_SCHEDULE: 'Floor Chart',
+  CAR_INTERIOR_ITEMS: 'Car Interior Items',
+  COP_PANEL_VIEW: 'COP Panel View',
   BRACKET_DETAIL: 'Bracket Detail',
 };

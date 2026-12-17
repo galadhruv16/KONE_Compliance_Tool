@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { GadPageExtractionResult, GadSheetCategory } from '../../types/gad.js';
+import { GadPageExtractionResult, GadSheetCategory, GadSubViewTag } from '../../types/gad.js';
 import { PdfValidationError } from './pdfInventory.service.js';
 import { PythonWorkerError, runPythonWorkerJson } from './pythonWorker.js';
 
@@ -10,6 +10,7 @@ export interface SpecExtractionPageInput {
   pageNumber: number;
   sheetCategory: GadSheetCategory;
   sheetCode: string | null;
+  subViews?: GadSubViewTag[];
   rotationDeg: 0 | 90 | 180 | 270;
   skewDeg: number;
   elevatorIds: string[];

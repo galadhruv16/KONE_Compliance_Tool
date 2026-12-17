@@ -215,6 +215,13 @@ def detect_coarse_rotation_deg(
         or (glyph_count >= 12 and v_span > max(150, h_span * 1.30))
     )
 
+    if is_vertical_axis and not is_portrait_canvas:
+        _, has_tb_upright = detect_cad_frame_and_title_block(gray)
+        if has_tb_upright or pdf_rotation_deg in (90, 270):
+            tb_hits_upright = _count_tb_orientation_hits(_get_triage_ocr_engine(), gray)
+            if tb_hits_upright >= 2:
+                is_vertical_axis = False
+
     if is_vertical_axis:
         cand_deg = 270 if pdf_rotation_deg == 0 else ((360 - pdf_rotation_deg) % 360 or 270)
         if pdf_rotation_deg in (90, 270) and is_portrait_canvas and cand_deg == (360 - pdf_rotation_deg) % 360:

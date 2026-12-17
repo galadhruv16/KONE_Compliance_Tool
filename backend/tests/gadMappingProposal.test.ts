@@ -333,6 +333,218 @@ describe('GAD-F6 Dynamic Mapping Proposal Engine', () => {
     assert.deepStrictEqual(b9Pair.slPageNumbers, [6]);
     assert.notStrictEqual(b9Pair.pairKind, 'UNMATCHED_APPROVED_SHEET');
   });
+
+  it('Phase A3: links combined G+I sheets against split G-1 + I-1 and cross-category Plan/Section splits via Tier 2 view-overlap', () => {
+    // 1) SL combined G+I (1 page) <-> Approved split G-1 + I-1 (2 pages)
+    const slCombinedGI: GadPageDiscovery[] = [
+      makeDiscoveryPage(1, 'G_SHEET', {
+        sheetCode: 'G-1',
+        subViews: ['TECH_SPEC_TABLE', 'CAR_SHAFT_PLAN', 'CAR_SHAFT_SECTION'],
+        elevatorIds: ['L1'],
+      }),
+    ];
+    const appSplitGI: GadPageDiscovery[] = [
+      makeDiscoveryPage(1, 'G_SHEET', {
+        sheetCode: 'G-1',
+        subViews: ['TECH_SPEC_TABLE'],
+        elevatorIds: ['L1'],
+      }),
+      makeDiscoveryPage(2, 'I_SHEET', {
+        sheetCode: 'I-1',
+        subViews: ['CAR_SHAFT_PLAN', 'CAR_SHAFT_SECTION'],
+        elevatorIds: ['L1'],
+      }),
+    ];
+    const m1 = proposeProjectMapping(slCombinedGI, appSplitGI);
+    assert.strictEqual(m1.sheetPairs.length, 1);
+    assert.deepStrictEqual(m1.sheetPairs[0].slPageNumbers, [1]);
+    assert.deepStrictEqual(m1.sheetPairs[0].approvedPageNumbers, [1, 2]);
+    assert.strictEqual(m1.sheetPairs[0].pairKind, 'EXACT_MATCH');
+    assert.strictEqual(m1.sheetPairs[0].resolutionStatus, 'PROPOSED');
+    assert.match(m1.sheetPairs[0].notes, /CAR_SHAFT_PLAN/);
+
+    // 2) Reverse: SL split G-1 + I-1 (2 pages) <-> Approved combined G+I (1 page)
+    const m2 = proposeProjectMapping(appSplitGI, slCombinedGI);
+    assert.strictEqual(m2.sheetPairs.length, 1);
+    assert.deepStrictEqual(m2.sheetPairs[0].slPageNumbers, [1, 2]);
+    assert.deepStrictEqual(m2.sheetPairs[0].approvedPageNumbers, [1]);
+    assert.strictEqual(m2.sheetPairs[0].pairKind, 'EXACT_MATCH');
+
+    // 3) Cross-category 1-to-2 split without conventional I_SHEET categories on Approved
+    const slISheet: GadPageDiscovery[] = [
+      makeDiscoveryPage(1, 'I_SHEET', {
+        sheetCode: 'I-1',
+        subViews: ['CAR_SHAFT_PLAN', 'LIFT_SECTION_VIEW', 'CAR_SHAFT_SECTION'],
+        elevatorIds: ['FL1'],
+      }),
+    ];
+    const appCrossSplit: GadPageDiscovery[] = [
+      makeDiscoveryPage(1, 'UNKNOWN_NEEDS_REVIEW', {
+        drawingNumber: 'CONSULT-01',
+        subViews: ['CAR_SHAFT_PLAN'],
+        elevatorIds: ['FL1'],
+      }),
+      makeDiscoveryPage(2, 'LAYOUT_B_SHEET', {
+        drawingNumber: 'CONSULT-02',
+        subViews: ['LIFT_SECTION_VIEW'],
+        elevatorIds: ['FL1'],
+      }),
+    ];
+    const m3 = proposeProjectMapping(slISheet, appCrossSplit);
+    assert.strictEqual(m3.sheetPairs.length, 1);
+    assert.strictEqual(m3.sheetPairs[0].sheetCategory, 'I_SHEET');
+    assert.strictEqual(m3.sheetPairs[0].pairKind, 'EXACT_MATCH');
+    assert.strictEqual(m3.sheetPairs[0].resolutionStatus, 'PROPOSED');
+    assert.deepStrictEqual(m3.sheetPairs[0].slPageNumbers, [1]);
+    assert.deepStrictEqual(m3.sheetPairs[0].approvedPageNumbers, [1, 2]);
+    assert.match(m3.sheetPairs[0].notes, /CAR_SHAFT_PLAN/);
+    assert.match(m3.sheetPairs[0].notes, /LIFT_SECTION_VIEW/);
+  });
+
+  it('Phase A3: pairs cross-category Floor Charts (FLOOR_CHART_LINK) & M/S sheets while rejecting Hook, cover, disjoint lifts, and Plan/Section mismatches', () => {
+    const slSheets: GadPageDiscovery[] = [
+      makeDiscoveryPage(1, 'FLOOR_CHART', {
+        sheetCode: 'B-4 (Floor Chart)',
+        subViews: ['FLOOR_CHART_SCHEDULE'],
+        elevatorIds: ['P1'],
+      }),
+      makeDiscoveryPage(2, 'CAR_INTERIOR_DRAWING', {
+        sheetCode: 'M-1',
+        subViews: ['CAR_INTERIOR_ITEMS'],
+        elevatorIds: ['P1'],
+      }),
+      makeDiscoveryPage(3, 'COP_DRAWING', {
+        sheetCode: 'S-1',
+        subViews: ['COP_PANEL_VIEW'],
+        elevatorIds: ['P1'],
+      }),
+      // Disjoint elevator ID without Similar To -> must stay UNMATCHED_SL_SHEET
+      makeDiscoveryPage(4, 'I_SHEET', {
+        sheetCode: 'I-2',
+        subViews: ['CAR_SHAFT_PLAN'],
+        elevatorIds: ['P9'],
+      }),
+      // Section-only sheet when Approved only has Plan-only -> must NOT cross-pair via CAR_SHAFT_SECTION
+      makeDiscoveryPage(5, 'I_SHEET', {
+        sheetCode: 'I-3',
+        subViews: ['LIFT_SECTION_VIEW', 'CAR_SHAFT_SECTION'],
+        elevatorIds: ['P1'],
+      }),
+      // Incidental LANDING_OPENING_VIEW on A-sheet vs unmatched B-sheet -> must NOT falsely cross-pair
+      makeDiscoveryPage(6, 'LAYOUT_A_SHEET', {
+        sheetCode: 'A-1',
+        subViews: ['AUTHORITY_CLEARANCE_TABLE', 'LANDING_OPENING_VIEW'],
+        elevatorIds: ['P1'],
+      }),
+    ];
+
+    const approvedSheets: GadPageDiscovery[] = [
+      // Floor Chart hosted on a B-sheet without FLOOR_CHART primary category
+      makeDiscoveryPage(1, 'LAYOUT_B_SHEET', {
+        drawingNumber: 'LOCAL-B-1',
+        subViews: ['FLOOR_CHART_SCHEDULE', 'BUILDER_PIT_FORCES'],
+        elevatorIds: ['P1'],
+      }),
+      // Car interior items & COP combined on an unclassified sheet
+      makeDiscoveryPage(2, 'UNKNOWN_NEEDS_REVIEW', {
+        drawingNumber: 'LOCAL-INT-1',
+        subViews: ['CAR_INTERIOR_ITEMS', 'COP_PANEL_VIEW'],
+        elevatorIds: ['P1'],
+      }),
+      // Architectural cover sheet with empty content views -> must stay UNMATCHED_APPROVED_SHEET
+      makeDiscoveryPage(3, 'UNKNOWN_NEEDS_REVIEW', {
+        subViews: [],
+        elevatorIds: ['P1'],
+      }),
+      // Standalone Hook Terrace Plan -> must never pair
+      makeDiscoveryPage(4, 'I_SHEET', {
+        subViews: ['HOOK_TERRACE_PLAN', 'CAR_SHAFT_PLAN'],
+        elevatorIds: ['P1'],
+      }),
+      // Plan-only sheet for P1 (matches nothing since SL p4 is P9 and SL p5 is Section-only)
+      makeDiscoveryPage(5, 'UNKNOWN_NEEDS_REVIEW', {
+        subViews: ['CAR_SHAFT_PLAN', 'CAR_SHAFT_SECTION'],
+        elevatorIds: ['P1'],
+      }),
+      // Extra B-sheet Landing Opening only
+      makeDiscoveryPage(6, 'LAYOUT_B_SHEET', {
+        subViews: ['LANDING_OPENING_VIEW'],
+        elevatorIds: ['P1'],
+      }),
+    ];
+
+    const mapping = proposeProjectMapping(slSheets, approvedSheets);
+
+    // 1) Cross-category Floor Chart -> FLOOR_CHART_LINK
+    const fcPair = mapping.sheetPairs.find((p) => p.slPageNumbers.includes(1));
+    assert.ok(fcPair);
+    assert.strictEqual(fcPair.pairKind, 'FLOOR_CHART_LINK');
+    assert.strictEqual(fcPair.sheetCategory, 'FLOOR_CHART');
+    assert.deepStrictEqual(fcPair.approvedPageNumbers, [1]);
+    assert.strictEqual(fcPair.resolutionStatus, 'PROPOSED');
+
+    // 2) Split SL M-1 (p2) + S-1 (p3) merged 2-to-1 onto combined Approved p2
+    const msPair = mapping.sheetPairs.find((p) => p.approvedPageNumbers.includes(2));
+    assert.ok(msPair);
+    assert.deepStrictEqual(msPair.slPageNumbers, [2, 3]);
+    assert.strictEqual(msPair.pairKind, 'EXACT_MATCH');
+    assert.strictEqual(msPair.resolutionStatus, 'PROPOSED');
+
+    // 3) Fail-loudly guards: SL p4 (P9), p5 (Section-only), p6 (A-1) remain FLAGGED_MISSING
+    for (const unmatchedSlPage of [4, 5, 6]) {
+      const row = mapping.sheetPairs.find(
+        (p) => p.pairKind === 'UNMATCHED_SL_SHEET' && p.slPageNumbers.includes(unmatchedSlPage)
+      );
+      assert.ok(row, `Expected SL p${unmatchedSlPage} to remain UNMATCHED_SL_SHEET`);
+      assert.strictEqual(row.resolutionStatus, 'FLAGGED_MISSING');
+    }
+
+    // 4) Cover (APP p3), Hook Terrace (APP p4), Plan-only (APP p5), extra B-sheet (APP p6) stay UNMATCHED_APPROVED_SHEET
+    for (const unmatchedAppPage of [3, 4, 5, 6]) {
+      const row = mapping.sheetPairs.find(
+        (p) =>
+          p.pairKind === 'UNMATCHED_APPROVED_SHEET' &&
+          p.approvedPageNumbers.includes(unmatchedAppPage)
+      );
+      assert.ok(row, `Expected Approved p${unmatchedAppPage} to remain UNMATCHED_APPROVED_SHEET`);
+    }
+  });
+
+  it('Phase A3: bridges cross-category view-overlap splits across Similar-To lifts', () => {
+    const slSheets: GadPageDiscovery[] = [
+      makeDiscoveryPage(1, 'G_SHEET', {
+        sheetCode: 'G-1',
+        subViews: ['TECH_SPEC_TABLE'],
+        elevatorIds: ['TE1', 'TE2'],
+      }),
+      makeDiscoveryPage(2, 'I_SHEET', {
+        sheetCode: 'I-2',
+        subViews: ['CAR_SHAFT_PLAN'],
+        elevatorIds: ['TE2'],
+      }),
+    ];
+    const approvedSheets: GadPageDiscovery[] = [
+      makeDiscoveryPage(1, 'G_SHEET', {
+        sheetCode: 'G-1',
+        subViews: ['TECH_SPEC_TABLE', 'CAR_SHAFT_PLAN'],
+        elevatorIds: ['TE1'],
+        similarToRules: [
+          {
+            rawText: 'TE1 SIMILAR TO TE2',
+            ruleType: 'SIMILAR_TO',
+            primaryLiftId: 'TE1',
+            coveredLiftIds: ['TE1', 'TE2'],
+          },
+        ],
+      }),
+    ];
+
+    const mapping = proposeProjectMapping(slSheets, approvedSheets);
+    assert.strictEqual(mapping.sheetPairs.length, 1);
+    assert.deepStrictEqual(mapping.sheetPairs[0].slPageNumbers, [1, 2]);
+    assert.deepStrictEqual(mapping.sheetPairs[0].approvedPageNumbers, [1]);
+    assert.deepStrictEqual(mapping.sheetPairs[0].coveredElevators, ['TE1', 'TE2']);
+  });
 });
 
 describe('GAD-F6 Interactive Mapping REST API', () => {
@@ -713,5 +925,97 @@ print(json.dumps(res))
     } finally {
       await fs.rm(tmpDir, { recursive: true, force: true });
     }
+  });
+
+  it('pairs split I-Sheet Plan vs Section and split B-Sheet Pit vs Guide Rails without sheet codes and ignores LANDING_OPENING_VIEW on non-B sheets', () => {
+    const slSheets: GadPageDiscovery[] = [
+      makeDiscoveryPage(1, 'G_SHEET', {
+        elevatorIds: ['FL1'],
+        subViews: ['TECH_SPEC_TABLE'],
+      }),
+      makeDiscoveryPage(2, 'I_SHEET', {
+        elevatorIds: ['FL1'],
+        subViews: ['LIFT_SECTION_VIEW', 'CAR_SHAFT_SECTION'],
+      }),
+      makeDiscoveryPage(3, 'I_SHEET', {
+        elevatorIds: ['FL1'],
+        subViews: ['CAR_SHAFT_PLAN', 'CAR_SHAFT_SECTION', 'SHAFT_OVERVIEW'],
+      }),
+      makeDiscoveryPage(4, 'LAYOUT_A_SHEET', {
+        elevatorIds: ['FL1'],
+        subViews: ['AUTHORITY_CLEARANCE_TABLE'],
+      }),
+      makeDiscoveryPage(5, 'LAYOUT_B_SHEET', {
+        elevatorIds: ['FL1'],
+        subViews: ['REACTION_LOADS_PIT', 'BUILDER_PIT_FORCES'],
+      }),
+      makeDiscoveryPage(6, 'LAYOUT_B_SHEET', {
+        elevatorIds: ['FL1'],
+        subViews: ['BUILDER_GUIDE_RAILS'],
+      }),
+      makeDiscoveryPage(7, 'FLOOR_CHART', {
+        elevatorIds: ['FL1'],
+        subViews: ['LANDING_OPENING_VIEW', 'FLOOR_CHART_SCHEDULE'],
+      }),
+    ];
+
+    const approvedSheets: GadPageDiscovery[] = [
+      makeDiscoveryPage(2, 'G_SHEET', {
+        drawingNumber: 'KONE-GAD-FL1-02',
+        elevatorIds: ['FL1'],
+        subViews: ['TECH_SPEC_TABLE', 'LANDING_OPENING_VIEW'],
+      }),
+      makeDiscoveryPage(3, 'I_SHEET', {
+        drawingNumber: 'KONE-GAD-FL1-03',
+        elevatorIds: ['FL1'],
+        subViews: ['CAR_SHAFT_PLAN', 'CAR_SHAFT_SECTION', 'SHAFT_OVERVIEW'],
+      }),
+      makeDiscoveryPage(4, 'LAYOUT_B_SHEET', {
+        drawingNumber: 'KONE-GAD-FL1-04',
+        elevatorIds: ['FL1'],
+        subViews: ['REACTION_LOADS_PIT', 'BUILDER_PIT_FORCES'],
+      }),
+      makeDiscoveryPage(5, 'I_SHEET', {
+        drawingNumber: 'KONE-GAD-FL1-05',
+        elevatorIds: ['FL1'],
+        subViews: ['LIFT_SECTION_VIEW', 'CAR_SHAFT_SECTION', 'LANDING_OPENING_VIEW'],
+      }),
+      makeDiscoveryPage(6, 'LAYOUT_A_SHEET', {
+        drawingNumber: 'KONE-GAD-FL1-06',
+        elevatorIds: ['FL1'],
+        subViews: ['AUTHORITY_CLEARANCE_TABLE', 'LANDING_OPENING_VIEW'],
+      }),
+      makeDiscoveryPage(7, 'LAYOUT_B_SHEET', {
+        drawingNumber: 'KONE-GAD-FL1-07',
+        elevatorIds: ['FL1'],
+        subViews: ['BUILDER_GUIDE_RAILS'],
+      }),
+      makeDiscoveryPage(8, 'FLOOR_CHART', {
+        drawingNumber: 'KONE-GAD-FL1-08',
+        elevatorIds: ['FL1'],
+        subViews: ['LANDING_OPENING_VIEW', 'FLOOR_CHART_SCHEDULE'],
+      }),
+    ];
+
+    const mapping = proposeProjectMapping(slSheets, approvedSheets);
+    assert.deepStrictEqual(
+      mapping.elevators.map((e) => e.elevatorId),
+      ['FL1']
+    );
+    const pairKey = (slPg: number) =>
+      mapping.sheetPairs.find((p) => p.slPageNumbers.includes(slPg))?.approvedPageNumbers;
+    assert.deepStrictEqual(pairKey(1), [2]);
+    assert.deepStrictEqual(pairKey(2), [5]);
+    assert.deepStrictEqual(pairKey(3), [3]);
+    assert.deepStrictEqual(pairKey(4), [6]);
+    assert.deepStrictEqual(pairKey(5), [4]);
+    assert.deepStrictEqual(pairKey(6), [7]);
+    assert.deepStrictEqual(pairKey(7), [8]);
+    assert.strictEqual(
+      mapping.sheetPairs.filter(
+        (p) => p.pairKind === 'UNMATCHED_SL_SHEET' || p.pairKind === 'UNMATCHED_APPROVED_SHEET'
+      ).length,
+      0
+    );
   });
 });

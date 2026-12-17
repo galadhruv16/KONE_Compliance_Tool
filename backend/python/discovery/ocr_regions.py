@@ -4,10 +4,23 @@ import cv2
 import fitz  # PyMuPDF
 import numpy as np
 
+from discovery.classifiers import count_view_signature_hits
 from extractors.table_grid import extract_raster_table_cells, extract_vector_table_cells
 from pdf_utils import pixmap_to_bgr, render_page_bgr, rotate_bgr_clockwise
 
 MAX_TB_OCR_WIDTH = 880
+_TB_CUE_KEYWORDS = (
+    "drawing title",
+    "equipment",
+    "general drawing",
+    "installation layout",
+    "layout for builder",
+    "authority approval",
+    "floor chart",
+    "landing drawing",
+    "car interior",
+    "cop drawing",
+)
 
 
 def render_normalized_page_bgr(
@@ -48,6 +61,26 @@ def ocr_crop(engine: Any, crop_bgr: np.ndarray) -> List[str]:
     if not txts:
         return []
     return [str(t).strip() for t in txts if str(t).strip()]
+
+
+def run_coarse_canvas_sweep(
+    bgr_norm: np.ndarray,
+    engine: Any,
+    overlap: float = 0.08,
+    max_width: int = 1350,
+) -> List[str]:
+    """Run an overlapping 2x2 coarse OCR sweep over the normalized page BGR."""
+    half_ov = max(0.0, float(overlap)) * 0.5
+    lines: List[str] = []
+    for row_idx in range(2):
+        ry0 = max(0.0, row_idx * 0.5 - (half_ov if row_idx > 0 else 0.0))
+        ry1 = min(1.0, (row_idx + 1) * 0.5 + (half_ov if row_idx == 0 else 0.0))
+        for col_idx in range(2):
+            tx0 = max(0.0, col_idx * 0.5 - (half_ov if col_idx > 0 else 0.0))
+            tx1 = min(1.0, (col_idx + 1) * 0.5 + (half_ov if col_idx == 0 else 0.0))
+            tile_crop = crop_norm_box(bgr_norm, (tx0, ry0, tx1, ry1), max_width)
+            lines.extend(ocr_crop(engine, tile_crop))
+    return lines
 
 
 def run_rapidocr_regions(
@@ -94,10 +127,33 @@ def run_rapidocr_regions(
     top_res = ocr_crop(engine, top_crop)
     panel_crop = crop_norm_box(bgr_norm, (0.75, 0.34, 0.99, 0.78), 760)
     panel_res = ocr_crop(engine, panel_crop)
-    mid_crop = crop_norm_box(bgr_norm, (0.03, 0.24, 0.96, 0.86), 1450)
+    mid_crop = crop_norm_box(bgr_norm, (0.03, 0.22, 0.96, 0.95), 1650)
     mid_res = ocr_crop(engine, mid_crop)
-
     mid_low_joined = "\n".join(mid_res).lower()
+    if len(mid_res) <= 8 or not any(
+        kw in mid_low_joined
+        for kw in (
+            "car and shaft",
+            "plumbing",
+            "top clearances",
+            "pit clearances",
+            "lifting eye",
+            "forces on pit",
+            "guide rail",
+            "dividing beam",
+            "lift well accessories",
+            "osg location",
+            "tension weight",
+            "view from",
+            "for landing call",
+        )
+    ):
+        bot_cap_crop = crop_norm_box(bgr_norm, (0.03, 0.84, 0.65, 0.96), 1100)
+        bot_cap_lines = ocr_crop(engine, bot_cap_crop)
+        for line in bot_cap_lines:
+            if line not in mid_res:
+                mid_res.append(line)
+        mid_low_joined = "\n".join(mid_res).lower()
     has_explicit_i_view = any(
         kw in mid_low_joined
         for kw in (
@@ -131,5 +187,20 @@ def run_rapidocr_regions(
         boost_lines = ocr_crop(engine, boost_bgr)
         if boost_lines:
             mid_res.extend(boost_lines)
+
+    # Adaptive 2x2 coarse canvas sweep, strictly gated so conventional VariPDM sheets skip it
+    collected_text = "\n".join(tb_res + top_res + panel_res + mid_res)
+    view_sig_hits = count_view_signature_hits(collected_text)
+    has_tb_cues = any(kw in tb_joined_preview for kw in _TB_CUE_KEYWORDS)
+    tb_missing = (dyn_tb is None) and not has_tb_cues
+    mid_sparse = len(mid_res) <= 6 or len("".join(mid_res).strip()) < 80
+    if view_sig_hits < 2 or (tb_missing and mid_sparse):
+        sweep_lines = run_coarse_canvas_sweep(bgr_norm, engine, overlap=0.08, max_width=1350)
+        seen_norm = {ln.strip().lower() for ln in mid_res}
+        for line in sweep_lines:
+            norm_line = line.strip().lower()
+            if norm_line and norm_line not in seen_norm:
+                seen_norm.add(norm_line)
+                mid_res.append(line)
 
     return tb_res, top_res, panel_res, mid_res, bgr_norm

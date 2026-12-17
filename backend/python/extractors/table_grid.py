@@ -235,11 +235,11 @@ def _pick_spec_table_grid(analysis: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     candidates: List[Tuple[float, Dict[str, Any]]] = []
     for tbl in tables:
         gx0, gy0, gx1, gy1 = tbl["bbox"]
-        # Exclude bottom-right title blocks
-        if gy0 >= 0.65 and gx0 >= 0.45:
+        # Exclude bottom-right title blocks (small grids near bottom-right corner)
+        if gy0 >= 0.65 and gx0 >= 0.45 and (tbl["rows"] < 6 or gy1 >= 0.93):
             continue
-        # G-Sheet spec tables sit in top/mid portion with >= 4 rows & >= 2 columns
-        if gy0 > 0.52 or tbl["rows"] < 4 or tbl["cols"] < 2:
+        # G-Sheet spec tables sit anywhere from top through bottom-shifted layouts with >= 4 rows & >= 2 columns
+        if gy0 > 0.72 or tbl["rows"] < 4 or tbl["cols"] < 2:
             continue
         score = tbl["rows"] * 2.0 + tbl["cols"] * 1.5 - gy0 * 8.0
         candidates.append((score, tbl))

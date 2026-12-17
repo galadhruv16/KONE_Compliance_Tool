@@ -2,7 +2,7 @@ import logging
 import math
 import os
 import re
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 os.environ.setdefault("OMP_NUM_THREADS", "2")
 
@@ -60,6 +60,20 @@ _FC_HINT_RE = re.compile(
     re.I,
 )
 
+_DIMENSIONAL_VIEWS = frozenset(
+    {
+        "CAR_SHAFT_PLAN",
+        "LIFT_SECTION_VIEW",
+        "CAR_SHAFT_SECTION",
+        "MACHINE_ROOM_PLAN",
+        "AUTHORITY_CLEARANCE_TABLE",
+        "BUILDER_PIT_FORCES",
+        "LANDING_OPENING_VIEW",
+        "FLOOR_CHART_SCHEDULE",
+    }
+)
+_NON_FC_DIM_VIEWS = _DIMENSIONAL_VIEWS - {"FLOOR_CHART_SCHEDULE"}
+
 
 def extract_page_structured(
     page: fitz.Page,
@@ -70,6 +84,10 @@ def extract_page_structured(
     page_number = int(page_cfg["pageNumber"])
     sheet_category = str(page_cfg.get("sheetCategory") or "UNKNOWN_NEEDS_REVIEW")
     sheet_code = page_cfg.get("sheetCode")
+    sub_views = [str(v) for v in (page_cfg.get("subViews") or [])]
+    sub_view_set = set(sub_views)
+    has_dim_view = any(v in _DIMENSIONAL_VIEWS for v in sub_view_set)
+    has_non_fc_dim_view = any(v in _NON_FC_DIM_VIEWS for v in sub_view_set)
     rotation_deg = int(page_cfg.get("rotationDeg") or 0)
     skew_deg = float(page_cfg.get("skewDeg") or 0.0)
     default_elevators = [str(e) for e in (page_cfg.get("elevatorIds") or [])]
@@ -87,9 +105,12 @@ def extract_page_structured(
 
     used_ocr = False
     full_page_ocr_done = False
+    tiled_dual_ocr_done = False
 
-    if sheet_category == "G_SHEET" or any(
-        "technical specification" in t.text.lower() for t in native_tokens
+    if (
+        sheet_category == "G_SHEET"
+        or "TECH_SPEC_TABLE" in sub_view_set
+        or any("technical specification" in t.text.lower() for t in native_tokens)
     ):
         spec_table_grid = find_spec_table_grid(page, rotation_deg, skew_deg)
         if has_dense_cad_tokens:
@@ -102,7 +123,7 @@ def extract_page_structured(
                 warnings=warnings,
                 table_grid=spec_table_grid,
             )
-        else:
+        if not spec_params:
             used_ocr = True
             full_page_ocr_done = True
             if spec_table_grid is not None:
@@ -129,6 +150,8 @@ def extract_page_structured(
                     rest_strips.append((0.01, 0.02, table_box[0], 0.96))
                 if table_box[2] < 0.92:
                     rest_strips.append((table_box[2], 0.02, 0.99, 0.96))
+                if table_box[1] > 0.18:
+                    rest_strips.append((table_box[0], 0.02, table_box[2], table_box[1]))
                 if table_box[3] < 0.80:
                     rest_strips.append((table_box[0], table_box[3], table_box[2], 0.96))
             else:
@@ -136,7 +159,7 @@ def extract_page_structured(
 
             for rbox in rest_strips:
                 rest_bgr = render_crop_bgr(
-                    page, rbox, rotation_deg, skew_deg, scale=2.0, max_side=2000
+                    page, rbox, rotation_deg, skew_deg, scale=2.4, max_side=2400
                 )
                 r_toks = ocr_bgr_to_tokens(ocr_engine, rest_bgr, region_box=rbox)
                 rest_tokens.extend(r_toks)
@@ -161,6 +184,7 @@ def extract_page_structured(
     if has_dense_cad_tokens:
         should_check_native_fc = (
             sheet_category in ("FLOOR_CHART", "LAYOUT_B_SHEET", "I_SHEET", "G_SHEET")
+            or "FLOOR_CHART_SCHEDULE" in sub_view_set
             or any(_FC_HINT_RE.search(t.text) for t in all_tokens)
         )
         if should_check_native_fc:
@@ -184,7 +208,18 @@ def extract_page_structured(
                 x_clusters = cluster_1d_centers([h.cx for h in band], gap=0.05)
                 for idx, xc in enumerate(x_clusters):
                     left_x = max(0.0, xc - 0.115) if idx == 0 else max(xc - 0.025, (x_clusters[idx - 1] + xc) * 0.5)
-                    right_x = min(1.0, xc + 0.125) if idx + 1 == len(x_clusters) else min(x_clusters[idx + 1] - 0.012, xc + 0.125)
+                    dist_hdr_x1 = max(
+                        (
+                            t.x1
+                            for t in all_tokens
+                            if abs(t.cy - band_y) <= 0.03
+                            and xc < t.cx <= (x_clusters[idx + 1] - 0.012 if idx + 1 < len(x_clusters) else xc + 0.30)
+                            and re.search(r"fl[o0][oe]r\s*d[il]st", t.text, re.I)
+                        ),
+                        default=0.0,
+                    )
+                    base_right = max(xc + 0.125, dist_hdr_x1 + 0.04 if dist_hdr_x1 > 0.0 else 0.0)
+                    right_x = min(1.0, base_right) if idx + 1 == len(x_clusters) else min(x_clusters[idx + 1] - 0.012, base_right)
                     strip_toks = [
                         t
                         for t in all_tokens
@@ -196,24 +231,46 @@ def extract_page_structured(
                     if fc:
                         floor_charts.append(fc)
                         strip_seq += 1
-    else:
+    has_vector_only_fc_canvas = (
+        has_dense_cad_tokens
+        and (sheet_category == "FLOOR_CHART" or "FLOOR_CHART_SCHEDULE" in sub_view_set)
+        and not bulk_cad_square
+        and not any(_FC_HINT_RE.search(t.text) for t in native_tokens)
+        and len(page.get_drawings()) >= 800
+    )
+
+    if not floor_charts:
         should_locate_scanned_fc = False
         coarse_bgr = None
         coarse_tokens: List[SpatialToken] = []
 
-        if sheet_category == "G_SHEET":
-            if any(_FC_HINT_RE.search(t.text) for t in all_tokens):
+        if (sheet_category == "G_SHEET" or "TECH_SPEC_TABLE" in sub_view_set) and (
+            has_dense_cad_tokens or full_page_ocr_done
+        ):
+            if "FLOOR_CHART_SCHEDULE" in sub_view_set or any(
+                _FC_HINT_RE.search(t.text) for t in all_tokens
+            ):
                 should_locate_scanned_fc = True
                 coarse_bgr = render_crop_bgr(
                     page, (0.0, 0.0, 1.0, 1.0), rotation_deg, skew_deg, scale=2.2, max_side=2400
                 )
                 coarse_tokens = list(all_tokens)
-        elif sheet_category in ("FLOOR_CHART", "LAYOUT_B_SHEET", "I_SHEET", "LAYOUT_A_SHEET") or any(
-            _FC_HINT_RE.search(t.text) for t in all_tokens
-        ):
+        elif (
+            not has_dense_cad_tokens
+            and (
+                sheet_category in ("FLOOR_CHART", "LAYOUT_B_SHEET", "I_SHEET", "LAYOUT_A_SHEET")
+                or "FLOOR_CHART_SCHEDULE" in sub_view_set
+                or has_dim_view
+                or any(_FC_HINT_RE.search(t.text) for t in all_tokens)
+            )
+        ) or has_vector_only_fc_canvas:
             used_ocr = True
             full_page_ocr_done = True
-            if sheet_category in ("I_SHEET", "LAYOUT_A_SHEET", "LAYOUT_B_SHEET"):
+            if (
+                sheet_category in ("I_SHEET", "LAYOUT_A_SHEET", "LAYOUT_B_SHEET")
+                or has_dim_view
+            ):
+                tiled_dual_ocr_done = True
                 coarse_tokens = ocr_bgr_tiled_dual_orientation(
                     ocr_engine,
                     page,
@@ -231,8 +288,10 @@ def extract_page_structured(
                 )
                 coarse_tokens = ocr_bgr_to_tokens(ocr_engine, coarse_bgr)
             all_tokens.extend(coarse_tokens)
-            if sheet_category == "FLOOR_CHART" or any(
-                _FC_HINT_RE.search(t.text) for t in coarse_tokens
+            if (
+                sheet_category == "FLOOR_CHART"
+                or "FLOOR_CHART_SCHEDULE" in sub_view_set
+                or any(_FC_HINT_RE.search(t.text) for t in coarse_tokens)
             ):
                 should_locate_scanned_fc = True
 
@@ -249,6 +308,7 @@ def extract_page_structured(
                 coarse_bgr,
                 coarse_tokens,
                 sheet_category,
+                sub_views=sub_views,
             )
             all_tokens.extend(extra_hdr_toks)
             for idx, strip_box in enumerate(strip_boxes):
@@ -282,8 +342,26 @@ def extract_page_structured(
         else ("RAPIDOCR_CROP" if used_ocr else "NATIVE_TEXT")
     )
 
-    if sheet_category in ("LANDING_DRAWING", "CAR_INTERIOR_DRAWING", "COP_DRAWING") or any(
-        "description of item" in t.text.lower() for t in all_tokens
+    if not spec_params and (
+        "TECH_SPEC_TABLE" in sub_view_set
+        or any("technical specification" in t.text.lower() for t in all_tokens)
+    ):
+        late_grid = find_spec_table_grid(page, rotation_deg, skew_deg)
+        spec_params = parse_spec_table_from_tokens(
+            all_tokens,
+            page_number,
+            default_elevators,
+            callout_method,
+            cell_recrop_ctx=(page, rotation_deg, skew_deg, ocr_engine) if used_ocr else None,
+            warnings=warnings,
+            table_grid=late_grid,
+        )
+
+    if (
+        sheet_category in ("LANDING_DRAWING", "CAR_INTERIOR_DRAWING", "COP_DRAWING")
+        or "CAR_INTERIOR_ITEMS" in sub_view_set
+        or "COP_PANEL_VIEW" in sub_view_set
+        or any("description of item" in t.text.lower() for t in all_tokens)
     ):
         desc_params = parse_description_of_items_table(
             page,
@@ -294,6 +372,8 @@ def extract_page_structured(
             rotation_deg,
             skew_deg,
             callout_method,
+            sheet_category=sheet_category,
+            sub_views=sub_views,
         )
         spec_params.extend(desc_params)
 
@@ -307,6 +387,7 @@ def extract_page_structured(
         rotation_deg,
         skew_deg,
         callout_method,
+        sub_views=sub_views,
     )
     if ms_extra_tokens:
         all_tokens = [
@@ -322,17 +403,44 @@ def extract_page_structured(
         default_elevators,
         callout_method,
         sheet_category=sheet_category,
+        sub_views=sub_views,
     )
-    min_expected_dims = 4 if sheet_category == "I_SHEET" else 1
+    dense_native_fc_no_vectors = (
+        sheet_category == "FLOOR_CHART"
+        and has_dense_cad_tokens
+        and not bulk_cad_square
+        and len(page.get_drawings()) < 800
+        and not has_non_fc_dim_view
+    )
+    min_expected_dims = (
+        4
+        if (
+            sheet_category == "I_SHEET"
+            or any(
+                v in sub_view_set
+                for v in ("CAR_SHAFT_PLAN", "LIFT_SECTION_VIEW", "CAR_SHAFT_SECTION")
+            )
+        )
+        else 1
+    )
     needs_dim_ocr_fallback = (
-        has_dense_cad_tokens
-        and not full_page_ocr_done
-        and sheet_category in ("I_SHEET", "LAYOUT_A_SHEET", "LAYOUT_B_SHEET")
+        not tiled_dual_ocr_done
+        and not dense_native_fc_no_vectors
+        and (
+            has_dense_cad_tokens
+            or sheet_category == "UNKNOWN_NEEDS_REVIEW"
+            or has_dim_view
+        )
+        and (
+            sheet_category in ("I_SHEET", "LAYOUT_A_SHEET", "LAYOUT_B_SHEET", "UNKNOWN_NEEDS_REVIEW")
+            or has_dim_view
+        )
         and len(dimension_callouts) < min_expected_dims
     )
     if needs_dim_ocr_fallback:
         used_ocr = True
         full_page_ocr_done = True
+        tiled_dual_ocr_done = True
         dim_fallback_tokens = ocr_bgr_tiled_dual_orientation(
             ocr_engine,
             page,
@@ -356,8 +464,12 @@ def extract_page_structured(
             default_elevators,
             callout_method,
             sheet_category=sheet_category,
+            sub_views=sub_views,
         )
-    if sheet_category in ("I_SHEET", "LAYOUT_A_SHEET", "LAYOUT_B_SHEET", "G_SHEET"):
+    if (
+        sheet_category in ("I_SHEET", "LAYOUT_A_SHEET", "LAYOUT_B_SHEET", "G_SHEET", "UNKNOWN_NEEDS_REVIEW")
+        or has_dim_view
+    ):
         dimension_callouts = verify_and_recover_page_dimensions(
             page,
             all_tokens,
@@ -369,12 +481,26 @@ def extract_page_structured(
             ocr_engine,
             callout_method,
             sheet_category=sheet_category,
+            sub_views=sub_views,
         )
 
     b_equip_inventory: List[Dict[str, Any]] = []
-    if sheet_category == "LAYOUT_B_SHEET":
+    if (
+        sheet_category in ("LAYOUT_B_SHEET", "I_SHEET")
+        or any(
+            v in sub_view_set
+            for v in ("BUILDER_PIT_FORCES", "BUILDER_GUIDE_RAILS", "LIFT_SECTION_VIEW")
+        )
+    ):
         spec_params.extend(
-            extract_b_sheet_shaft_specs(all_tokens, page_number, default_elevators, callout_method)
+            extract_b_sheet_shaft_specs(
+                all_tokens,
+                page_number,
+                default_elevators,
+                callout_method,
+                sheet_category=sheet_category,
+                sub_views=sub_views,
+            )
         )
 
     for da in digital_annotations:
@@ -407,11 +533,13 @@ def extract_page_structured(
     else:
         page_method = "NATIVE_TEXT"
 
-    if sheet_category == "G_SHEET" and len(spec_params) == 0:
+    if (sheet_category == "G_SHEET" or "TECH_SPEC_TABLE" in sub_view_set) and not any(
+        p.get("sourceRegion") == "SPEC_TABLE" for p in spec_params
+    ):
         warnings.append(
             f"G-Sheet page {page_number}: TECHNICAL SPECIFICATION table rows were sparse or obscured."
         )
-    if sheet_category == "FLOOR_CHART" and len(floor_charts) == 0:
+    if (sheet_category == "FLOOR_CHART" or "FLOOR_CHART_SCHEDULE" in sub_view_set) and len(floor_charts) == 0:
         warnings.append(
             f"Floor Chart page {page_number}: Could not anchor Floor NO / Floor Distance headers."
         )

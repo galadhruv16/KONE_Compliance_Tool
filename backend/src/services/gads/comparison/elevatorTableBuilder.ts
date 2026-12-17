@@ -2,6 +2,7 @@ import {
   GadComparisonFinding,
   GadElevatorComparisonRow,
   GadElevatorComparisonTable,
+  GadPageDiscovery,
   GadPageExtractionResult,
   GadProjectExtractionData,
   GadProjectMapping,
@@ -10,9 +11,15 @@ import {
   GadTableRowStatus,
 } from '../../../types/gad.js';
 import {
+  collectGCoreSpecMapForLift,
   collectHierarchicalStructuralDimsForLift,
   collectSpecMapForLift,
+  G_SHEET_CORE_KEYS,
+  hasGCoreSpecTable,
+  isMslSheetPair,
   isOutOfScopeKey,
+  isRelocatableEntityKey,
+  MSL_CATEGORIES,
   normalizeDimKey,
   STRUCTURAL_DIM_KEYS,
 } from './specDiff.js';
@@ -55,12 +62,6 @@ const STRUCTURAL_DIM_ORDER: Array<{ key: string; label: string; component: strin
   { key: 'door_raw_width_lr', label: 'Door Rough Width (LR)', component: 'Landing Door' },
   { key: 'door_raw_height_hr', label: 'Door Rough Height (HR)', component: 'Landing Door' },
 ];
-
-const MSL_CATEGORIES = new Set<string>([
-  'CAR_INTERIOR_DRAWING',
-  'COP_DRAWING',
-  'LANDING_DRAWING',
-]);
 
 function inferMslComponent(key: string, param?: GadSpecParamEntry): string {
   if (param?.component) return param.component;
@@ -114,7 +115,7 @@ function findLinkedFindingId(
   if (section === 'STRUCTURAL_DIM') {
     return matches.find((f) => f.sheetCategory !== 'G_SHEET')?.findingId ?? matches[0]!.findingId;
   }
-  return matches[0]!.findingId;
+  return matches.find((f) => MSL_CATEGORIES.has(f.sheetCategory))?.findingId ?? matches[0]!.findingId;
 }
 
 export function recomputeTableCounts(
@@ -145,20 +146,41 @@ export function buildElevatorComparisonTables(params: {
   hydratedElevators: string[];
   inheritanceMap: Map<string, string>;
   specDiffFindings: GadComparisonFinding[];
+  slDiscovery?: GadPageDiscovery[];
+  approvedDiscovery?: GadPageDiscovery[];
 }): GadElevatorComparisonTable[] {
-  const { mapping, extraction, hydratedElevators, inheritanceMap, specDiffFindings } = params;
+  const {
+    mapping,
+    extraction,
+    hydratedElevators,
+    inheritanceMap,
+    specDiffFindings,
+    slDiscovery,
+    approvedDiscovery,
+  } = params;
 
   const slPagesByNo = new Map(extraction.slPages.map((p) => [p.pageNumber, p]));
   const appPagesByNo = new Map(extraction.approvedPages.map((p) => [p.pageNumber, p]));
-  const slGSheetPages = extraction.slPages.filter((p) => p.sheetCategory === 'G_SHEET');
-  const appGSheetPages = extraction.approvedPages.filter((p) => p.sheetCategory === 'G_SHEET');
+  const slDiscoveryByPage = slDiscovery
+    ? new Map(slDiscovery.map((d) => [d.pageNumber, d]))
+    : undefined;
+  const appDiscoveryByPage = approvedDiscovery
+    ? new Map(approvedDiscovery.map((d) => [d.pageNumber, d]))
+    : undefined;
+  const slGSheetPages = extraction.slPages.filter(hasGCoreSpecTable);
+  const appGSheetPages = extraction.approvedPages.filter(hasGCoreSpecTable);
 
-  const mslPairs = mapping.sheetPairs.filter(
-    (p) =>
-      MSL_CATEGORIES.has(p.sheetCategory) &&
-      p.resolutionStatus !== 'INTENTIONALLY_OMITTED' &&
-      (p.slPageNumbers.length > 0 || p.approvedPageNumbers.length > 0)
-  );
+  const mslPairs = mapping.sheetPairs.filter((p) => {
+    if (p.resolutionStatus === 'INTENTIONALLY_OMITTED') return false;
+    if (p.slPageNumbers.length === 0 && p.approvedPageNumbers.length === 0) return false;
+    const slPairPages = p.slPageNumbers
+      .map((n) => slPagesByNo.get(n))
+      .filter((pg): pg is GadPageExtractionResult => Boolean(pg));
+    const appPairPages = p.approvedPageNumbers
+      .map((n) => appPagesByNo.get(n))
+      .filter((pg): pg is GadPageExtractionResult => Boolean(pg));
+    return isMslSheetPair(p, slPairPages, appPairPages, slDiscoveryByPage, appDiscoveryByPage);
+  });
 
   const tables: GadElevatorComparisonTable[] = [];
 
@@ -211,9 +233,9 @@ export function buildElevatorComparisonTables(params: {
       };
     };
 
-    // Section 1: Strictly the 15 G-Sheet Technical Specification fields
-    const slGSpecs = collectSpecMapForLift(slGSheetPages, liftId, inheritedFrom);
-    const appGSpecs = collectSpecMapForLift(appGSheetPages, liftId, inheritedFrom);
+    // Section 1: Strictly the 15 G-Sheet Technical Specification fields (from G_SHEET or SPEC_TABLE pages)
+    const slGSpecs = collectGCoreSpecMapForLift(slGSheetPages, liftId, inheritedFrom);
+    const appGSpecs = collectGCoreSpecMapForLift(appGSheetPages, liftId, inheritedFrom);
     for (const specDef of G_SHEET_CORE_ORDER) {
       const slParam = slGSpecs.get(specDef.key);
       const appParam = appGSpecs.get(specDef.key);
@@ -275,10 +297,15 @@ export function buildElevatorComparisonTables(params: {
     ) => {
       const slMsl = collectSpecMapForLift(slPairPages, liftId, inheritedFrom);
       const appMsl = collectSpecMapForLift(appPairPages, liftId, inheritedFrom);
+      const hasItem4 = slMsl.has('item_4_key_switch') || appMsl.has('item_4_key_switch');
+      const hasItem9 = slMsl.has('item_9_handrail') || appMsl.has('item_9_handrail');
       const allKeys = Array.from(new Set([...slMsl.keys(), ...appMsl.keys()])).sort();
       for (const k of allKeys) {
-        if (isOutOfScopeKey(k)) continue;
+        if (k === 'equipment_number' || isOutOfScopeKey(k)) continue;
         if (STRUCTURAL_DIM_KEYS.has(normalizeDimKey(k) ?? '')) continue;
+        if (G_SHEET_CORE_KEYS.has(k) || isRelocatableEntityKey(k)) continue;
+        if (hasItem4 && k === 'fireman_switch') continue;
+        if (hasItem9 && k === 'handrail') continue;
         const slParam = slMsl.get(k);
         const appParam = appMsl.get(k);
         if (!slParam && !appParam) continue;
@@ -311,7 +338,8 @@ export function buildElevatorComparisonTables(params: {
         .map((n) => appPagesByNo.get(n))
         .filter((p): p is GadPageExtractionResult => Boolean(p));
       if (slPairPages.length === 0 && appPairPages.length === 0) continue;
-      collectMslFromPages(slPairPages, appPairPages, pair.sheetCategory);
+      const pairTag = MSL_CATEGORIES.has(pair.sheetCategory) ? pair.sheetCategory : pair.pairId;
+      collectMslFromPages(slPairPages, appPairPages, pairTag);
     }
 
     tables.push({

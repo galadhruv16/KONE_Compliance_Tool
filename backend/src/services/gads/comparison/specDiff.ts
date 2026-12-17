@@ -1,10 +1,14 @@
 import {
   GadComparisonFinding,
   GadMs2Classification,
+  GadPageDiscovery,
   GadPageExtractionResult,
   GadProjectExtractionData,
   GadProjectMapping,
+  GadSheetCategory,
+  GadSheetPairMapping,
   GadSpecParamEntry,
+  GadSubViewTag,
 } from '../../../types/gad.js';
 import { classifySpecKeyMs2 } from './ms2Classifier.js';
 import {
@@ -112,6 +116,157 @@ export const B_SHEET_FALLBACK_KEYS = new Set<string>([
   'travel',
 ]);
 
+export const TIER3_B_FALLBACK_KEYS = new Set<string>([
+  ...B_SHEET_FALLBACK_KEYS,
+  'shaft_width_ww',
+  'shaft_depth_wd',
+  'shaft_headroom_sh',
+  'pit_depth_ph',
+]);
+
+export const MSL_CATEGORIES = new Set<GadSheetCategory>([
+  'CAR_INTERIOR_DRAWING',
+  'COP_DRAWING',
+  'LANDING_DRAWING',
+]);
+
+const MSL_SUB_VIEWS = new Set<GadSubViewTag>([
+  'CAR_INTERIOR_ITEMS',
+  'COP_PANEL_VIEW',
+]);
+
+const TIER1_VIEWS = new Set<GadSubViewTag>([
+  'CAR_SHAFT_PLAN',
+  'LIFT_SECTION_VIEW',
+  'CAR_SHAFT_SECTION',
+  'MACHINE_ROOM_PLAN',
+]);
+
+const TIER2_VIEWS = new Set<GadSubViewTag>(['AUTHORITY_CLEARANCE_TABLE']);
+
+const TIER3_VIEWS = new Set<GadSubViewTag>([
+  'BUILDER_PIT_FORCES',
+  'BUILDER_GUIDE_RAILS',
+  'LANDING_OPENING_VIEW',
+  'FLOOR_CHART_SCHEDULE',
+]);
+
+const NON_STRUCTURAL_OVERRIDE_VIEWS = new Set<GadSubViewTag>([
+  'TECH_SPEC_TABLE',
+  'HOOK_TERRACE_PLAN',
+  'REACTION_LOADS_MR',
+  'REACTION_LOADS_PIT',
+  'CAR_INTERIOR_ITEMS',
+  'COP_PANEL_VIEW',
+  'BRACKET_DETAIL',
+]);
+
+/** Return true if a page hosts a G-Sheet Technical Specification table. */
+export function hasGCoreSpecTable(pg: GadPageExtractionResult): boolean {
+  if (pg.sheetCategory === 'G_SHEET') return true;
+  return pg.specParams.some(
+    (s) =>
+      s.sourceRegion === 'SPEC_TABLE' &&
+      Boolean(s.canonicalKey && G_SHEET_CORE_KEYS.has(s.canonicalKey))
+  );
+}
+
+function pageHasMslView(
+  pg: GadPageExtractionResult | undefined,
+  disc: GadPageDiscovery | undefined
+): boolean {
+  if (pg && MSL_CATEGORIES.has(pg.sheetCategory)) return true;
+  if (
+    disc &&
+    (MSL_CATEGORIES.has(disc.sheetCategory) ||
+      (disc.subViews ?? []).some((v) => MSL_SUB_VIEWS.has(v)))
+  ) {
+    return true;
+  }
+  if (pg) {
+    return [...pg.specParams, ...pg.dimensionCallouts].some((item) =>
+      Boolean(item.sourceView && MSL_SUB_VIEWS.has(item.sourceView))
+    );
+  }
+  return false;
+}
+
+/** Return true if a sheet pair covers conventional M/S/L categories or CAR_INTERIOR_ITEMS/COP_PANEL_VIEW sub-views. */
+export function isMslSheetPair(
+  pair: GadSheetPairMapping,
+  slPairPages: GadPageExtractionResult[],
+  appPairPages: GadPageExtractionResult[],
+  slDiscoveryByPage?: Map<number, GadPageDiscovery>,
+  appDiscoveryByPage?: Map<number, GadPageDiscovery>
+): boolean {
+  if (MSL_CATEGORIES.has(pair.sheetCategory)) return true;
+  for (const pNo of pair.slPageNumbers) {
+    const pg = slPairPages.find((p) => p.pageNumber === pNo);
+    if (pageHasMslView(pg, slDiscoveryByPage?.get(pNo))) return true;
+  }
+  for (const pNo of pair.approvedPageNumbers) {
+    const pg = appPairPages.find((p) => p.pageNumber === pNo);
+    if (pageHasMslView(pg, appDiscoveryByPage?.get(pNo))) return true;
+  }
+  return false;
+}
+
+/** Rank a structural dimension entry into Tiers 1-4 by sourceView first, then sheetCategory. */
+function resolveStructuralCandidateTier(
+  pg: GadPageExtractionResult,
+  item: GadSpecParamEntry
+): 1 | 2 | 3 | 4 {
+  const sv = item.sourceView ?? null;
+  if (sv) {
+    if (TIER1_VIEWS.has(sv)) return 1;
+    if (TIER2_VIEWS.has(sv)) return 2;
+    if (TIER3_VIEWS.has(sv)) return 3;
+    if (NON_STRUCTURAL_OVERRIDE_VIEWS.has(sv)) return 4;
+  }
+  if (pg.sheetCategory === 'I_SHEET') return 1;
+  if (pg.sheetCategory === 'LAYOUT_A_SHEET') return 2;
+  if (
+    pg.sheetCategory === 'LAYOUT_B_SHEET' ||
+    pg.sheetCategory === 'LANDING_DRAWING' ||
+    pg.sheetCategory === 'FLOOR_CHART'
+  ) {
+    return 3;
+  }
+  return 4;
+}
+
+function resolveStructuralFindingCategory(
+  slParam: GadSpecParamEntry | undefined,
+  appParam: GadSpecParamEntry | undefined,
+  slPg: GadPageExtractionResult | undefined,
+  appPg: GadPageExtractionResult | undefined
+): GadSheetCategory {
+  const categoryFromView = (p?: GadSpecParamEntry): GadSheetCategory | null => {
+    if (!p?.sourceView) return null;
+    if (TIER1_VIEWS.has(p.sourceView)) return 'I_SHEET';
+    if (TIER2_VIEWS.has(p.sourceView)) return 'LAYOUT_A_SHEET';
+    if (p.sourceView === 'FLOOR_CHART_SCHEDULE') return 'FLOOR_CHART';
+    if (p.sourceView === 'LANDING_OPENING_VIEW') return 'LANDING_DRAWING';
+    if (TIER3_VIEWS.has(p.sourceView)) return 'LAYOUT_B_SHEET';
+    return null;
+  };
+  const fromSl = categoryFromView(slParam);
+  if (fromSl) return fromSl;
+  const fromApp = categoryFromView(appParam);
+  if (fromApp) return fromApp;
+  const rawCat = slPg?.sheetCategory ?? appPg?.sheetCategory ?? 'I_SHEET';
+  if (
+    rawCat === 'G_SHEET' &&
+    slParam?.fallbackSource !== 'G_SHEET' &&
+    appParam?.fallbackSource !== 'G_SHEET' &&
+    appPg?.sheetCategory &&
+    appPg.sheetCategory !== 'G_SHEET'
+  ) {
+    return appPg.sheetCategory;
+  }
+  return rawCat;
+}
+
 export function isOutOfScopeKey(key: string): boolean {
   return (
     key === 'signalization_hardware' ||
@@ -147,7 +302,6 @@ export function collectHierarchicalStructuralDimsForLift(
   const resolved = new Map<string, GadSpecParamEntry>();
 
   const collectTier = (
-    pageFilter: (pg: GadPageExtractionResult) => boolean,
     allowedKeys: Set<string>,
     fallbackTag?: 'A_SHEET' | 'B_SHEET',
     entryFilter?: (pg: GadPageExtractionResult, item: GadSpecParamEntry) => boolean
@@ -155,8 +309,8 @@ export function collectHierarchicalStructuralDimsForLift(
     const candidatesByKey = new Map<string, Array<{ item: GadSpecParamEntry; specificity: number }>>();
 
     for (const pg of pages) {
-      if (!pageFilter(pg)) continue;
       for (const item of [...pg.specParams, ...pg.dimensionCallouts]) {
+        if (item.sourceRegion === 'SPEC_TABLE') continue;
         if (entryFilter && !entryFilter(pg, item)) continue;
         const normKey = normalizeDimKey(item.canonicalKey);
         if (!normKey || !allowedKeys.has(normKey)) continue;
@@ -173,8 +327,23 @@ export function collectHierarchicalStructuralDimsForLift(
           continue;
         }
 
+        // DEC-011: Unclassified Tier 4 entries without view provenance must require engineer verification
+        const effectiveItem: GadSpecParamEntry =
+          !fallbackTag &&
+          pg.sheetCategory === 'UNKNOWN_NEEDS_REVIEW' &&
+          (item.sourceView ?? null) === null &&
+          item.verificationStatus !== 'NEEDS_VERIFICATION'
+            ? {
+                ...item,
+                verificationStatus: 'NEEDS_VERIFICATION',
+                verificationNote:
+                  item.verificationNote?.trim() ||
+                  'Extracted from unclassified sheet without view provenance; verify drawing manually',
+              }
+            : item;
+
         const list = candidatesByKey.get(normKey) ?? [];
-        list.push({ item, specificity });
+        list.push({ item: effectiveItem, specificity });
         candidatesByKey.set(normKey, list);
       }
     }
@@ -243,33 +412,37 @@ export function collectHierarchicalStructuralDimsForLift(
     }
   };
 
-  // Priority 1: I_SHEET primary source of truth for all structural dims
-  collectTier((pg) => pg.sheetCategory === 'I_SHEET', STRUCTURAL_DIM_KEYS);
-  // Priority 2: A_SHEET fallback ONLY for SH, PH, CH, HH when omitted from I_SHEET
-  collectTier((pg) => pg.sheetCategory === 'LAYOUT_A_SHEET', A_SHEET_FALLBACK_KEYS, 'A_SHEET');
-  // Priority 3: B_SHEET & Landing Drawing fallback for LL, HH, LR, HR, travel when omitted from I_SHEET
+  // Tier 1: Primary Installation Layout views or I_SHEET
   collectTier(
-    (pg) => pg.sheetCategory === 'LAYOUT_B_SHEET' || pg.sheetCategory === 'LANDING_DRAWING',
-    B_SHEET_FALLBACK_KEYS,
-    'B_SHEET'
-  );
-  // Priority 4: Other non-G_SHEET spec/callout entries (and G_SHEET dimensionCallouts) ONLY when I/A/B did not supply the key
-  collectTier(
-    (pg) =>
-      pg.sheetCategory !== 'I_SHEET' &&
-      pg.sheetCategory !== 'LAYOUT_A_SHEET' &&
-      pg.sheetCategory !== 'LAYOUT_B_SHEET' &&
-      pg.sheetCategory !== 'LANDING_DRAWING',
     STRUCTURAL_DIM_KEYS,
     undefined,
-    (pg, item) => !(pg.sheetCategory === 'G_SHEET' && item.sourceRegion === 'SPEC_TABLE')
+    (pg, item) => resolveStructuralCandidateTier(pg, item) === 1
   );
-  // Priority 5: G_SHEET Technical Specification table fallback (BB/DD/CH/LL/HH/Travel)
+  // Tier 2: Authority Clearance Table view or LAYOUT_A_SHEET fallback (SH, PH, CH, HH)
+  collectTier(
+    A_SHEET_FALLBACK_KEYS,
+    'A_SHEET',
+    (pg, item) => resolveStructuralCandidateTier(pg, item) === 2
+  );
+  // Tier 3: Builder / Landing / Floor-Chart views or LAYOUT_B_SHEET / LANDING_DRAWING / FLOOR_CHART fallback
+  collectTier(
+    TIER3_B_FALLBACK_KEYS,
+    'B_SHEET',
+    (pg, item) => resolveStructuralCandidateTier(pg, item) === 3
+  );
+  // Tier 4: Remaining DIMENSION_CALLOUT entries (with DEC-011 NEEDS_VERIFICATION gate on unclassified pages)
+  collectTier(
+    STRUCTURAL_DIM_KEYS,
+    undefined,
+    (pg, item) => resolveStructuralCandidateTier(pg, item) === 4
+  );
+  // Tier 5: Technical Specification table (SPEC_TABLE or G_SHEET) fallback (BB/DD/CH/LL/HH/Travel)
   const gSheetSpecByKey = new Map<string, { item: GadSpecParamEntry; specificity: number }>();
   for (const pg of pages) {
-    if (pg.sheetCategory !== 'G_SHEET') continue;
     for (const s of pg.specParams) {
       if (!s.canonicalKey) continue;
+      if (s.sourceRegion !== 'SPEC_TABLE' && pg.sheetCategory !== 'G_SHEET') continue;
+      if (s.sourceRegion === 'DIMENSION_CALLOUT') continue;
       const scopeLen = s.elevatorScope.length;
       let specificity = 0;
       if (s.elevatorScope.includes(targetLift)) {
@@ -282,7 +455,13 @@ export function collectHierarchicalStructuralDimsForLift(
         continue;
       }
       const prev = gSheetSpecByKey.get(s.canonicalKey);
-      if (!prev || specificity > prev.specificity) {
+      if (
+        !prev ||
+        specificity > prev.specificity ||
+        (specificity === prev.specificity &&
+          s.sourceRegion === 'SPEC_TABLE' &&
+          prev.item.sourceRegion !== 'SPEC_TABLE')
+      ) {
         gSheetSpecByKey.set(s.canonicalKey, { item: s, specificity });
       }
     }
@@ -310,6 +489,87 @@ export function collectHierarchicalStructuralDimsForLift(
   }
 
   return resolved;
+}
+
+/** Collect the 15 G-Sheet core specs for a lift from G_SHEET or SPEC_TABLE pages, preferring SPEC_TABLE. */
+export function collectGCoreSpecMapForLift(
+  pages: GadPageExtractionResult[],
+  targetLift: string,
+  inheritedFromLift: string | null
+): Map<string, GadSpecParamEntry> {
+  const map = new Map<string, GadSpecParamEntry>();
+
+  const applyEntries = (predicate: (scope: string[]) => boolean) => {
+    for (const pg of pages) {
+      const candidates = pg.specParams.filter(
+        (item) =>
+          item.canonicalKey &&
+          G_SHEET_CORE_KEYS.has(item.canonicalKey) &&
+          item.sourceRegion !== 'DIMENSION_CALLOUT' &&
+          (item.sourceRegion === 'SPEC_TABLE' || pg.sheetCategory === 'G_SHEET')
+      );
+      candidates.sort((a, b) => {
+        const aSpec = a.sourceRegion === 'SPEC_TABLE' ? 1 : 0;
+        const bSpec = b.sourceRegion === 'SPEC_TABLE' ? 1 : 0;
+        return aSpec - bSpec;
+      });
+      for (const item of candidates) {
+        if (!item.canonicalKey || !predicate(item.elevatorScope)) continue;
+        const existing = map.get(item.canonicalKey);
+        if (
+          existing &&
+          existing.sourceRegion === 'SPEC_TABLE' &&
+          item.sourceRegion !== 'SPEC_TABLE' &&
+          predicate(existing.elevatorScope)
+        ) {
+          continue;
+        }
+        map.set(item.canonicalKey, item);
+      }
+    }
+  };
+
+  applyEntries((scope) => scope.length === 0);
+  if (inheritedFromLift) {
+    applyEntries((scope) => scope.includes(inheritedFromLift));
+  }
+  applyEntries((scope) => scope.includes(targetLift));
+
+  return map;
+}
+
+const MSL_EXTRA_KEYS = new Set<string>([
+  'handrail',
+  'false_ceiling',
+  'finish_spec',
+  'fireman_switch',
+  'ceiling_trap_door',
+  'customer_table_note',
+  'cop_wall_position',
+]);
+
+export function isMslEntityKey(key: string): boolean {
+  return key.startsWith('item_') || key.startsWith('cop_') || MSL_EXTRA_KEYS.has(key);
+}
+
+function inferMslSheetCategory(
+  canonKey: string,
+  slParam?: GadSpecParamEntry,
+  appParam?: GadSpecParamEntry,
+  slDiscoveryByPage?: Map<number, GadPageDiscovery>,
+  appDiscoveryByPage?: Map<number, GadPageDiscovery>
+): GadSheetCategory {
+  const view = slParam?.sourceView ?? appParam?.sourceView ?? null;
+  if (view === 'COP_PANEL_VIEW') return 'COP_DRAWING';
+  if (view === 'CAR_INTERIOR_ITEMS') return 'CAR_INTERIOR_DRAWING';
+  if (view === 'LANDING_OPENING_VIEW') return 'LANDING_DRAWING';
+  if (canonKey.startsWith('cop_')) return 'COP_DRAWING';
+  if (canonKey === 'fireman_switch') return 'LANDING_DRAWING';
+  const slSub = slParam ? slDiscoveryByPage?.get(slParam.sourcePage)?.subViews ?? [] : [];
+  const appSub = appParam ? appDiscoveryByPage?.get(appParam.sourcePage)?.subViews ?? [] : [];
+  const allSub = new Set([...slSub, ...appSub]);
+  if (allSub.has('COP_PANEL_VIEW') && !allSub.has('CAR_INTERIOR_ITEMS')) return 'COP_DRAWING';
+  return 'CAR_INTERIOR_DRAWING';
 }
 
 export function collectSpecMapForLift(
@@ -348,14 +608,29 @@ export function buildLayer1SpecDiffs(params: {
   extraction: GadProjectExtractionData;
   hydratedElevators: string[];
   inheritanceMap: Map<string, string>;
+  slDiscovery?: GadPageDiscovery[];
+  approvedDiscovery?: GadPageDiscovery[];
 }): GadComparisonFinding[] {
-  const { mapping, extraction, hydratedElevators, inheritanceMap } = params;
+  const {
+    mapping,
+    extraction,
+    hydratedElevators,
+    inheritanceMap,
+    slDiscovery,
+    approvedDiscovery,
+  } = params;
   const specDiffBuckets = new Map<string, GadComparisonFinding>();
   const pairedSheetPairs = mapping.sheetPairs.filter(
     (p) => p.slPageNumbers.length > 0 && p.approvedPageNumbers.length > 0
   );
   const slPagesByNo = new Map(extraction.slPages.map((p) => [p.pageNumber, p]));
   const appPagesByNo = new Map(extraction.approvedPages.map((p) => [p.pageNumber, p]));
+  const slDiscoveryByPage = slDiscovery
+    ? new Map(slDiscovery.map((d) => [d.pageNumber, d]))
+    : undefined;
+  const appDiscoveryByPage = approvedDiscovery
+    ? new Map(approvedDiscovery.map((d) => [d.pageNumber, d]))
+    : undefined;
 
   const pushSpecBucket = (
     bucketKey: string,
@@ -420,9 +695,172 @@ export function buildLayer1SpecDiffs(params: {
       pair.coveredElevators.length > 0 ? pair.coveredElevators : hydratedElevators;
     const sheetCodeLabel =
       appPairPages[0]?.sheetCode ?? slPairPages[0]?.sheetCode ?? null;
+    const pairHasGTable =
+      pair.sheetCategory === 'G_SHEET' ||
+      slPairPages.some(hasGCoreSpecTable) ||
+      appPairPages.some(hasGCoreSpecTable);
+    const pairIsMsl = isMslSheetPair(
+      pair,
+      slPairPages,
+      appPairPages,
+      slDiscoveryByPage,
+      appDiscoveryByPage
+    );
+    const slDefaultGPage = slPairPages.find(hasGCoreSpecTable) ?? slPairPages[0];
+    const appDefaultGPage = appPairPages.find(hasGCoreSpecTable) ?? appPairPages[0];
+    const gSheetCodeLabel =
+      appDefaultGPage?.sheetCode ?? slDefaultGPage?.sheetCode ?? sheetCodeLabel;
+
+    const slDefaultMslPage =
+      slPairPages.find((p) => pageHasMslView(p, slDiscoveryByPage?.get(p.pageNumber))) ??
+      slPairPages[0];
+    const appDefaultMslPage =
+      appPairPages.find((p) => pageHasMslView(p, appDiscoveryByPage?.get(p.pageNumber))) ??
+      appPairPages[0];
+    const mslSheetCodeLabel =
+      appDefaultMslPage?.sheetCode ?? slDefaultMslPage?.sheetCode ?? sheetCodeLabel;
+
+    const emitMatchedParamDiff = (opts: {
+      liftId: string;
+      inheritedFrom: string | null;
+      canonKey: string;
+      slParam: GadSpecParamEntry;
+      appParam: GadSpecParamEntry;
+      sheetCategory: GadSheetCategory;
+      sheetCode: string | null;
+      isGTravel: boolean;
+    }) => {
+      const {
+        liftId,
+        inheritedFrom,
+        canonKey,
+        slParam,
+        appParam,
+        sheetCategory,
+        sheetCode,
+        isGTravel,
+      } = opts;
+      if (hasUnverifiedSide(slParam, appParam)) {
+        if (isGTravel) gSheetTravelFindingLifts.add(liftId);
+        pushSpecBucket(
+          `verify|${pair.pairId}|${canonKey}|${slParam.rawValue}|${appParam.rawValue}`,
+          {
+            liftId,
+            inheritedFrom,
+            sheetCategory,
+            sheetCode,
+            slPageNumber: slParam.sourcePage,
+            approvedPageNumber: appParam.sourcePage,
+            parameterKey: canonKey,
+            title: `${slParam.parameterName} Requires Verification`,
+            slValue: slParam.rawValue,
+            approvedValue: appParam.rawValue,
+            classification: 'REQUIRES_ENGINEERING_REVIEW',
+            rationale: buildUnverifiedRationale(slParam, appParam),
+          }
+        );
+      } else if (!areSpecValuesEquivalent(canonKey, slParam, appParam)) {
+        if (isGTravel) gSheetTravelFindingLifts.add(liftId);
+        const cls = resolveMismatchClassification(canonKey, slParam, appParam);
+        const unparseablePair =
+          canonKey === 'floors_stops' && !isComparableFloorsStops(slParam, appParam);
+        pushSpecBucket(
+          `${pair.pairId}|${canonKey}|${slParam.rawValue}|${appParam.rawValue}`,
+          {
+            liftId,
+            inheritedFrom,
+            sheetCategory,
+            sheetCode,
+            slPageNumber: slParam.sourcePage,
+            approvedPageNumber: appParam.sourcePage,
+            parameterKey: canonKey,
+            title: `${slParam.parameterName} Mismatch`,
+            slValue: slParam.rawValue,
+            approvedValue: appParam.rawValue,
+            classification: cls,
+            rationale: unparseablePair
+              ? `${slParam.parameterName} value ("${slParam.rawValue}" vs "${appParam.rawValue}") could not be parsed as a numeric floors/stops pair; verify engineering impact.`
+              : cls === 'SUPPLY_LINE_IMPACT'
+                ? `${slParam.parameterName} changed from "${slParam.rawValue}" (SL) to "${appParam.rawValue}" (Approved), impacting factory specification.`
+                : `Specification difference detected on ${slParam.parameterName}; verify engineering impact.`,
+          }
+        );
+      }
+    };
 
     for (const liftId of pairLifts) {
       const inheritedFrom = inheritanceMap.get(liftId) ?? null;
+
+      // Pass A: G-Sheet Core Technical Specification (from G_SHEET or any page hosting SPEC_TABLE)
+      if (pairHasGTable) {
+        const slGSpecs = collectGCoreSpecMapForLift(slPairPages, liftId, inheritedFrom);
+        const appGSpecs = collectGCoreSpecMapForLift(appPairPages, liftId, inheritedFrom);
+        const allGKeys = new Set<string>([...slGSpecs.keys(), ...appGSpecs.keys()]);
+        for (const canonKey of allGKeys) {
+          const slParam = slGSpecs.get(canonKey);
+          const appParam = appGSpecs.get(canonKey);
+          const isGTravel = canonKey === 'travel';
+          if (slParam && !appParam) {
+            if (isGTravel) gSheetTravelFindingLifts.add(liftId);
+            const fallbackAppPageNo = appDefaultGPage?.pageNumber ?? null;
+            pushSpecBucket(
+              `missing|${pair.pairId}|${canonKey}|${slParam.rawValue}|MISSING`,
+              {
+                liftId,
+                inheritedFrom,
+                sheetCategory: 'G_SHEET',
+                sheetCode: gSheetCodeLabel,
+                slPageNumber: slParam.sourcePage,
+                approvedPageNumber: fallbackAppPageNo,
+                parameterKey: canonKey,
+                title: `${slParam.parameterName} Missing on Approved`,
+                slValue: slParam.rawValue,
+                approvedValue: null,
+                classification: 'REQUIRES_ENGINEERING_REVIEW',
+                rationale: `${slParam.parameterName} was extracted on SL p${slParam.sourcePage} ("${slParam.rawValue}") but was NOT detected on Approved p${fallbackAppPageNo ?? '?'}; verify drawing manually.`,
+              }
+            );
+            continue;
+          }
+          if (!slParam && appParam) {
+            if (isGTravel) gSheetTravelFindingLifts.add(liftId);
+            const fallbackSlPageNo = slDefaultGPage?.pageNumber ?? null;
+            pushSpecBucket(
+              `missing|${pair.pairId}|${canonKey}|MISSING|${appParam.rawValue}`,
+              {
+                liftId,
+                inheritedFrom,
+                sheetCategory: 'G_SHEET',
+                sheetCode: gSheetCodeLabel,
+                slPageNumber: fallbackSlPageNo,
+                approvedPageNumber: appParam.sourcePage,
+                parameterKey: canonKey,
+                title: `${appParam.parameterName} Missing on Supply-Line`,
+                slValue: null,
+                approvedValue: appParam.rawValue,
+                classification: 'REQUIRES_ENGINEERING_REVIEW',
+                rationale: `${appParam.parameterName} was extracted on Approved p${appParam.sourcePage} ("${appParam.rawValue}") but was NOT detected on SL p${fallbackSlPageNo ?? '?'}; verify drawing manually.`,
+              }
+            );
+            continue;
+          }
+          if (slParam && appParam) {
+            comparedPairEntityKeys.add(`${liftId}|${canonKey}`);
+            emitMatchedParamDiff({
+              liftId,
+              inheritedFrom,
+              canonKey,
+              slParam,
+              appParam,
+              sheetCategory: 'G_SHEET',
+              sheetCode: gSheetCodeLabel,
+              isGTravel,
+            });
+          }
+        }
+      }
+
+      // Pass B: Sheet-pair-scoped M/S/L (including CAR_INTERIOR_ITEMS / COP_PANEL_VIEW sub-views) & non-structural entries
       const slSpecs = collectSpecMapForLift(slPairPages, liftId, inheritedFrom);
       const appSpecs = collectSpecMapForLift(appPairPages, liftId, inheritedFrom);
 
@@ -433,13 +871,33 @@ export function buildLayer1SpecDiffs(params: {
       const hasItem4 = slSpecs.has('item_4_key_switch') || appSpecs.has('item_4_key_switch');
       const hasItem9 = slSpecs.has('item_9_handrail') || appSpecs.has('item_9_handrail');
 
+      const resolvePairEntryMeta = (
+        canonKey: string,
+        slParam?: GadSpecParamEntry,
+        appParam?: GadSpecParamEntry
+      ) => {
+        const useMslMeta = pairIsMsl && isMslEntityKey(canonKey);
+        const category: GadSheetCategory = useMslMeta
+          ? MSL_CATEGORIES.has(pair.sheetCategory)
+            ? pair.sheetCategory
+            : inferMslSheetCategory(canonKey, slParam, appParam, slDiscoveryByPage, appDiscoveryByPage)
+          : pair.sheetCategory;
+        return {
+          category,
+          codeLabel: useMslMeta ? mslSheetCodeLabel : sheetCodeLabel,
+          fallbackSlPageNo: (useMslMeta ? slDefaultMslPage : slPairPages[0])?.pageNumber ?? null,
+          fallbackAppPageNo: (useMslMeta ? appDefaultMslPage : appPairPages[0])?.pageNumber ?? null,
+        };
+      };
+
       for (const [canonKey, slParam] of slSpecs.entries()) {
-        const isGTravel = pair.sheetCategory === 'G_SHEET' && canonKey === 'travel';
-        if (!isGTravel && STRUCTURAL_DIM_KEYS.has(normalizeDimKey(canonKey) ?? '')) continue;
+        if (STRUCTURAL_DIM_KEYS.has(normalizeDimKey(canonKey) ?? '')) continue;
+        if (pairHasGTable && G_SHEET_CORE_KEYS.has(canonKey)) continue;
         if (hasItem4 && canonKey === 'fireman_switch') continue;
         if (hasItem9 && canonKey === 'handrail') continue;
 
         const appParam = appSpecs.get(canonKey);
+        const meta = resolvePairEntryMeta(canonKey, slParam, appParam);
         if (!appParam) {
           const isRemovedTableItem = slHasTable && appHasTable && canonKey.startsWith('item_');
           const isRemovedBEquip = slHasBEquip && appHasBEquip && canonKey.startsWith('b_equip_count_');
@@ -448,39 +906,37 @@ export function buildLayer1SpecDiffs(params: {
             pushSpecBucket(`${pair.pairId}|removed|${canonKey}|${slParam.rawValue}`, {
               liftId,
               inheritedFrom,
-              sheetCategory: pair.sheetCategory,
-              sheetCode: sheetCodeLabel,
+              sheetCategory: meta.category,
+              sheetCode: meta.codeLabel,
               slPageNumber: slParam.sourcePage,
-              approvedPageNumber: appPairPages[0].pageNumber,
+              approvedPageNumber: meta.fallbackAppPageNo,
               parameterKey: canonKey,
               title: `${slParam.parameterName} Removed`,
               slValue: slParam.rawValue,
               approvedValue: 'Removed / Not listed in Approved',
               classification: cls,
-              rationale: `${slParam.parameterName} ("${slParam.rawValue}") is present on SL p${slParam.sourcePage} (${sheetCodeLabel ?? pair.label}) but removed on Approved p${appPairPages[0].pageNumber}.`,
+              rationale: `${slParam.parameterName} ("${slParam.rawValue}") is present on SL p${slParam.sourcePage} (${meta.codeLabel ?? pair.label}) but removed on Approved p${meta.fallbackAppPageNo ?? '?'}.`,
             });
           } else if (
-            (pair.sheetCategory === 'G_SHEET' && G_SHEET_CORE_KEYS.has(canonKey)) ||
-            (pair.sheetCategory !== 'G_SHEET' &&
-              canonKey !== 'equipment_number' &&
-              !STRUCTURAL_DIM_KEYS.has(normalizeDimKey(canonKey) ?? ''))
+            (pair.sheetCategory !== 'G_SHEET' || (pairIsMsl && isMslEntityKey(canonKey))) &&
+            canonKey !== 'equipment_number' &&
+            !STRUCTURAL_DIM_KEYS.has(normalizeDimKey(canonKey) ?? '')
           ) {
-            if (isGTravel) gSheetTravelFindingLifts.add(liftId);
             pushSpecBucket(
               `missing|${pair.pairId}|${canonKey}|${slParam.rawValue}|MISSING`,
               {
                 liftId,
                 inheritedFrom,
-                sheetCategory: pair.sheetCategory,
-                sheetCode: sheetCodeLabel,
+                sheetCategory: meta.category,
+                sheetCode: meta.codeLabel,
                 slPageNumber: slParam.sourcePage,
-                approvedPageNumber: appPairPages[0]?.pageNumber ?? null,
+                approvedPageNumber: meta.fallbackAppPageNo,
                 parameterKey: canonKey,
                 title: `${slParam.parameterName} Missing on Approved`,
                 slValue: slParam.rawValue,
                 approvedValue: null,
                 classification: 'REQUIRES_ENGINEERING_REVIEW',
-                rationale: `${slParam.parameterName} was extracted on SL p${slParam.sourcePage} ("${slParam.rawValue}") but was NOT detected on Approved p${appPairPages[0]?.pageNumber ?? '?'}; verify drawing manually.`,
+                rationale: `${slParam.parameterName} was extracted on SL p${slParam.sourcePage} ("${slParam.rawValue}") but was NOT detected on Approved p${meta.fallbackAppPageNo ?? '?'}; verify drawing manually.`,
               }
             );
           }
@@ -488,61 +944,25 @@ export function buildLayer1SpecDiffs(params: {
         }
 
         comparedPairEntityKeys.add(`${liftId}|${canonKey}`);
-
-        if (hasUnverifiedSide(slParam, appParam)) {
-          if (isGTravel) gSheetTravelFindingLifts.add(liftId);
-          pushSpecBucket(
-            `verify|${pair.pairId}|${canonKey}|${slParam.rawValue}|${appParam.rawValue}`,
-            {
-              liftId,
-              inheritedFrom,
-              sheetCategory: pair.sheetCategory,
-              sheetCode: sheetCodeLabel,
-              slPageNumber: slParam.sourcePage,
-              approvedPageNumber: appParam.sourcePage,
-              parameterKey: canonKey,
-              title: `${slParam.parameterName} Requires Verification`,
-              slValue: slParam.rawValue,
-              approvedValue: appParam.rawValue,
-              classification: 'REQUIRES_ENGINEERING_REVIEW',
-              rationale: buildUnverifiedRationale(slParam, appParam),
-            }
-          );
-        } else if (!areSpecValuesEquivalent(canonKey, slParam, appParam)) {
-          if (isGTravel) gSheetTravelFindingLifts.add(liftId);
-          const cls = resolveMismatchClassification(canonKey, slParam, appParam);
-          const unparseablePair =
-            canonKey === 'floors_stops' && !isComparableFloorsStops(slParam, appParam);
-          pushSpecBucket(
-            `${pair.pairId}|${canonKey}|${slParam.rawValue}|${appParam.rawValue}`,
-            {
-              liftId,
-              inheritedFrom,
-              sheetCategory: pair.sheetCategory,
-              sheetCode: sheetCodeLabel,
-              slPageNumber: slParam.sourcePage,
-              approvedPageNumber: appParam.sourcePage,
-              parameterKey: canonKey,
-              title: `${slParam.parameterName} Mismatch`,
-              slValue: slParam.rawValue,
-              approvedValue: appParam.rawValue,
-              classification: cls,
-              rationale: unparseablePair
-                ? `${slParam.parameterName} value ("${slParam.rawValue}" vs "${appParam.rawValue}") could not be parsed as a numeric floors/stops pair; verify engineering impact.`
-                : cls === 'SUPPLY_LINE_IMPACT'
-                  ? `${slParam.parameterName} changed from "${slParam.rawValue}" (SL) to "${appParam.rawValue}" (Approved), impacting factory specification.`
-                  : `Specification difference detected on ${slParam.parameterName}; verify engineering impact.`,
-            }
-          );
-        }
+        emitMatchedParamDiff({
+          liftId,
+          inheritedFrom,
+          canonKey,
+          slParam,
+          appParam,
+          sheetCategory: meta.category,
+          sheetCode: meta.codeLabel,
+          isGTravel: false,
+        });
       }
 
       for (const [canonKey, appParam] of appSpecs.entries()) {
-        const isGTravel = pair.sheetCategory === 'G_SHEET' && canonKey === 'travel';
-        if (!isGTravel && STRUCTURAL_DIM_KEYS.has(normalizeDimKey(canonKey) ?? '')) continue;
+        if (STRUCTURAL_DIM_KEYS.has(normalizeDimKey(canonKey) ?? '')) continue;
+        if (pairHasGTable && G_SHEET_CORE_KEYS.has(canonKey)) continue;
         if (hasItem4 && canonKey === 'fireman_switch') continue;
         if (hasItem9 && canonKey === 'handrail') continue;
         if (slSpecs.has(canonKey)) continue;
+        const meta = resolvePairEntryMeta(canonKey, undefined, appParam);
         const isAddedTableRow = slHasTable && appHasTable && canonKey.startsWith('item_');
         const isAddedNote = slHasTable && appHasTable && canonKey === 'customer_table_note';
         const isAddedBEquip = slHasBEquip && appHasBEquip && canonKey.startsWith('b_equip_count_');
@@ -554,9 +974,9 @@ export function buildLayer1SpecDiffs(params: {
           pushSpecBucket(`${pair.pairId}|added|${canonKey}|${appParam.rawValue}`, {
             liftId,
             inheritedFrom,
-            sheetCategory: pair.sheetCategory,
-            sheetCode: sheetCodeLabel,
-            slPageNumber: slPairPages[0].pageNumber,
+            sheetCategory: meta.category,
+            sheetCode: meta.codeLabel,
+            slPageNumber: meta.fallbackSlPageNo,
             approvedPageNumber: appParam.sourcePage,
             parameterKey: canonKey,
             title:
@@ -568,31 +988,29 @@ export function buildLayer1SpecDiffs(params: {
             classification: cls,
             rationale:
               cls === 'SUPPLY_LINE_IMPACT'
-                ? `${appParam.parameterName} ("${appParam.rawValue}") was added on Approved p${appParam.sourcePage} (${sheetCodeLabel ?? pair.label}), impacting factory BOM.`
+                ? `${appParam.parameterName} ("${appParam.rawValue}") was added on Approved p${appParam.sourcePage} (${meta.codeLabel ?? pair.label}), impacting factory BOM.`
                 : `Note/annotation "${appParam.rawValue}" was added below Description of Items on Approved p${appParam.sourcePage}; verify against referenced document.`,
           });
         } else if (
-          (pair.sheetCategory === 'G_SHEET' && G_SHEET_CORE_KEYS.has(canonKey)) ||
-          (pair.sheetCategory !== 'G_SHEET' &&
-            canonKey !== 'equipment_number' &&
-            !STRUCTURAL_DIM_KEYS.has(normalizeDimKey(canonKey) ?? ''))
+          (pair.sheetCategory !== 'G_SHEET' || (pairIsMsl && isMslEntityKey(canonKey))) &&
+          canonKey !== 'equipment_number' &&
+          !STRUCTURAL_DIM_KEYS.has(normalizeDimKey(canonKey) ?? '')
         ) {
-          if (isGTravel) gSheetTravelFindingLifts.add(liftId);
           pushSpecBucket(
             `missing|${pair.pairId}|${canonKey}|MISSING|${appParam.rawValue}`,
             {
               liftId,
               inheritedFrom,
-              sheetCategory: pair.sheetCategory,
-              sheetCode: sheetCodeLabel,
-              slPageNumber: slPairPages[0]?.pageNumber ?? null,
+              sheetCategory: meta.category,
+              sheetCode: meta.codeLabel,
+              slPageNumber: meta.fallbackSlPageNo,
               approvedPageNumber: appParam.sourcePage,
               parameterKey: canonKey,
               title: `${appParam.parameterName} Missing on Supply-Line`,
               slValue: null,
               approvedValue: appParam.rawValue,
               classification: 'REQUIRES_ENGINEERING_REVIEW',
-              rationale: `${appParam.parameterName} was extracted on Approved p${appParam.sourcePage} ("${appParam.rawValue}") but was NOT detected on SL p${slPairPages[0]?.pageNumber ?? '?'}; verify drawing manually.`,
+              rationale: `${appParam.parameterName} was extracted on Approved p${appParam.sourcePage} ("${appParam.rawValue}") but was NOT detected on SL p${meta.fallbackSlPageNo ?? '?'}; verify drawing manually.`,
             }
           );
         }
@@ -632,7 +1050,7 @@ export function buildLayer1SpecDiffs(params: {
             {
               liftId,
               inheritedFrom,
-              sheetCategory: slPg?.sheetCategory ?? appPg?.sheetCategory ?? 'I_SHEET',
+              sheetCategory: resolveStructuralFindingCategory(slParam, appParam, slPg, appPg),
               sheetCode: dimSheetCode,
               slPageNumber: slParam?.sourcePage ?? null,
               approvedPageNumber: appParam?.sourcePage ?? null,
@@ -670,7 +1088,7 @@ export function buildLayer1SpecDiffs(params: {
             {
               liftId,
               inheritedFrom,
-              sheetCategory: slPg?.sheetCategory ?? appPg?.sheetCategory ?? 'I_SHEET',
+              sheetCategory: resolveStructuralFindingCategory(slParam, appParam, slPg, appPg),
               sheetCode: dimSheetCode,
               slPageNumber: slParam.sourcePage,
               approvedPageNumber: appParam.sourcePage,
@@ -696,7 +1114,7 @@ export function buildLayer1SpecDiffs(params: {
             {
               liftId,
               inheritedFrom,
-              sheetCategory: slPg?.sheetCategory ?? appPg?.sheetCategory ?? 'I_SHEET',
+              sheetCategory: resolveStructuralFindingCategory(slParam, appParam, slPg, appPg),
               sheetCode: dimSheetCode,
               slPageNumber: slParam.sourcePage,
               approvedPageNumber: appParam.sourcePage,

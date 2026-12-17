@@ -74,6 +74,291 @@ _VIEW_CLUSTER_RE = re.compile(
     re.IGNORECASE,
 )
 
+_CAPTION_EXCLUSION_RE = re.compile(
+    r"abbreviations\s*:|aligned\s+with\s+the\s+machine\s+room|"
+    r"(?:see|refer)\s+(?:note|sheet|page|drawing|technical)|floor\s+plan\s+view|"
+    r"reservation\s+for\s+car\s+interior|car\s+shell\s+floor\s+thickness",
+    re.IGNORECASE,
+)
+
+_CAPTION_VIEW_RULES: Tuple[Tuple[str, re.Pattern[str]], ...] = (
+    (
+        "AUTHORITY_CLEARANCE_TABLE",
+        re.compile(
+            r"headr[o0]{2}m\s*&?\s*p[il]t|buffer\s+c[o0]mpressed|refuge\s+space|"
+            r"t[o0]p\s*&\s*b[o0]tt[o0]m\s+clearance|auth[o0]r[il]ty\s+appr[o0]val|appr[o0]val\s+lay[o0]ut",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "HOOK_TERRACE_PLAN",
+        re.compile(r"plan\s+f[o0]r\s+h[o0]{2}k|h[o0]{2}k\s+at\s+lmr|terrace\s+plan|h[o0]{2}k\s+plan", re.IGNORECASE),
+    ),
+    (
+        "CAR_SHAFT_PLAN",
+        re.compile(
+            r"car\s+(?:and|&)\s+shaft(?!\s+sect[il][o0]n)|car\s+plan(?!\s+sect)|plumb[il]ng\b|cwt\s+pos[il]t[il][o0]n",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "LIFT_SECTION_VIEW",
+        re.compile(
+            r"l[il]ft\s+sect[il][o0]n|elevat[o0]r\s+sect[il][o0]n|p[il]t\s+and\s+t[o0]p\s+clearances?|"
+            r"t[o0]p\s+clearances?|p[il]t\s+clearances?|"
+            r"[o0]sg\s+l[o0]cat[il][o0]n|tens[il][o0]n\s+we[il]ght|r[o0]p[il]ng\s+csw",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "MACHINE_ROOM_PLAN",
+        re.compile(r"mach[il]ne\s+r[o0]{2}m\b|m/?c\s+r[o0]{2}m\b", re.IGNORECASE),
+    ),
+    (
+        "BUILDER_PIT_FORCES",
+        re.compile(r"f[o0]rces?\s+[o0]n\s+p[il]t|l[il]ft[il]ng\s+eye\s+placement|l[il]ft[il]ng\s+h[o0]{2}k\s+deta[il]l", re.IGNORECASE),
+    ),
+    (
+        "BUILDER_GUIDE_RAILS",
+        re.compile(r"gu[ai]{1,2}de\s*r[ao][il]?l\s*(?:and|&)|gu[il]de\s+ra[il]l\s+f[o0]rce", re.IGNORECASE),
+    ),
+    (
+        "LANDING_OPENING_VIEW",
+        re.compile(
+            r"v[il]?ew\s+from\s+l[ao]nd[il]ng|f[o0]r\s+l[ao]nd[il]ng\s+call|"
+            r"l[ao]nd[il]ng\s+raw\s+[o0]pen[il]ng|structur[ao]l\s+[o0]pe[nh][il]ng|l[o0]p\s+and\s+h[lu][il]?",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "CAR_INTERIOR_ITEMS",
+        re.compile(r"car\s+[il]nter[il][o0]r|reflected\s+ce[il]l[il]ng\s+plan", re.IGNORECASE),
+    ),
+    (
+        "COP_PANEL_VIEW",
+        re.compile(r"main\s+cop|ext\.?\s*cop|cop\s+drawing|car\s+operating\s+panel", re.IGNORECASE),
+    ),
+    (
+        "CAR_SHAFT_SECTION",
+        re.compile(r"car\s+(?:and|&)\s+shaft\s+sect[il][o0]n|car\s+plan\s+section|for\s+elevators?\b", re.IGNORECASE),
+    ),
+)
+
+_VERTICAL_DIM_KEYS = frozenset({
+    "shaft_headroom_sh",
+    "pit_depth_ph",
+    "car_height_ch",
+    "top_floor_datum_e",
+    "top_height_ht",
+    "travel",
+    "b_sheet_travel",
+    "b_sheet_shaft_height",
+})
+_PLAN_DIM_KEYS = frozenset({
+    "shaft_width_ww",
+    "shaft_depth_wd",
+    "car_width_bb",
+    "car_depth_dd",
+    "car_dbg",
+    "cwt_dbg",
+    "guide_rail_dbg",
+})
+_DOOR_DIM_KEYS = frozenset({
+    "door_clear_width_ll",
+    "door_clear_height_hh",
+    "door_raw_width_lr",
+    "door_raw_height_hr",
+})
+_COP_DESC_ITEM_KEYS = frozenset({
+    "item_1_1_display",
+    "item_1_display",
+    "item_1_button",
+    "item_2_display",
+    "item_2_intercom",
+    "item_3_button",
+    "item_3_faceplate",
+    "item_4_key_switch",
+    "item_5_faceplate",
+    "item_6_top_panel",
+    "item_7_mini_usb",
+    "item_8_equipment_mark",
+})
+_CAR_INTERIOR_DESC_ITEM_KEYS = frozenset({
+    "item_1_floor_decoration",
+    "item_2_roof",
+    "item_3_car_door",
+    "item_4_front_wall",
+    "item_5_side_wall",
+    "item_6_rear_wall",
+    "item_7_car_operating_panel",
+    "item_8_skirting",
+    "item_9_handrail",
+    "item_10_mirror",
+    "item_11_ventilation_hole",
+})
+
+
+def _map_caption_to_sub_view(text: str) -> Optional[str]:
+    if not text or len(text) > 120:
+        return None
+    if _CAPTION_EXCLUSION_RE.search(text):
+        return None
+    for tag, pat in _CAPTION_VIEW_RULES:
+        if pat.search(text):
+            return tag
+    return None
+
+
+def _detect_view_provenance_clusters(
+    tokens: List[SpatialToken],
+) -> List[Tuple[float, float, str, List[str]]]:
+    """
+    Detect diagram view captions anywhere on the canvas and map each to a canonical
+    GadSubViewTag alongside optional lift IDs near the caption.
+    """
+    clusters: List[Tuple[float, float, str, List[str]]] = []
+    seen = set()
+    phrase_start_re = re.compile(
+        r"^(?:car|lift|elev|top|pit|mach|m/?c|forces?|lifting|guide|view|for|headroom|buffer|refuge|plan|terrace|main|ext|reflected)\b",
+        re.IGNORECASE,
+    )
+    for cap in tokens:
+        if cap.cx >= 0.68 and cap.cy >= 0.76:
+            continue
+        view_tag = _map_caption_to_sub_view(cap.text)
+        if view_tag is None and phrase_start_re.match(cap.text.strip()):
+            same_line = sorted(
+                [
+                    t
+                    for t in tokens
+                    if abs(t.cy - cap.cy) <= 0.012 and t.x0 >= cap.x0 - 0.005 and t.x0 <= cap.x1 + 0.22
+                ],
+                key=lambda t: t.x0,
+            )
+            parts: List[str] = []
+            prev_x1 = cap.x1
+            for st in same_line[:4]:
+                if st is not cap and (st.x0 - prev_x1) > 0.045:
+                    break
+                parts.append(st.text.strip())
+                prev_x1 = max(prev_x1, st.x1)
+            if len(parts) > 1:
+                view_tag = _map_caption_to_sub_view(" ".join(parts))
+        if view_tag is None:
+            continue
+
+        nearby_texts = [cap.text]
+        for other in tokens:
+            if other is cap:
+                continue
+            dx = other.cx - cap.cx
+            dy = other.cy - cap.cy
+            if (abs(dy) <= 0.025 and -0.05 <= dx <= 0.25) or (
+                abs(dx) <= 0.12 and 0.0 < dy <= 0.045
+            ):
+                nearby_texts.append(other.text)
+        lifts = extract_slot_lift_ids(" ".join(nearby_texts))
+        sig = (round(cap.cx, 1), round(cap.cy, 1), view_tag)
+        if any(abs(cap.cx - cx) <= 0.06 and abs(cap.cy - cy) <= 0.04 and vt == view_tag for cx, cy, vt, _ in clusters):
+            continue
+        if sig in seen:
+            continue
+        seen.add(sig)
+        clusters.append((cap.cx, cap.cy, view_tag, lifts))
+    return clusters
+
+
+def _fallback_sub_view_for_key(
+    canon_key: Optional[str],
+    sub_views: Optional[List[str]],
+) -> Optional[str]:
+    if not sub_views:
+        return None
+    sv = set(sub_views)
+    if canon_key in _VERTICAL_DIM_KEYS:
+        order = (
+            "LIFT_SECTION_VIEW",
+            "CAR_SHAFT_SECTION",
+            "CAR_SHAFT_PLAN",
+            "AUTHORITY_CLEARANCE_TABLE",
+            "MACHINE_ROOM_PLAN",
+            "BUILDER_PIT_FORCES",
+            "BUILDER_GUIDE_RAILS",
+            "LANDING_OPENING_VIEW",
+            "FLOOR_CHART_SCHEDULE",
+        )
+    elif canon_key in _PLAN_DIM_KEYS:
+        order = (
+            "CAR_SHAFT_PLAN",
+            "CAR_SHAFT_SECTION",
+            "LIFT_SECTION_VIEW",
+            "MACHINE_ROOM_PLAN",
+            "BUILDER_PIT_FORCES",
+            "BUILDER_GUIDE_RAILS",
+            "AUTHORITY_CLEARANCE_TABLE",
+            "LANDING_OPENING_VIEW",
+            "FLOOR_CHART_SCHEDULE",
+        )
+    elif canon_key in _DOOR_DIM_KEYS:
+        order = (
+            "CAR_SHAFT_PLAN",
+            "CAR_SHAFT_SECTION",
+            "LIFT_SECTION_VIEW",
+            "AUTHORITY_CLEARANCE_TABLE",
+            "LANDING_OPENING_VIEW",
+            "BUILDER_PIT_FORCES",
+            "BUILDER_GUIDE_RAILS",
+            "FLOOR_CHART_SCHEDULE",
+        )
+    else:
+        order = (
+            "CAR_INTERIOR_ITEMS",
+            "COP_PANEL_VIEW",
+            "LANDING_OPENING_VIEW",
+            "CAR_SHAFT_PLAN",
+            "LIFT_SECTION_VIEW",
+            "CAR_SHAFT_SECTION",
+            "MACHINE_ROOM_PLAN",
+            "AUTHORITY_CLEARANCE_TABLE",
+            "BUILDER_PIT_FORCES",
+            "BUILDER_GUIDE_RAILS",
+            "FLOOR_CHART_SCHEDULE",
+        )
+    for tag in order:
+        if tag in sv:
+            return tag
+    return None
+
+
+def _resolve_callout_source_view(
+    tok: SpatialToken,
+    canon_key: Optional[str],
+    scope: List[str],
+    view_prov_clusters: List[Tuple[float, float, str, List[str]]],
+    sub_views: Optional[List[str]],
+) -> Optional[str]:
+    if view_prov_clusters:
+        scope_set = set(scope)
+        scoped = [
+            c
+            for c in view_prov_clusters
+            if not scope_set or not c[3] or any(l in scope_set for l in c[3])
+        ]
+        pool = scoped if scoped else view_prov_clusters
+        best_score = float("inf")
+        best_tag: Optional[str] = None
+        for cap_x, cap_y, cap_tag, _ in pool:
+            dx = abs(tok.cx - cap_x)
+            dy = tok.cy - cap_y
+            if dx <= 0.42 and -0.38 <= dy <= 0.45:
+                dist = math.hypot(dx, 0.65 * dy) if dy >= -0.05 else math.hypot(dx, 0.95 * abs(dy))
+                if dist < best_score:
+                    best_score = dist
+                    best_tag = cap_tag
+        if best_tag is not None and best_score <= 0.48:
+            return best_tag
+    return _fallback_sub_view_for_key(canon_key, sub_views)
+
 
 def match_desc_item_row(text: str) -> Optional[Tuple[str, str]]:
     low = re.sub(r"\s+", " ", text.strip().lower())
@@ -280,6 +565,7 @@ def extract_dimension_and_hardware_callouts(
     default_elevators: List[str],
     extraction_method: str,
     sheet_category: str = "UNKNOWN",
+    sub_views: Optional[List[str]] = None,
 ) -> List[Dict[str, Any]]:
     callouts: List[Dict[str, Any]] = []
     seen = set()
@@ -287,6 +573,7 @@ def extract_dimension_and_hardware_callouts(
     work_tokens = _augment_adjacent_dim_tokens(tokens)
 
     view_clusters = detect_drawing_view_clusters(work_tokens)
+    view_prov_clusters = _detect_view_provenance_clusters(work_tokens)
 
     lift_anchors: List[Tuple[float, float, List[str]]] = []
     for tok in work_tokens:
@@ -341,7 +628,7 @@ def extract_dimension_and_hardware_callouts(
         work_tokens,
         key=lambda t: 0 if t.source in {"NATIVE_TEXT", "CAD_ANNOT_TEXT"} else 1,
     )
-    native_by_key_scope: Dict[Tuple[str, Tuple[str, ...]], Dict[str, Any]] = {}
+    native_by_key_scope: Dict[Tuple[str, Tuple[str, ...], Optional[str]], Dict[str, Any]] = {}
 
     for tok in ordered_tokens:
         txt = tok.text
@@ -394,13 +681,16 @@ def extract_dimension_and_hardware_callouts(
             if val_int < lo or (hi is not None and val_int > hi):
                 continue
 
+            source_view = _resolve_callout_source_view(
+                tok, canon, scope, view_prov_clusters, sub_views
+            )
             raw_val = f"{num_str} {code}" if code != "TRAVEL" else f"{num_str} mm"
-            key = (canon, num_str, tuple(scope))
+            key = (canon, num_str, tuple(scope), source_view)
             if key in seen:
                 continue
 
             if not is_native and canon != "guide_rail_dbg":
-                native_match = native_by_key_scope.get((canon, tuple(scope)))
+                native_match = native_by_key_scope.get((canon, tuple(scope), source_view))
                 if native_match is not None and native_match.get("numericValue") != float(val_int):
                     native_match["verificationStatus"] = "NEEDS_VERIFICATION"
                     native_match["verificationNote"] = (
@@ -422,6 +712,7 @@ def extract_dimension_and_hardware_callouts(
                 "unit": "mm",
                 "sourcePage": page_number,
                 "sourceRegion": "DIMENSION_CALLOUT",
+                "sourceView": source_view,
                 "extractionMethod": tok.source if is_native else extraction_method,
                 "confidence": 0.94 if is_native or extraction_method != "RAPIDOCR_CROP" else 0.88,
                 "rectNorm": [round(tok.x0, 4), round(tok.y0, 4), round(tok.x1, 4), round(tok.y1, 4)],
@@ -430,10 +721,24 @@ def extract_dimension_and_hardware_callouts(
             if was_normalized:
                 entry["verificationNote"] = f"Normalized OCR label '{raw_code}' -> '{code}'"
             callouts.append(entry)
-            if is_native and (canon, tuple(scope)) not in native_by_key_scope:
-                native_by_key_scope[(canon, tuple(scope))] = entry
+            if is_native and (canon, tuple(scope), source_view) not in native_by_key_scope:
+                native_by_key_scope[(canon, tuple(scope), source_view)] = entry
 
-        if sheet_category in ("UNKNOWN", "G_SHEET", "LANDING_DRAWING", "CAR_INTERIOR_DRAWING", "COP_DRAWING") and hw_pat.search(txt):
+        if (
+            sheet_category
+            in (
+                "UNKNOWN",
+                "UNKNOWN_NEEDS_REVIEW",
+                "G_SHEET",
+                "LANDING_DRAWING",
+                "CAR_INTERIOR_DRAWING",
+                "COP_DRAWING",
+            )
+            or any(
+                v in (sub_views or ())
+                for v in ("CAR_INTERIOR_ITEMS", "COP_PANEL_VIEW", "LANDING_OPENING_VIEW", "TECH_SPEC_TABLE")
+            )
+        ) and hw_pat.search(txt):
             clean_val = txt.strip()
             low_clean = clean_val.lower()
             if (
@@ -441,7 +746,7 @@ def extract_dimension_and_hardware_callouts(
                 and re.fullmatch(r"\d+\s+handr[aoil]{1,3}s?", low_clean)
             ) or "description of item" in low_clean:
                 continue
-            key = ("hw", clean_val.lower(), tuple(scope))
+            key = ("hw", clean_val.lower(), tuple(scope), None)
             if key not in seen:
                 seen.add(key)
                 low = clean_val.lower()
@@ -453,6 +758,9 @@ def extract_dimension_and_hardware_callouts(
                     c_key, comp = "finish_spec", "Cabin / Door Finish"
                 else:
                     continue
+                hw_source_view = _resolve_callout_source_view(
+                    tok, c_key, scope, view_prov_clusters, sub_views
+                )
                 callouts.append(
                     {
                         "parameterName": "Hardware / Architectural Callout",
@@ -464,6 +772,7 @@ def extract_dimension_and_hardware_callouts(
                         "unit": None,
                         "sourcePage": page_number,
                         "sourceRegion": "NOTE_BLOCK",
+                        "sourceView": hw_source_view,
                         "extractionMethod": extraction_method,
                         "confidence": 0.9 if extraction_method != "RAPIDOCR_CROP" else 0.82,
                         "rectNorm": [round(tok.x0, 4), round(tok.y0, 4), round(tok.x1, 4), round(tok.y1, 4)],
@@ -486,6 +795,7 @@ def verify_and_recover_page_dimensions(
     ocr_engine: Any,
     extraction_method: str,
     sheet_category: str = "UNKNOWN",
+    sub_views: Optional[List[str]] = None,
 ) -> List[Dict[str, Any]]:
     """
     3-Pass Verification Loop for dimensions:
@@ -563,7 +873,10 @@ def verify_and_recover_page_dimensions(
             )
             suspect_boxes.append(Suspect("LL", synth_tok, priority=0, synthetic=True))
 
-    if sheet_category == "I_SHEET" and "car_depth_dd" not in existing_keys:
+    if (
+        sheet_category == "I_SHEET"
+        or any(v in (sub_views or ()) for v in ("CAR_SHAFT_PLAN", "CAR_SHAFT_SECTION"))
+    ) and "car_depth_dd" not in existing_keys:
         dbg_cands = [
             c for c in callouts
             if c["canonicalKey"] in {"car_dbg", "guide_rail_dbg"} and c.get("rectNorm")
@@ -651,6 +964,7 @@ def verify_and_recover_page_dimensions(
             default_elevators,
             extraction_method,
             sheet_category=sheet_category,
+            sub_views=sub_views,
         )
         old_keys = {
             (c["canonicalKey"], c["rawValue"], tuple(c["elevatorScope"])) for c in callouts
@@ -694,12 +1008,13 @@ def verify_and_recover_page_dimensions(
     # Geometric car-plan stack recovery: if car_width_bb is still missing and "<num> 88/日日/..."
     # sits directly stacked with a guide-rail DBG callout at matching X-center, recover as BB.
     if "car_width_bb" not in existing_keys:
-        dbg_rects = [
-            c["rectNorm"]
+        dbg_callouts = [
+            c
             for c in callouts
             if c.get("canonicalKey") in {"car_dbg", "cwt_dbg", "guide_rail_dbg"}
             and c.get("rectNorm")
         ]
+        dbg_rects = [c["rectNorm"] for c in dbg_callouts]
         car_dbg_vals = [
             float(c["numericValue"])
             for c in callouts
@@ -708,6 +1023,7 @@ def verify_and_recover_page_dimensions(
         max_car_dbg = max(car_dbg_vals) if car_dbg_vals else None
         if dbg_rects:
             all_scan_toks = all_tokens + recovered_tokens
+            view_prov_bb = _detect_view_provenance_clusters(all_scan_toks)
             lift_anchors_bb = [
                 (t.cx, t.cy, expand_lift_token_or_range(t.text))
                 for t in all_scan_toks
@@ -723,11 +1039,16 @@ def verify_and_recover_page_dimensions(
                     continue
                 if max_car_dbg is not None and val_int >= max_car_dbg:
                     continue
-                if any(
-                    abs(tok.cx - 0.5 * (dr[0] + dr[2])) <= 0.025
-                    and abs(tok.cy - 0.5 * (dr[1] + dr[3])) <= 0.045
-                    for dr in dbg_rects
-                ):
+                matched_dbg = next(
+                    (
+                        dc
+                        for dc in dbg_callouts
+                        if abs(tok.cx - 0.5 * (dc["rectNorm"][0] + dc["rectNorm"][2])) <= 0.025
+                        and abs(tok.cy - 0.5 * (dc["rectNorm"][1] + dc["rectNorm"][3])) <= 0.045
+                    ),
+                    None,
+                )
+                if matched_dbg is not None:
                     best_d = 0.16
                     bb_scope = list(default_elevators)
                     for lx, ly, l_ids in lift_anchors_bb:
@@ -737,6 +1058,9 @@ def verify_and_recover_page_dimensions(
                             bb_scope = l_ids
                     pname, comp = DIM_COMPONENT_META["car_width_bb"]
                     has_literal_bb = bool(re.search(r"\bBB\b", tok.text, re.IGNORECASE))
+                    bb_source_view = matched_dbg.get("sourceView") or _resolve_callout_source_view(
+                        tok, "car_width_bb", bb_scope, view_prov_bb, sub_views
+                    )
                     callouts.append(
                         {
                             "parameterName": pname,
@@ -748,6 +1072,7 @@ def verify_and_recover_page_dimensions(
                             "unit": "mm",
                             "sourcePage": page_number,
                             "sourceRegion": "DIMENSION_CALLOUT",
+                            "sourceView": bb_source_view,
                             "extractionMethod": extraction_method,
                             "confidence": 0.88 if has_literal_bb else 0.75,
                             "rectNorm": [round(tok.x0, 4), round(tok.y0, 4), round(tok.x1, 4), round(tok.y1, 4)],
@@ -821,6 +1146,8 @@ def parse_description_of_items_table(
     rotation_deg: int,
     skew_deg: float,
     extraction_method: str,
+    sheet_category: str = "UNKNOWN",
+    sub_views: Optional[List[str]] = None,
 ) -> List[Dict[str, Any]]:
     """
     Parse KONE M/S/L drawing 'DESCRIPTION OF ITEMS' numbered specification tables
@@ -954,6 +1281,29 @@ def parse_description_of_items_table(
             used_vals.add(best_v_idx)
             row_values[r_idx] = right_vals[best_v_idx].text.strip()
 
+    item_keys = {r[0] for r in item_rows}
+    sv_set = set(sub_views or ())
+    if "COP_PANEL_VIEW" in sv_set and "CAR_INTERIOR_ITEMS" not in sv_set:
+        desc_source_view: Optional[str] = "COP_PANEL_VIEW"
+    elif "CAR_INTERIOR_ITEMS" in sv_set and "COP_PANEL_VIEW" not in sv_set:
+        desc_source_view = "CAR_INTERIOR_ITEMS"
+    elif sheet_category == "COP_DRAWING":
+        desc_source_view = "COP_PANEL_VIEW"
+    elif sheet_category == "CAR_INTERIOR_DRAWING":
+        desc_source_view = "CAR_INTERIOR_ITEMS"
+    elif item_keys & _CAR_INTERIOR_DESC_ITEM_KEYS:
+        desc_source_view = "CAR_INTERIOR_ITEMS"
+    elif item_keys & _COP_DESC_ITEM_KEYS:
+        desc_source_view = "COP_PANEL_VIEW" if sheet_category != "LANDING_DRAWING" else "LANDING_OPENING_VIEW"
+    elif sheet_category == "LANDING_DRAWING" or "LANDING_OPENING_VIEW" in sv_set:
+        desc_source_view = "LANDING_OPENING_VIEW"
+    elif "CAR_INTERIOR_ITEMS" in sv_set:
+        desc_source_view = "CAR_INTERIOR_ITEMS"
+    elif "COP_PANEL_VIEW" in sv_set:
+        desc_source_view = "COP_PANEL_VIEW"
+    else:
+        desc_source_view = None
+
     extracted: List[Dict[str, Any]] = []
     seen_keys = set()
     for r_idx, (canon_key, disp_name, _) in enumerate(item_rows):
@@ -987,6 +1337,7 @@ def parse_description_of_items_table(
                 "unit": None,
                 "sourcePage": page_number,
                 "sourceRegion": "SPEC_TABLE",
+                "sourceView": desc_source_view,
                 "extractionMethod": "RAPIDOCR_CROP",
                 "confidence": 0.90 if extraction_method != "RAPIDOCR_CROP" else 0.86,
             }
@@ -1023,6 +1374,7 @@ def parse_description_of_items_table(
                 "unit": None,
                 "sourcePage": page_number,
                 "sourceRegion": "NOTE_BLOCK",
+                "sourceView": desc_source_view,
                 "extractionMethod": "RAPIDOCR_CROP",
                 "confidence": 0.85,
             }
@@ -1041,18 +1393,20 @@ def extract_m_and_s_layout_features(
     rotation_deg: int,
     skew_deg: float,
     extraction_method: str,
+    sub_views: Optional[List[str]] = None,
 ) -> Tuple[List[Dict[str, Any]], List[SpatialToken]]:
     """
     Extract M/S drawing structural specs:
-    - CAR_INTERIOR_DRAWING (M-sheets): 90CW vertical strip OCR (exact CH/HH + COP wall view placement),
-      and Ceiling Plan Trap Door presence.
-    - COP_DRAWING (S-sheets): Main COP & Ext. COP faceplate widths, lower cutout widths,
-      and secondary Ext. COP dot-matrix display cutout width.
+    - CAR_INTERIOR_DRAWING / CAR_INTERIOR_ITEMS (M-sheets): 90CW vertical strip OCR
+      (exact CH/HH + COP wall view placement) and Ceiling Plan Trap Door presence.
+    - COP_DRAWING / COP_PANEL_VIEW (S-sheets): Main COP & Ext. COP faceplate widths,
+      lower cutout widths, and secondary Ext. COP dot-matrix display cutout width.
     """
     params: List[Dict[str, Any]] = []
     extra_tokens: List[SpatialToken] = []
+    sv_set = set(sub_views or ())
 
-    if sheet_category == "CAR_INTERIOR_DRAWING":
+    if sheet_category == "CAR_INTERIOR_DRAWING" or "CAR_INTERIOR_ITEMS" in sv_set:
         view_box = (0.04, 0.07, 0.92, 0.45)
         vbgr = render_crop_bgr(page, view_box, rotation_deg, skew_deg, scale=2.5, max_side=2400)
         vrot = cv2.rotate(vbgr, cv2.ROTATE_90_CLOCKWISE)
@@ -1119,6 +1473,7 @@ def extract_m_and_s_layout_features(
                     "unit": None,
                     "sourcePage": page_number,
                     "sourceRegion": "ELEVATION_VIEW",
+                    "sourceView": "CAR_INTERIOR_ITEMS",
                     "extractionMethod": "RAPIDOCR_CROP",
                     "confidence": 0.90,
                 }
@@ -1140,12 +1495,13 @@ def extract_m_and_s_layout_features(
                     "unit": None,
                     "sourcePage": page_number,
                     "sourceRegion": "CEILING_PLAN",
+                    "sourceView": "CAR_INTERIOR_ITEMS",
                     "extractionMethod": extraction_method,
                     "confidence": 0.90,
                 }
             )
 
-    elif sheet_category == "COP_DRAWING":
+    if sheet_category == "COP_DRAWING" or "COP_PANEL_VIEW" in sv_set:
         main_hdr = next((t for t in tokens if "main cop" in t.text.lower()), None)
         ext_hdr = next((t for t in tokens if "ext" in t.text.lower() and "cop" in t.text.lower()), None)
 
@@ -1181,6 +1537,7 @@ def extract_m_and_s_layout_features(
                         "unit": "mm",
                         "sourcePage": page_number,
                         "sourceRegion": "DIMENSION_CALLOUT",
+                        "sourceView": "COP_PANEL_VIEW",
                         "extractionMethod": extraction_method,
                         "confidence": 0.92,
                     }
@@ -1197,6 +1554,7 @@ def extract_m_and_s_layout_features(
                         "unit": "mm",
                         "sourcePage": page_number,
                         "sourceRegion": "DIMENSION_CALLOUT",
+                        "sourceView": "COP_PANEL_VIEW",
                         "extractionMethod": extraction_method,
                         "confidence": 0.88,
                     }
@@ -1215,6 +1573,7 @@ def extract_m_and_s_layout_features(
                         "unit": "mm",
                         "sourcePage": page_number,
                         "sourceRegion": "DIMENSION_CALLOUT",
+                        "sourceView": "COP_PANEL_VIEW",
                         "extractionMethod": extraction_method,
                         "confidence": 0.92,
                     }
@@ -1231,6 +1590,7 @@ def extract_m_and_s_layout_features(
                         "unit": "mm",
                         "sourcePage": page_number,
                         "sourceRegion": "DIMENSION_CALLOUT",
+                        "sourceView": "COP_PANEL_VIEW",
                         "extractionMethod": extraction_method,
                         "confidence": 0.88,
                     }
@@ -1263,11 +1623,28 @@ def extract_b_sheet_shaft_specs(
     page_number: int,
     default_elevators: List[str],
     extraction_method: str,
+    sheet_category: str = "UNKNOWN",
+    sub_views: Optional[List[str]] = None,
 ) -> List[Dict[str, Any]]:
-    """Extract Travel and Shaft Height callouts on LAYOUT_B_SHEET shaft views."""
+    """Extract Travel and Shaft Height callouts on B-sheet / section shaft views."""
     results: List[Dict[str, Any]] = []
     seen = set()
     scope = list(default_elevators)
+    view_prov_clusters = _detect_view_provenance_clusters(tokens)
+    sv_set = set(sub_views or ())
+
+    def _shaft_source_view(tok: SpatialToken, canon_key: str) -> Optional[str]:
+        resolved = _resolve_callout_source_view(
+            tok, canon_key, scope, view_prov_clusters, sub_views
+        )
+        if resolved is not None:
+            return resolved
+        if sheet_category == "LAYOUT_B_SHEET":
+            if "BUILDER_PIT_FORCES" in sv_set:
+                return "BUILDER_PIT_FORCES"
+            if "BUILDER_GUIDE_RAILS" in sv_set:
+                return "BUILDER_GUIDE_RAILS"
+        return None
 
     for tok in tokens:
         if tok.cx >= 0.72 and tok.cy >= 0.78:
@@ -1292,6 +1669,7 @@ def extract_b_sheet_shaft_specs(
                             "unit": "mm",
                             "sourcePage": page_number,
                             "sourceRegion": "DIMENSION_CALLOUT",
+                            "sourceView": _shaft_source_view(tok, "b_sheet_travel"),
                             "extractionMethod": extraction_method,
                             "confidence": 0.92 if extraction_method != "RAPIDOCR_CROP" else 0.84,
                         }
@@ -1314,6 +1692,7 @@ def extract_b_sheet_shaft_specs(
                             "unit": "mm",
                             "sourcePage": page_number,
                             "sourceRegion": "DIMENSION_CALLOUT",
+                            "sourceView": _shaft_source_view(tok, "b_sheet_shaft_height"),
                             "extractionMethod": extraction_method,
                             "confidence": 0.92 if extraction_method != "RAPIDOCR_CROP" else 0.84,
                         }

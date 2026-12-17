@@ -51,6 +51,7 @@ export function buildExtractionPageInputs(
       pageNumber,
       sheetCategory: disc?.sheetCategory ?? 'UNKNOWN_NEEDS_REVIEW',
       sheetCode: disc?.sheetCode ?? null,
+      subViews: disc?.subViews ?? [],
       rotationDeg: tri?.effectiveRotationDeg ?? 0,
       skewDeg: tri?.skewDeg ?? 0,
       elevatorIds: mergedLifts,

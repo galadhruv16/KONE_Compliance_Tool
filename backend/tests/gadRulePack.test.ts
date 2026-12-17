@@ -36,12 +36,47 @@ describe('GH-1 Centralized Versioned GAD Rule Pack', () => {
     assert.ok(resolvedPath.endsWith(path.join('rules', 'gad-rules.v1.json')));
 
     const pack = getRulePack();
-    assert.equal(pack.version, '1.0.0');
+    assert.equal(pack.version, '1.1.0');
     assert.equal(pack.gSheetSpecRules.length, 16);
     assert.equal(Object.keys(pack.gSheetBounds).length, 11);
     assert.equal(Object.keys(pack.dimBounds).length, 15);
     assert.equal(Object.keys(pack.dimComponentMeta).length, 17);
     assert.equal(pack.descItemMatchers.length, 23);
+
+    const expectedSubViewTags = [
+      'TECH_SPEC_TABLE',
+      'CAR_SHAFT_SECTION',
+      'CAR_SHAFT_PLAN',
+      'LIFT_SECTION_VIEW',
+      'MACHINE_ROOM_PLAN',
+      'SHAFT_OVERVIEW',
+      'HOOK_TERRACE_PLAN',
+      'AUTHORITY_CLEARANCE_TABLE',
+      'BUILDER_PIT_FORCES',
+      'BUILDER_GUIDE_RAILS',
+      'REACTION_LOADS_MR',
+      'REACTION_LOADS_PIT',
+      'LANDING_OPENING_VIEW',
+      'FLOOR_CHART_SCHEDULE',
+      'CAR_INTERIOR_ITEMS',
+      'COP_PANEL_VIEW',
+      'BRACKET_DETAIL',
+    ];
+    assert.deepEqual(Object.keys(pack.viewSignatures).sort(), [...expectedSubViewTags].sort());
+    assert.ok(
+      pack.viewSignatures.LIFT_SECTION_VIEW.excludePatterns.some((p) => /buffer/i.test(p))
+    );
+    assert.ok(
+      pack.viewSignatures.CAR_INTERIOR_ITEMS.excludePatterns.some((p) => /abbreviations/i.test(p))
+    );
+    assert.ok(
+      pack.viewSignatures.CAR_INTERIOR_ITEMS.excludePatterns.some((p) =>
+        /reservation\\s\+for\\s\+car\\s\+interior|reservation for car interior/i.test(p)
+      )
+    );
+    for (const expectedCover of ['floor plan view', 'list of drawings', 'drawing index', 'transmittal']) {
+      assert.ok(pack.coverPageExclusions.includes(expectedCover));
+    }
 
     assert.equal(SUPPLY_LINE_IMPACT_KEYS.size, new Set(pack.supplyLineImpactKeys).size);
     for (const key of pack.supplyLineImpactKeys) {
@@ -79,6 +114,40 @@ describe('GH-1 Centralized Versioned GAD Rule Pack', () => {
         dimBounds: { ...(raw.dimBounds as Record<string, unknown>), PH: [9000, 1000] },
       })
     );
+    assert.throws(() =>
+      parseAndCompileRulePack({
+        ...raw,
+        coverPageExclusions: [],
+      })
+    );
+    assert.throws(() =>
+      parseAndCompileRulePack({
+        ...raw,
+        viewSignatures: {
+          ...(raw.viewSignatures as Record<string, unknown>),
+          UNKNOWN_VIEW_TAG: {
+            patterns: ['test'],
+            excludePatterns: [],
+            categoryAffinity: 'G_SHEET',
+            weight: 0.5,
+          },
+        },
+      })
+    );
+    assert.throws(() =>
+      parseAndCompileRulePack({
+        ...raw,
+        viewSignatures: {
+          ...(raw.viewSignatures as Record<string, unknown>),
+          TECH_SPEC_TABLE: {
+            patterns: ['[unclosed('],
+            excludePatterns: [],
+            categoryAffinity: 'G_SHEET',
+            weight: 0.5,
+          },
+        },
+      })
+    );
   });
 
   it('loads identical rule pack data in Python rule_pack.py and extractors', async () => {
@@ -87,15 +156,22 @@ describe('GH-1 Centralized Versioned GAD Rule Pack', () => {
     const script = [
       'import json, sys',
       `sys.path.insert(0, ${JSON.stringify(pythonDir)})`,
-      'from rule_pack import load_rule_pack, validate_rule_pack',
+      'from rule_pack import get_cover_page_exclusions, get_view_signatures, load_rule_pack, validate_rule_pack',
       'from extractors.spec_tables import SPEC_ROW_RULES, _G_SPEC_BOUNDS',
       'from extractors.callouts_and_msl import DIM_BOUNDS, DIM_COMPONENT_META, DESC_ITEM_MATCHERS',
       'pack = load_rule_pack()',
       'bad_raised = False',
       'try:',
-      '    validate_rule_pack({"version": "1.0.0"})',
+      '    validate_rule_pack({"version": "1.1.0"})',
       'except ValueError:',
       '    bad_raised = True',
+      'bad_view_raised = False',
+      'try:',
+      '    bad_pack = json.loads(json.dumps(pack))',
+      '    bad_pack["viewSignatures"]["TECH_SPEC_TABLE"]["patterns"] = ["[unclosed("]',
+      '    validate_rule_pack(bad_pack)',
+      'except ValueError:',
+      '    bad_view_raised = True',
       'print(json.dumps({',
       '    "version": pack["version"],',
       '    "specRuleKeys": [k for k, _ in SPEC_ROW_RULES],',
@@ -103,7 +179,10 @@ describe('GH-1 Centralized Versioned GAD Rule Pack', () => {
       '    "dimBounds": {k: list(v) for k, v in DIM_BOUNDS.items()},',
       '    "dimComponentMeta": {k: list(v) for k, v in DIM_COMPONENT_META.items()},',
       '    "descItemMatchers": [list(x) for x in DESC_ITEM_MATCHERS],',
-      '    "badRaised": bad_raised',
+      '    "viewSignatures": get_view_signatures(),',
+      '    "coverPageExclusions": get_cover_page_exclusions(),',
+      '    "badRaised": bad_raised,',
+      '    "badViewRaised": bad_view_raised,',
       '}))',
     ].join('\n');
 
@@ -115,11 +194,16 @@ describe('GH-1 Centralized Versioned GAD Rule Pack', () => {
       dimBounds: Record<string, Array<number | null>>;
       dimComponentMeta: Record<string, string[]>;
       descItemMatchers: string[][];
+      viewSignatures: Record<string, unknown>;
+      coverPageExclusions: string[];
       badRaised: boolean;
+      badViewRaised: boolean;
     };
 
     const tsPack = getRulePack();
     assert.equal(pyData.badRaised, true);
+    assert.equal(pyData.badViewRaised, true);
+    assert.equal(pyData.version, '1.1.0');
     assert.equal(pyData.version, tsPack.version);
     assert.deepEqual(
       pyData.specRuleKeys,
@@ -129,6 +213,8 @@ describe('GH-1 Centralized Versioned GAD Rule Pack', () => {
     assert.deepEqual(pyData.dimBounds, tsPack.dimBounds);
     assert.deepEqual(pyData.dimComponentMeta, tsPack.dimComponentMeta);
     assert.deepEqual(pyData.descItemMatchers, tsPack.descItemMatchers);
+    assert.deepEqual(pyData.viewSignatures, tsPack.viewSignatures);
+    assert.deepEqual(pyData.coverPageExclusions, tsPack.coverPageExclusions);
   });
 
   it('stamps rulePackVersion on comparison results and exports it in XLSX and CSV', async () => {
@@ -214,7 +300,7 @@ describe('GH-1 Centralized Versioned GAD Rule Pack', () => {
       approvedDiscovery: [],
     });
 
-    assert.equal(results.rulePackVersion, '1.0.0');
+    assert.equal(results.rulePackVersion, '1.1.0');
 
     const workspace: GadProjectWorkspace = {
       projectId: 'proj-rulepack-test',
@@ -231,7 +317,7 @@ describe('GH-1 Centralized Versioned GAD Rule Pack', () => {
 
     const csv = buildGadChecklistCsv(workspace, results);
     assert.ok(csv.includes('RULE_PACK_VERSION'));
-    assert.ok(csv.includes('1.0.0'));
+    assert.ok(csv.includes('1.1.0'));
 
     const buffer = await buildGadChecklistWorkbookBuffer(workspace, results);
     const wb = new ExcelJS.Workbook();
@@ -241,7 +327,7 @@ describe('GH-1 Centralized Versioned GAD Rule Pack', () => {
     let foundRulePackRow = false;
     summarySheet.eachRow((row) => {
       if (row.getCell(1).value === 'Rule Pack Version') {
-        assert.equal(row.getCell(2).value, '1.0.0');
+        assert.equal(row.getCell(2).value, '1.1.0');
         foundRulePackRow = true;
       }
     });

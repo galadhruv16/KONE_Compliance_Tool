@@ -1131,4 +1131,106 @@ doc.close()
       assert.deepStrictEqual(pg.elevatorIds, ['T4-PE04']);
     }
   });
+
+  it('10. discovers Fire Lift FL1, rejects FX2/FY2/FCWT04/PW24/L1+L2+L3, aligns /Rotate 270 SHX coords, and avoids Builder-bullet & Floor-mark-1 truncation', async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'kone-fl1-rot270-'));
+    tempRoots.push(tmpDir);
+    const pyExe = await resolvePythonExecutable();
+    const pythonDir = path.resolve(__dirname, '../python');
+
+    const script = `
+import json, sys
+from pathlib import Path
+import fitz
+
+sys.path.insert(0, ${JSON.stringify(pythonDir)})
+from pdf_utils import extract_slot_lift_ids, expand_lift_token_or_range
+from discovery.classifiers import classify_sheet_category, extract_drawing_and_sheet_code, extract_revision_and_page_label
+from discovery.pipeline import discover_pages
+from extractors.floor_chart import _find_floor_no_headers
+from extractors.spec_tables import parse_spec_table_from_tokens
+from extractors.tokens import SpatialToken
+
+# 1. FL1 allowed; FX2, FY2, FCWT04, PW24..PW30, L1+L2+L3+N+PE rejected
+fl_ids = extract_slot_lift_ids("TECHNICAL SPECIFICATION FOR ELEVATOR FL1 (45909971) l1+l2+l3+n+pe PW24/30-19 FX2 FY2 FCWT04")
+assert fl_ids == ["FL1"], f"Unexpected fl_ids: {fl_ids}"
+assert expand_lift_token_or_range("FX2 FY2 FCWT04 FL1") == ["FL1"]
+
+# 2. Body prose '(see drawing B-1)' must not fabricate B-1; KONE-GAD-FL1-02 parses cleanly; FL1 (45909971) not page label
+assert extract_drawing_and_sheet_code("GENERAL\\nCONSTRUCTION DOCUMENTATION", "Important info (see drawing B-1)") == (None, None)
+assert extract_drawing_and_sheet_code("GENERAL DRAWING\\nKONE-GAD-FL1-02", "") == ("KONE-GAD-FL1-02", None)
+assert extract_revision_and_page_label(["R7", "FL1 (45909971)", "2(8)"]) == ("R7", "2(8)")
+
+# 3. Title-block-less consultant sheet classification + ABBREVIATIONS non-false-positive
+g_cat, _, _ = classify_sheet_category("CONSTRUCTION DOCUMENTATION(GFC)", "", "TECHNICAL SPECIFICATION FOR ELEVATOR\\nRated load 1632 kg\\nRated speed 3.00 m/s", None)
+assert g_cat == "G_SHEET"
+i_cat, _, _ = classify_sheet_category("CONSTRUCTION DOCUMENTATION(GFC)", "", "CAR AND SHAFT PLAN FL1\\nPLUMBING (WIRE) FL1", None)
+assert i_cat == "I_SHEET"
+b_cat, _, _ = classify_sheet_category("CONSTRUCTION DOCUMENTATION(GFC)", "", "GUAIDE RAL AND DMOING BEAM FL1 (45909971)", None)
+assert b_cat == "LAYOUT_B_SHEET"
+abbr_cat, _, _ = classify_sheet_category("CAR AND SHAFT PLAN", "", "ABBREVIATIONS: LP - Reservation for car interior finishes by customer; UF - Car shell floor thickness", None)
+assert abbr_cat == "I_SHEET"
+
+# 4. 'Floor mark 1' section view caption must not synthesize a phantom Floor NO header
+hdrs = _find_floor_no_headers([
+    SpatialToken(0.85, 0.04, 0.88, 0.05, "Floor NO", "CAD_ANNOT_TEXT"),
+    SpatialToken(0.90, 0.04, 0.93, 0.05, "Floor Mark", "CAD_ANNOT_TEXT"),
+    SpatialToken(0.62, 0.35, 0.68, 0.36, "Floor mark 1", "CAD_ANNOT_TEXT"),
+])
+assert len(hdrs) == 1
+
+# 5. Numbered Builder Note bullets outside col_bounds must not bleed into G-sheet value column
+grid = {"colXs": [0.04, 0.20, 0.29], "rowYs": [0.06, 0.09, 0.12, 0.15]}
+g_toks = [
+    SpatialToken(0.045, 0.065, 0.19, 0.085, "TECHNICAL SPECIFICATION FOR ELEVATOR", "RAPIDOCR_CROP"),
+    SpatialToken(0.205, 0.065, 0.26, 0.085, "FL1", "RAPIDOCR_CROP"),
+    SpatialToken(0.045, 0.095, 0.18, 0.115, "Equipment Number", "RAPIDOCR_CROP"),
+    SpatialToken(0.205, 0.095, 0.27, 0.115, "45909971", "RAPIDOCR_CROP"),
+    SpatialToken(0.045, 0.125, 0.15, 0.145, "Rated speed", "RAPIDOCR_CROP"),
+    SpatialToken(0.205, 0.125, 0.26, 0.145, "3.00 m/s", "RAPIDOCR_CROP"),
+    SpatialToken(0.292, 0.125, 0.305, 0.145, "7.", "RAPIDOCR_CROP"),
+]
+parsed_g = parse_spec_table_from_tokens(g_toks, 1, ["FL1"], "RAPIDOCR_CROP", table_grid=grid)
+speed_row = next(r for r in parsed_g if r["canonicalKey"] == "rated_speed")
+assert speed_row["rawValue"] == "3.00 m/s"
+assert speed_row["verificationStatus"] == "VERIFIED"
+
+# 6. /Rotate 270 SHX annotation coordinate alignment (top-right ABBREVIATIONS vs bottom-right TB)
+pdf_path = Path(${JSON.stringify(path.join(tmpDir, 'rot270_shx.pdf'))})
+doc = fitz.open()
+pg = doc.new_page(width=842, height=1191)
+pg.set_rotation(270)
+# Display space is 1191 x 842; place annotations in display coords then inverse-transform into mediabox
+inv = pg.derotation_matrix
+def add_disp_shx(dx, dy, txt):
+    r = fitz.Rect(dx, dy, dx + 140, dy + 16) * inv
+    a = pg.add_freetext_annot(r, txt)
+    a.set_info(title="AutoCAD SHX Text", content=txt)
+    a.update()
+
+add_disp_shx(60, 45, "CAR AND SHAFT PLAN FL1")
+add_disp_shx(60, 75, "PLUMBING (WIRE) FL1")
+add_disp_shx(880, 40, "ABBREVIATIONS: LP - Reservation for car interior finishes by customer " + ("x" * 100))
+add_disp_shx(900, 760, "CAR AND SHAFT PLAN")
+add_disp_shx(900, 785, "Equipment number(s)")
+add_disp_shx(900, 805, "45909971")
+add_disp_shx(900, 822, "KONE-GAD-FL1-03")
+for k in range(16):
+    add_disp_shx(100, 140 + k * 25, f"Dim {k}")
+doc.save(str(pdf_path))
+doc.close()
+
+spec_path = Path(${JSON.stringify(path.join(tmpDir, 'rot270_spec.json'))})
+spec_path.write_text(json.dumps({"pdfPath": str(pdf_path), "originalName": "rot270.pdf", "pages": [{"pageNumber": 1, "rotationDeg": 0, "skewDeg": 0.0}]}), encoding="utf-8")
+disc = discover_pages(spec_path)
+print(json.dumps(disc))
+`;
+    const { stdout } = await execFileAsync(pyExe, ['-c', script], { timeout: 60000, windowsHide: true });
+    const disc = JSON.parse(stdout.trim());
+    assert.strictEqual(disc.ok, true);
+    assert.strictEqual(disc.pages[0].sheetCategory, 'I_SHEET');
+    assert.strictEqual(disc.pages[0].drawingNumber, 'KONE-GAD-FL1-03');
+    assert.ok(disc.pages[0].subViews.includes('CAR_SHAFT_PLAN'));
+    assert.deepStrictEqual(disc.pages[0].elevatorIds, ['FL1']);
+  });
 });

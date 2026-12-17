@@ -63,7 +63,7 @@ def _find_floor_no_headers(tokens: List[SpatialToken]) -> List[SpatialToken]:
         if any(abs(ft.cx - nt.cx) <= 0.025 and abs(ft.cy - nt.cy) <= 0.025 for nt in no_only):
             anchors.append(ft)
 
-    mark_hdrs = [t for t in tokens if re.search(r"fl[o0][oe]r\s*m[ao]rk", t.text, re.I)]
+    mark_hdrs = [t for t in tokens if re.fullmatch(r"fl[o0][oe]r\s*m[ao]rks?", t.text.strip(), re.I)]
     for mt in mark_hdrs:
         approx_x = mt.x0 - 0.044
         if not any(abs(approx_x - a.cx) <= 0.032 and abs(mt.cy - a.cy) <= 0.032 for a in anchors):
@@ -569,11 +569,13 @@ def locate_floor_chart_strip_boxes(
     coarse_bgr: np.ndarray,
     coarse_tokens: List[SpatialToken],
     sheet_category: str,
+    sub_views: Optional[List[str]] = None,
 ) -> Tuple[List[Tuple[float, float, float, float]], List[SpatialToken]]:
     """
     100% dynamically locate Floor Chart strip bounding boxes anywhere on the page
     using full-page coarse OCR + OpenCV H/V table-grid detection (zero fixed top-14% lock).
     """
+    is_fc_page = sheet_category == "FLOOR_CHART" or "FLOOR_CHART_SCHEDULE" in (sub_views or ())
     hdrs = _find_floor_no_headers(coarse_tokens)
     has_fc_hint = bool(hdrs) or any(
         re.search(
@@ -583,13 +585,13 @@ def locate_floor_chart_strip_boxes(
         )
         for t in coarse_tokens
     )
-    if sheet_category != "FLOOR_CHART" and not has_fc_hint:
+    if not is_fc_page and not has_fc_hint:
         return [], []
 
     extra_tokens: List[SpatialToken] = []
     grid_boxes = detect_table_grid_boxes(coarse_bgr)
 
-    probe_limit = 6 if sheet_category == "FLOOR_CHART" else 4
+    probe_limit = 6 if is_fc_page else 4
     probe_count = 0
     for gx0, gy0, gx1, gy1 in grid_boxes:
         if probe_count >= probe_limit:
@@ -602,7 +604,7 @@ def locate_floor_chart_strip_boxes(
             continue
         if len(hdrs) > 0 and (gx1 - gx0) * (gy1 - gy0) < 0.04:
             continue
-        if sheet_category != "FLOOR_CHART" and (hdrs or (gy1 - gy0) < 0.16):
+        if not is_fc_page and (hdrs or (gy1 - gy0) < 0.16):
             continue
         sub_h = max(0.14, min(gy1 - gy0, max(0.16, (gy1 - gy0) * 0.40)))
         probe_box = (
@@ -635,6 +637,7 @@ def locate_floor_chart_strip_boxes(
         else:
             y_bands[-1].append(h)
 
+    all_probe_tokens = list(coarse_tokens) + extra_tokens
     strip_boxes: List[Tuple[float, float, float, float]] = []
     for b_idx, band in enumerate(y_bands):
         band_y = sum(h.cy for h in band) / len(band)
@@ -655,14 +658,27 @@ def locate_floor_chart_strip_boxes(
                     if dx_prev < 0.23
                     else max(xc - 0.115, (x_clusters[idx - 1] + xc) * 0.5)
                 )
+            dist_hdr_x1 = max(
+                (
+                    t.x1
+                    for t in all_probe_tokens
+                    if abs(t.cy - band_y) <= 0.03
+                    and xc < t.cx <= (x_clusters[idx + 1] - 0.015 if idx + 1 < len(x_clusters) else xc + 0.30)
+                    and re.search(r"fl[o0][oe]r\s*d[il]st", t.text, re.I)
+                ),
+                default=0.0,
+            )
             if idx + 1 == len(x_clusters):
-                right_x = min(1.0, xc + 0.13)
+                right_x = min(1.0, max(xc + 0.13, dist_hdr_x1 + 0.04 if dist_hdr_x1 > 0.0 else 0.0))
             else:
                 dx_next = x_clusters[idx + 1] - xc
                 right_x = (
                     min(xc + 0.095, x_clusters[idx + 1] - 0.102)
                     if dx_next < 0.23
-                    else min(x_clusters[idx + 1] - 0.015, xc + 0.13)
+                    else min(
+                        x_clusters[idx + 1] - 0.015,
+                        max(xc + 0.13, dist_hdr_x1 + 0.04 if dist_hdr_x1 > 0.0 else 0.0),
+                    )
                 )
 
             enclosing = [

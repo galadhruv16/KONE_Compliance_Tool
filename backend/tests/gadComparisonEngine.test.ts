@@ -2810,6 +2810,828 @@ describe('GAD-F9 Fleet Normalization, 3-Layer Diff & MS2 Gate Engine', () => {
     assert.ok(res.findings.some((f) => f.findingId === 'fc-travel-vs-g-sl-L1' && f.classification === 'REQUIRES_ENGINEERING_REVIEW'));
     assert.ok(res.findings.some((f) => f.findingId === 'fc-stops-vs-g-sl-L1' && f.classification === 'REQUIRES_ENGINEERING_REVIEW'));
   });
+
+  it('collects G_SHEET_CORE from combined SPEC_TABLE pages across M-to-N pairs with accurate provenance and Floor-Chart travel alignment (Phase A5)', () => {
+    const slDisc: GadPageDiscovery[] = [
+      makeDiscoveryPage(1, 'I_SHEET', {
+        sheetCode: null,
+        subViews: ['TECH_SPEC_TABLE', 'CAR_SHAFT_PLAN'],
+        elevatorIds: ['L1'],
+      }),
+      makeDiscoveryPage(2, 'FLOOR_CHART', {
+        sheetCode: 'FC-1',
+        subViews: ['FLOOR_CHART_SCHEDULE'],
+        elevatorIds: ['L1'],
+      }),
+    ];
+    const appDisc: GadPageDiscovery[] = [
+      makeDiscoveryPage(1, 'G_SHEET', {
+        sheetCode: 'G-1',
+        subViews: ['TECH_SPEC_TABLE'],
+        elevatorIds: ['L1'],
+      }),
+      makeDiscoveryPage(2, 'I_SHEET', {
+        sheetCode: 'I-1',
+        subViews: ['CAR_SHAFT_PLAN'],
+        elevatorIds: ['L1'],
+      }),
+      makeDiscoveryPage(3, 'FLOOR_CHART', {
+        sheetCode: 'B-4',
+        subViews: ['FLOOR_CHART_SCHEDULE'],
+        elevatorIds: ['L1'],
+      }),
+    ];
+    const mapping: GadProjectMapping = {
+      version: 1,
+      locked: true,
+      generatedAt: new Date().toISOString(),
+      lockedAt: new Date().toISOString(),
+      elevators: [
+        { elevatorId: 'L1', inSl: true, inApproved: true, status: 'MATCHED', similarToElevatorId: null, notes: '' },
+      ],
+      sheetPairs: [
+        {
+          pairId: 'pair-gi',
+          pairKind: 'EXACT_MATCH',
+          sheetCategory: 'I_SHEET',
+          label: 'Combined G+I',
+          slPageNumbers: [1],
+          approvedPageNumbers: [1, 2],
+          coveredElevators: ['L1'],
+          resolutionStatus: 'CONFIRMED',
+          notes: '',
+        },
+        {
+          pairId: 'pair-fc',
+          pairKind: 'FLOOR_CHART_LINK',
+          sheetCategory: 'FLOOR_CHART',
+          label: 'Floor Charts (L1)',
+          slPageNumbers: [2],
+          approvedPageNumbers: [3],
+          coveredElevators: ['L1'],
+          resolutionStatus: 'CONFIRMED',
+          notes: '',
+        },
+      ],
+    };
+
+    const mkSpec = (
+      canonicalKey: string,
+      parameterName: string,
+      rawValue: string,
+      numericValue: number | null,
+      unit: string | null,
+      sourcePage: number
+    ) => ({
+      parameterName,
+      canonicalKey,
+      elevatorScope: ['L1'],
+      rawValue,
+      numericValue,
+      unit,
+      sourcePage,
+      sourceRegion: 'SPEC_TABLE' as const,
+      sourceView: 'TECH_SPEC_TABLE' as const,
+      extractionMethod: 'RAPIDOCR_CROP' as const,
+      confidence: 0.94,
+    });
+
+    const extraction: GadProjectExtractionData = {
+      version: 1,
+      mappingVersion: 1,
+      extractedAt: new Date().toISOString(),
+      slPages: [
+        {
+          slot: 'slPdf',
+          pageNumber: 1,
+          sheetCategory: 'I_SHEET',
+          sheetCode: null,
+          extractionMethod: 'NATIVE_TEXT',
+          specParams: [
+            mkSpec('rated_load', 'Rated load', '1600 kg', 1600, 'kg', 1),
+            mkSpec('travel', 'Travel', '42000 mm', 42000, 'mm', 1),
+            mkSpec('floors_stops', 'No. of floors/stops', '12', 12, null, 1),
+          ],
+          dimensionCallouts: [
+            {
+              parameterName: 'Shaft Width (WW)',
+              canonicalKey: 'shaft_width_ww',
+              elevatorScope: ['L1'],
+              rawValue: '2500 WW',
+              numericValue: 2500,
+              unit: 'mm',
+              sourcePage: 1,
+              sourceRegion: 'DIMENSION_CALLOUT',
+              sourceView: 'CAR_SHAFT_PLAN',
+              extractionMethod: 'NATIVE_TEXT',
+              confidence: 0.95,
+            },
+          ],
+          floorCharts: [],
+          digitalAnnotations: [],
+          warnings: [],
+        },
+        {
+          slot: 'slPdf',
+          pageNumber: 2,
+          sheetCategory: 'FLOOR_CHART',
+          sheetCode: 'FC-1',
+          extractionMethod: 'NATIVE_TEXT',
+          specParams: [],
+          dimensionCallouts: [],
+          floorCharts: [
+            {
+              scheduleId: 'fc-sl',
+              elevatorIds: ['L1'],
+              sourcePage: 2,
+              totalRows: 1,
+              travelSumMm: 42000,
+              signalizationSeries: null,
+              fixtureBindings: [],
+              stops: [
+                { floorNo: 1, floorMark: 'G', serviceSideA: 'X', serviceSideC: null, floorDistanceMm: 42000, cumulativeLevelMm: 42000, landingDevices: [] },
+              ],
+              extractionMethod: 'NATIVE_TEXT',
+              confidence: 0.94,
+            },
+          ],
+          digitalAnnotations: [],
+          warnings: [],
+        },
+      ],
+      approvedPages: [
+        {
+          slot: 'approvedPdf',
+          pageNumber: 1,
+          sheetCategory: 'G_SHEET',
+          sheetCode: 'G-1',
+          extractionMethod: 'RAPIDOCR_CROP',
+          specParams: [
+            mkSpec('rated_load', 'Rated load', '1600 kg', 1600, 'kg', 1),
+            mkSpec('travel', 'Travel', '45000 mm', 45000, 'mm', 1),
+            mkSpec('floors_stops', 'No. of floors/stops', '12', 12, null, 1),
+          ],
+          dimensionCallouts: [],
+          floorCharts: [],
+          digitalAnnotations: [],
+          warnings: [],
+        },
+        {
+          slot: 'approvedPdf',
+          pageNumber: 2,
+          sheetCategory: 'I_SHEET',
+          sheetCode: 'I-1',
+          extractionMethod: 'RAPIDOCR_CROP',
+          specParams: [],
+          dimensionCallouts: [
+            {
+              parameterName: 'Shaft Width (WW)',
+              canonicalKey: 'shaft_width_ww',
+              elevatorScope: ['L1'],
+              rawValue: '2500 WW',
+              numericValue: 2500,
+              unit: 'mm',
+              sourcePage: 2,
+              sourceRegion: 'DIMENSION_CALLOUT',
+              sourceView: 'CAR_SHAFT_PLAN',
+              extractionMethod: 'RAPIDOCR_CROP',
+              confidence: 0.94,
+            },
+          ],
+          floorCharts: [],
+          digitalAnnotations: [],
+          warnings: [],
+        },
+        {
+          slot: 'approvedPdf',
+          pageNumber: 3,
+          sheetCategory: 'FLOOR_CHART',
+          sheetCode: 'B-4',
+          extractionMethod: 'RAPIDOCR_CROP',
+          specParams: [],
+          dimensionCallouts: [],
+          floorCharts: [
+            {
+              scheduleId: 'fc-app',
+              elevatorIds: ['L1'],
+              sourcePage: 3,
+              totalRows: 1,
+              travelSumMm: 42000,
+              signalizationSeries: null,
+              fixtureBindings: [],
+              stops: [
+                { floorNo: 1, floorMark: 'G', serviceSideA: 'X', serviceSideC: null, floorDistanceMm: 42000, cumulativeLevelMm: 42000, landingDevices: [] },
+              ],
+              extractionMethod: 'RAPIDOCR_CROP',
+              confidence: 0.94,
+            },
+          ],
+          digitalAnnotations: [],
+          warnings: [],
+        },
+      ],
+      summary: {
+        extractedAt: new Date().toISOString(),
+        mappingVersion: 1,
+        slPagesExtracted: 2,
+        approvedPagesExtracted: 3,
+        specParamCount: 6,
+        dimensionCalloutCount: 2,
+        floorChartCount: 2,
+        digitalAnnotationCount: 0,
+      },
+    };
+
+    const res = runDeterministicComparison({
+      mapping,
+      extraction,
+      redlines: null,
+      slDiscovery: slDisc,
+      approvedDiscovery: appDisc,
+    });
+
+    assert.strictEqual(res.ms2Verdict, 'BLOCKED');
+    const tbl = res.elevatorTables?.[0];
+    assert.ok(tbl);
+    const loadRow = tbl.rows.find((r) => r.section === 'G_SHEET_CORE' && r.parameterKey === 'rated_load');
+    const gTravelRow = tbl.rows.find((r) => r.section === 'G_SHEET_CORE' && r.parameterKey === 'travel');
+    assert.strictEqual(loadRow?.status, 'MATCH');
+    assert.strictEqual(loadRow?.slPageNumber, 1);
+    assert.strictEqual(loadRow?.approvedPageNumber, 1);
+    assert.strictEqual(gTravelRow?.status, 'MISMATCH');
+    const gTravelFinding = res.findings.find(
+      (f) => f.parameterKey === 'travel' && f.sheetCategory === 'G_SHEET'
+    );
+    assert.ok(gTravelFinding);
+    assert.strictEqual(gTravelFinding.classification, 'SUPPLY_LINE_IMPACT');
+    assert.strictEqual(gTravelRow?.linkedFindingId, gTravelFinding.findingId);
+    // Floor Chart vs G-Sheet travel check consumes combined G+I travel cleanly
+    assert.ok(res.findings.some((f) => f.parameterKey === 'floor_chart_vs_g_travel_app'));
+  });
+
+  it('ranks structural dims by sourceView first then sheetCategory across Tiers 1-5, forces NEEDS_VERIFICATION on unclassified Tier 4, and preserves Similar-To specificity (Phase A5)', () => {
+    const pages: GadPageExtractionData['slPages'] = [
+      {
+        slot: 'approvedPdf',
+        pageNumber: 1,
+        sheetCategory: 'G_SHEET',
+        sheetCode: 'G-1',
+        extractionMethod: 'RAPIDOCR_CROP',
+        specParams: [
+          {
+            parameterName: 'Car Internal Depth',
+            canonicalKey: 'car_internal_depth',
+            elevatorScope: ['T1-PE01'],
+            rawValue: '1800 mm',
+            numericValue: 1800,
+            unit: 'mm',
+            sourcePage: 1,
+            sourceRegion: 'SPEC_TABLE',
+            sourceView: 'TECH_SPEC_TABLE',
+            extractionMethod: 'RAPIDOCR_CROP',
+            confidence: 0.95,
+          },
+        ],
+        dimensionCallouts: [
+          // Tier 1 via sourceView='CAR_SHAFT_PLAN' even though hosted on G_SHEET
+          {
+            parameterName: 'Shaft Width (WW)',
+            canonicalKey: 'shaft_width_ww',
+            elevatorScope: ['T1-PE01'],
+            rawValue: '2600 WW',
+            numericValue: 2600,
+            unit: 'mm',
+            sourcePage: 1,
+            sourceRegion: 'DIMENSION_CALLOUT',
+            sourceView: 'CAR_SHAFT_PLAN',
+            extractionMethod: 'RAPIDOCR_CROP',
+            confidence: 0.94,
+          },
+          // Broad 6-lift overview Tier 1 on same sheet MUST NOT override 1-lift T1-PE01 specificity
+          {
+            parameterName: 'Shaft Width (WW)',
+            canonicalKey: 'shaft_width_ww',
+            elevatorScope: ['T1-PE01', 'T1-PE02', 'T1-PE03', 'T1-PE04', 'T1-PE05', 'T1-PE06'],
+            rawValue: '3200 WW',
+            numericValue: 3200,
+            unit: 'mm',
+            sourcePage: 1,
+            sourceRegion: 'DIMENSION_CALLOUT',
+            sourceView: 'CAR_SHAFT_PLAN',
+            extractionMethod: 'RAPIDOCR_CROP',
+            confidence: 0.96,
+          },
+        ],
+        floorCharts: [],
+        digitalAnnotations: [],
+        warnings: [],
+      },
+      {
+        slot: 'approvedPdf',
+        pageNumber: 2,
+        sheetCategory: 'I_SHEET',
+        sheetCode: 'I-1',
+        extractionMethod: 'RAPIDOCR_CROP',
+        specParams: [],
+        dimensionCallouts: [
+          // sourceView='BUILDER_PIT_FORCES' ranks Tier 3 (even on I_SHEET!), so Tier 1 CAR_SHAFT_PLAN 2600 WW wins
+          {
+            parameterName: 'Shaft Width (WW)',
+            canonicalKey: 'shaft_width_ww',
+            elevatorScope: ['T1-PE01'],
+            rawValue: '2900 WW',
+            numericValue: 2900,
+            unit: 'mm',
+            sourcePage: 2,
+            sourceRegion: 'DIMENSION_CALLOUT',
+            sourceView: 'BUILDER_PIT_FORCES',
+            extractionMethod: 'RAPIDOCR_CROP',
+            confidence: 0.99,
+          },
+          // Tier 2 via sourceView='AUTHORITY_CLEARANCE_TABLE' even on I_SHEET (beats Tier 3 BUILDER_PIT_FORCES)
+          {
+            parameterName: 'Pit Depth (PH)',
+            canonicalKey: 'pit_depth_ph',
+            elevatorScope: ['T1-PE01'],
+            rawValue: '1950 PH',
+            numericValue: 1950,
+            unit: 'mm',
+            sourcePage: 2,
+            sourceRegion: 'DIMENSION_CALLOUT',
+            sourceView: 'AUTHORITY_CLEARANCE_TABLE',
+            extractionMethod: 'RAPIDOCR_CROP',
+            confidence: 0.93,
+          },
+        ],
+        floorCharts: [],
+        digitalAnnotations: [],
+        warnings: [],
+      },
+      {
+        slot: 'approvedPdf',
+        pageNumber: 3,
+        sheetCategory: 'LAYOUT_B_SHEET',
+        sheetCode: 'B-1',
+        extractionMethod: 'RAPIDOCR_CROP',
+        specParams: [],
+        dimensionCallouts: [
+          // Tier 3 supplies omitted WW/WD/SH/PH (here WD and SH are omitted from Tiers 1-2; PH omitted because Tier 2 won)
+          {
+            parameterName: 'Pit Depth (PH)',
+            canonicalKey: 'pit_depth_ph',
+            elevatorScope: ['T1-PE01'],
+            rawValue: '2100 PH',
+            numericValue: 2100,
+            unit: 'mm',
+            sourcePage: 3,
+            sourceRegion: 'DIMENSION_CALLOUT',
+            sourceView: 'BUILDER_PIT_FORCES',
+            extractionMethod: 'RAPIDOCR_CROP',
+            confidence: 0.99,
+          },
+          {
+            parameterName: 'Shaft Depth (WD)',
+            canonicalKey: 'shaft_depth_wd',
+            elevatorScope: ['T1-PE01'],
+            rawValue: '2400 WD',
+            numericValue: 2400,
+            unit: 'mm',
+            sourcePage: 3,
+            sourceRegion: 'DIMENSION_CALLOUT',
+            sourceView: 'BUILDER_PIT_FORCES',
+            extractionMethod: 'RAPIDOCR_CROP',
+            confidence: 0.91,
+          },
+          {
+            parameterName: 'Shaft Headroom (SH)',
+            canonicalKey: 'shaft_headroom_sh',
+            elevatorScope: ['T1-PE01'],
+            rawValue: '5100 SH',
+            numericValue: 5100,
+            unit: 'mm',
+            sourcePage: 3,
+            sourceRegion: 'DIMENSION_CALLOUT',
+            sourceView: 'FLOOR_CHART_SCHEDULE',
+            extractionMethod: 'RAPIDOCR_CROP',
+            confidence: 0.91,
+          },
+        ],
+        floorCharts: [],
+        digitalAnnotations: [],
+        warnings: [],
+      },
+      {
+        slot: 'approvedPdf',
+        pageNumber: 4,
+        sheetCategory: 'UNKNOWN_NEEDS_REVIEW',
+        sheetCode: null,
+        extractionMethod: 'RAPIDOCR_CROP',
+        specParams: [],
+        dimensionCallouts: [
+          // Tier 4 on UNKNOWN_NEEDS_REVIEW with sourceView=null MUST force NEEDS_VERIFICATION (DEC-011)
+          {
+            parameterName: 'Top Floor Datum (E)',
+            canonicalKey: 'top_floor_datum_e',
+            elevatorScope: ['T1-PE01'],
+            rawValue: '4800 E',
+            numericValue: 4800,
+            unit: 'mm',
+            sourcePage: 4,
+            sourceRegion: 'DIMENSION_CALLOUT',
+            sourceView: null,
+            extractionMethod: 'RAPIDOCR_CROP',
+            confidence: 0.9,
+            verificationStatus: 'VERIFIED',
+          },
+          // UNKNOWN_NEEDS_REVIEW WITH sourceView='LIFT_SECTION_VIEW' ranks Tier 1 and remains VERIFIED
+          {
+            parameterName: 'Top Height (HT)',
+            canonicalKey: 'top_height_ht',
+            elevatorScope: ['T1-PE01'],
+            rawValue: '5000 HT',
+            numericValue: 5000,
+            unit: 'mm',
+            sourcePage: 4,
+            sourceRegion: 'DIMENSION_CALLOUT',
+            sourceView: 'LIFT_SECTION_VIEW',
+            extractionMethod: 'RAPIDOCR_CROP',
+            confidence: 0.9,
+            verificationStatus: 'VERIFIED',
+          },
+        ],
+        floorCharts: [],
+        digitalAnnotations: [],
+        warnings: [],
+      },
+    ];
+
+    const dims = collectHierarchicalStructuralDimsForLift(pages, 'T1-PE02', 'T1-PE01');
+    // Tier 1 + Similar-To specificity (1-lift 2600 WW beats 6-lift 3200 WW and Tier 3 2900 WW)
+    const ww = dims.get('shaft_width_ww');
+    assert.strictEqual(ww?.rawValue, '2600 WW');
+    assert.strictEqual(ww?.fallbackSource ?? null, null);
+    // Tier 2 sourceView=AUTHORITY_CLEARANCE_TABLE beats Tier 3 BUILDER_PIT_FORCES
+    const ph = dims.get('pit_depth_ph');
+    assert.strictEqual(ph?.rawValue, '1950 PH');
+    assert.strictEqual(ph?.fallbackSource, 'A_SHEET');
+    // Tier 3 supplies omitted WD and SH with fallbackSource='B_SHEET'
+    assert.strictEqual(dims.get('shaft_depth_wd')?.rawValue, '2400 WD');
+    assert.strictEqual(dims.get('shaft_depth_wd')?.fallbackSource, 'B_SHEET');
+    assert.strictEqual(dims.get('shaft_headroom_sh')?.rawValue, '5100 SH');
+    assert.strictEqual(dims.get('shaft_headroom_sh')?.fallbackSource, 'B_SHEET');
+    // Tier 4 unclassified without sourceView forces NEEDS_VERIFICATION
+    const datumE = dims.get('top_floor_datum_e');
+    assert.strictEqual(datumE?.rawValue, '4800 E');
+    assert.strictEqual(datumE?.verificationStatus, 'NEEDS_VERIFICATION');
+    // Tier 1 via sourceView on UNKNOWN_NEEDS_REVIEW remains VERIFIED
+    const ht = dims.get('top_height_ht');
+    assert.strictEqual(ht?.rawValue, '5000 HT');
+    assert.strictEqual(ht?.verificationStatus, 'VERIFIED');
+    // Tier 5 SPEC_TABLE fallback from combined G-1
+    const dd = dims.get('car_depth_dd');
+    assert.strictEqual(dd?.rawValue, '1800 mm');
+    assert.strictEqual(dd?.fallbackSource, 'G_SHEET');
+    assert.strictEqual(dd?.verificationStatus, 'NEEDS_VERIFICATION');
+  });
+
+  it('supports cross-layout M/S/L pairs via CAR_INTERIOR_ITEMS and COP_PANEL_VIEW subViews without G/I leakage or unpaired M/S crosstalk (Phase A5)', () => {
+    const slDisc: GadPageDiscovery[] = [
+      makeDiscoveryPage(1, 'I_SHEET', {
+        sheetCode: 'I+M+S',
+        subViews: ['CAR_SHAFT_PLAN', 'CAR_INTERIOR_ITEMS', 'COP_PANEL_VIEW'],
+        elevatorIds: ['L1'],
+      }),
+      makeDiscoveryPage(9, 'CAR_INTERIOR_DRAWING', {
+        sheetCode: 'M-9',
+        subViews: ['CAR_INTERIOR_ITEMS'],
+        elevatorIds: ['L1'],
+      }),
+    ];
+    const appDisc: GadPageDiscovery[] = [
+      makeDiscoveryPage(1, 'I_SHEET', {
+        sheetCode: 'I-1',
+        subViews: ['CAR_SHAFT_PLAN'],
+        elevatorIds: ['L1'],
+      }),
+      makeDiscoveryPage(2, 'CAR_INTERIOR_DRAWING', {
+        sheetCode: 'M-1',
+        subViews: ['CAR_INTERIOR_ITEMS'],
+        elevatorIds: ['L1'],
+      }),
+      makeDiscoveryPage(3, 'COP_DRAWING', {
+        sheetCode: 'S-1',
+        subViews: ['COP_PANEL_VIEW'],
+        elevatorIds: ['L1'],
+      }),
+      makeDiscoveryPage(10, 'COP_DRAWING', {
+        sheetCode: 'S-9',
+        subViews: ['COP_PANEL_VIEW'],
+        elevatorIds: ['L1'],
+      }),
+    ];
+
+    const mapping: GadProjectMapping = {
+      version: 1,
+      locked: true,
+      generatedAt: new Date().toISOString(),
+      lockedAt: new Date().toISOString(),
+      elevators: [
+        { elevatorId: 'L1', inSl: true, inApproved: true, status: 'MATCHED', similarToElevatorId: null, notes: '' },
+      ],
+      sheetPairs: [
+        {
+          pairId: 'pair-ims',
+          pairKind: 'EXACT_MATCH',
+          sheetCategory: 'I_SHEET',
+          label: 'Combined I+M+S',
+          slPageNumbers: [1],
+          approvedPageNumbers: [1, 2, 3],
+          coveredElevators: ['L1'],
+          resolutionStatus: 'CONFIRMED',
+          notes: '',
+        },
+        {
+          pairId: 'pair-m9-omitted',
+          pairKind: 'UNMATCHED_SL_SHEET',
+          sheetCategory: 'CAR_INTERIOR_DRAWING',
+          label: 'M-9',
+          slPageNumbers: [9],
+          approvedPageNumbers: [],
+          coveredElevators: ['L1'],
+          resolutionStatus: 'INTENTIONALLY_OMITTED',
+          notes: '',
+        },
+        {
+          pairId: 'pair-s9-unmatched',
+          pairKind: 'UNMATCHED_APPROVED_SHEET',
+          sheetCategory: 'COP_DRAWING',
+          label: 'S-9',
+          slPageNumbers: [],
+          approvedPageNumbers: [10],
+          coveredElevators: ['L1'],
+          resolutionStatus: 'PROPOSED',
+          notes: '',
+        },
+      ],
+    };
+
+    const extraction: GadProjectExtractionData = {
+      version: 1,
+      mappingVersion: 1,
+      extractedAt: new Date().toISOString(),
+      slPages: [
+        {
+          slot: 'slPdf',
+          pageNumber: 1,
+          sheetCategory: 'I_SHEET',
+          sheetCode: 'I+M+S',
+          extractionMethod: 'NATIVE_TEXT',
+          specParams: [
+            {
+              parameterName: '5 Side Wall',
+              canonicalKey: 'item_5_side_wall',
+              elevatorScope: ['L1'],
+              rawValue: 'ST43 Brushed',
+              numericValue: null,
+              unit: null,
+              sourcePage: 1,
+              sourceRegion: 'SPEC_TABLE',
+              sourceView: 'CAR_INTERIOR_ITEMS',
+              extractionMethod: 'NATIVE_TEXT',
+              confidence: 0.93,
+            },
+            {
+              parameterName: '9 Handrail',
+              canonicalKey: 'item_9_handrail',
+              elevatorScope: ['L1'],
+              rawValue: 'HR61',
+              numericValue: null,
+              unit: null,
+              sourcePage: 1,
+              sourceRegion: 'SPEC_TABLE',
+              sourceView: 'CAR_INTERIOR_ITEMS',
+              extractionMethod: 'NATIVE_TEXT',
+              confidence: 0.93,
+            },
+            {
+              parameterName: 'Main COP Width',
+              canonicalKey: 'cop_main_width_mm',
+              elevatorScope: ['L1'],
+              rawValue: '225 mm',
+              numericValue: 225,
+              unit: 'mm',
+              sourcePage: 1,
+              sourceRegion: 'DIMENSION_CALLOUT',
+              sourceView: 'COP_PANEL_VIEW',
+              extractionMethod: 'NATIVE_TEXT',
+              confidence: 0.92,
+            },
+          ],
+          dimensionCallouts: [
+            {
+              parameterName: 'Shaft Width (WW)',
+              canonicalKey: 'shaft_width_ww',
+              elevatorScope: ['L1'],
+              rawValue: '2500 WW',
+              numericValue: 2500,
+              unit: 'mm',
+              sourcePage: 1,
+              sourceRegion: 'DIMENSION_CALLOUT',
+              sourceView: 'CAR_SHAFT_PLAN',
+              extractionMethod: 'NATIVE_TEXT',
+              confidence: 0.94,
+            },
+          ],
+          floorCharts: [],
+          digitalAnnotations: [],
+          warnings: [],
+        },
+        {
+          slot: 'slPdf',
+          pageNumber: 9,
+          sheetCategory: 'CAR_INTERIOR_DRAWING',
+          sheetCode: 'M-9',
+          extractionMethod: 'NATIVE_TEXT',
+          specParams: [
+            {
+              parameterName: '10 Mirror',
+              canonicalKey: 'item_10_mirror',
+              elevatorScope: ['L1'],
+              rawValue: 'Full Height Mirror',
+              numericValue: null,
+              unit: null,
+              sourcePage: 9,
+              sourceRegion: 'SPEC_TABLE',
+              sourceView: 'CAR_INTERIOR_ITEMS',
+              extractionMethod: 'NATIVE_TEXT',
+              confidence: 0.92,
+            },
+          ],
+          dimensionCallouts: [],
+          floorCharts: [],
+          digitalAnnotations: [],
+          warnings: [],
+        },
+      ],
+      approvedPages: [
+        {
+          slot: 'approvedPdf',
+          pageNumber: 1,
+          sheetCategory: 'I_SHEET',
+          sheetCode: 'I-1',
+          extractionMethod: 'RAPIDOCR_CROP',
+          specParams: [],
+          dimensionCallouts: [
+            {
+              parameterName: 'Shaft Width (WW)',
+              canonicalKey: 'shaft_width_ww',
+              elevatorScope: ['L1'],
+              rawValue: '2500 WW',
+              numericValue: 2500,
+              unit: 'mm',
+              sourcePage: 1,
+              sourceRegion: 'DIMENSION_CALLOUT',
+              sourceView: 'CAR_SHAFT_PLAN',
+              extractionMethod: 'RAPIDOCR_CROP',
+              confidence: 0.94,
+            },
+          ],
+          floorCharts: [],
+          digitalAnnotations: [],
+          warnings: [],
+        },
+        {
+          slot: 'approvedPdf',
+          pageNumber: 2,
+          sheetCategory: 'CAR_INTERIOR_DRAWING',
+          sheetCode: 'M-1',
+          extractionMethod: 'RAPIDOCR_CROP',
+          specParams: [
+            {
+              parameterName: '5 Side Wall',
+              canonicalKey: 'item_5_side_wall',
+              elevatorScope: ['L1'],
+              rawValue: 'ST44 Brushed',
+              numericValue: null,
+              unit: null,
+              sourcePage: 2,
+              sourceRegion: 'SPEC_TABLE',
+              sourceView: 'CAR_INTERIOR_ITEMS',
+              extractionMethod: 'RAPIDOCR_CROP',
+              confidence: 0.91,
+            },
+          ],
+          dimensionCallouts: [],
+          floorCharts: [],
+          digitalAnnotations: [],
+          warnings: [],
+        },
+        {
+          slot: 'approvedPdf',
+          pageNumber: 3,
+          sheetCategory: 'COP_DRAWING',
+          sheetCode: 'S-1',
+          extractionMethod: 'RAPIDOCR_CROP',
+          specParams: [
+            {
+              parameterName: 'Main COP Width',
+              canonicalKey: 'cop_main_width_mm',
+              elevatorScope: ['L1'],
+              rawValue: '300 mm',
+              numericValue: 300,
+              unit: 'mm',
+              sourcePage: 3,
+              sourceRegion: 'DIMENSION_CALLOUT',
+              sourceView: 'COP_PANEL_VIEW',
+              extractionMethod: 'RAPIDOCR_CROP',
+              confidence: 0.91,
+            },
+          ],
+          dimensionCallouts: [],
+          floorCharts: [],
+          digitalAnnotations: [],
+          warnings: [],
+        },
+        {
+          slot: 'approvedPdf',
+          pageNumber: 10,
+          sheetCategory: 'COP_DRAWING',
+          sheetCode: 'S-9',
+          extractionMethod: 'RAPIDOCR_CROP',
+          specParams: [
+            {
+              parameterName: '10 Mirror',
+              canonicalKey: 'item_10_mirror',
+              elevatorScope: ['L1'],
+              rawValue: 'Half Height Mirror',
+              numericValue: null,
+              unit: null,
+              sourcePage: 10,
+              sourceRegion: 'SPEC_TABLE',
+              sourceView: 'COP_PANEL_VIEW',
+              extractionMethod: 'RAPIDOCR_CROP',
+              confidence: 0.91,
+            },
+          ],
+          dimensionCallouts: [],
+          floorCharts: [],
+          digitalAnnotations: [],
+          warnings: [],
+        },
+      ],
+      summary: {
+        extractedAt: new Date().toISOString(),
+        mappingVersion: 1,
+        slPagesExtracted: 2,
+        approvedPagesExtracted: 4,
+        specParamCount: 6,
+        dimensionCalloutCount: 2,
+        floorChartCount: 0,
+        digitalAnnotationCount: 0,
+      },
+    };
+
+    const res = runDeterministicComparison({
+      mapping,
+      extraction,
+      redlines: null,
+      slDiscovery: slDisc,
+      approvedDiscovery: appDisc,
+    });
+
+    const sideWall = res.findings.find((f) => f.parameterKey === 'item_5_side_wall');
+    const copWidth = res.findings.find((f) => f.parameterKey === 'cop_main_width_mm');
+    const handrail = res.findings.find((f) => f.parameterKey === 'item_9_handrail');
+    assert.ok(sideWall && sideWall.classification === 'SUPPLY_LINE_IMPACT');
+    assert.strictEqual(sideWall.slPageNumber, 1);
+    assert.strictEqual(sideWall.approvedPageNumber, 2);
+    assert.ok(copWidth && copWidth.classification === 'SUPPLY_LINE_IMPACT');
+    assert.strictEqual(copWidth.slPageNumber, 1);
+    assert.strictEqual(copWidth.approvedPageNumber, 3);
+    assert.ok(handrail && handrail.classification === 'SUPPLY_LINE_IMPACT');
+
+    // Unpaired M-9 (omitted) and S-9 (unmatched) must NOT cross-compare item_10_mirror
+    assert.strictEqual(
+      res.findings.some((f) => f.parameterKey === 'item_10_mirror'),
+      false
+    );
+
+    const mslRows = res.elevatorTables?.[0]?.rows.filter((r) => r.section === 'MSL_ITEMS') ?? [];
+    const pairedMslKeys = mslRows
+      .filter((r) => r.slPageNumber === 1)
+      .map((r) => r.parameterKey)
+      .sort();
+    assert.deepStrictEqual(pairedMslKeys, ['cop_main_width_mm', 'item_5_side_wall', 'item_9_handrail']);
+    // Unmatched S-9 (p10) stays isolated as MISSING without pulling omitted M-9 (p9)
+    const s9Row = mslRows.find((r) => r.parameterKey === 'item_10_mirror');
+    assert.strictEqual(s9Row?.status, 'MISSING');
+    assert.strictEqual(s9Row?.slPageNumber, null);
+    assert.strictEqual(s9Row?.approvedPageNumber, 10);
+    assert.strictEqual(
+      mslRows.find((r) => r.parameterKey === 'item_5_side_wall')?.linkedFindingId,
+      sideWall.findingId
+    );
+  });
 });
 
 describe('GAD-F9 Comparison REST API (/api/v1/gads/projects/:id/compare)', () => {

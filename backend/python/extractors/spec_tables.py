@@ -171,7 +171,7 @@ def parse_spec_table_from_tokens(
             for t in tokens
             if re.search(r"equ[iprnuaewlmo]*m[aeo]nt\s*n[uv]mb", t.text, re.IGNORECASE)
             and 0.0 <= t.cx <= 0.95
-            and t.cy <= 0.45
+            and t.cy <= 0.75
         ],
         key=lambda t: (t.cy, t.x0),
     )
@@ -181,15 +181,55 @@ def parse_spec_table_from_tokens(
             for t in tokens
             if "technical specification" in t.text.lower()
             and 0.0 <= t.cx <= 0.95
-            and t.cy <= 0.45
+            and t.cy <= 0.75
         ],
         key=lambda t: (t.cy, t.x0),
     )
     if not equip_toks and not spec_title_toks:
         return []
 
-    anchor_y = equip_toks[0].cy if equip_toks else spec_title_toks[0].cy
-    anchor_x0 = equip_toks[0].x0 if equip_toks else spec_title_toks[0].x0
+    if table_grid and table_grid.get("bbox"):
+        gx0, gy0, gx1, gy1 = [float(v) for v in table_grid["bbox"]]
+        grid_equip = [
+            t
+            for t in equip_toks
+            if (gx0 - 0.03) <= t.cx <= (gx1 + 0.03) and (gy0 - 0.03) <= t.cy <= (gy1 + 0.03)
+        ]
+        grid_title = [
+            t
+            for t in spec_title_toks
+            if (gx0 - 0.03) <= t.cx <= (gx1 + 0.03) and (gy0 - 0.03) <= t.cy <= (gy1 + 0.03)
+        ]
+        if grid_equip:
+            equip_toks = grid_equip
+        if grid_title:
+            spec_title_toks = grid_title
+
+    anchor_tok: Optional[SpatialToken] = None
+    if equip_toks and spec_title_toks:
+        title_tok = spec_title_toks[0]
+        matching_equip = next(
+            (
+                et
+                for et in equip_toks
+                if abs(et.cy - title_tok.cy) <= 0.08 and abs(et.x0 - title_tok.x0) <= 0.12
+            ),
+            None,
+        )
+        anchor_tok = matching_equip if matching_equip is not None else title_tok
+    else:
+        anchor_tok = equip_toks[0] if equip_toks else spec_title_toks[0]
+
+    anchor_y = anchor_tok.cy
+    anchor_x0 = anchor_tok.x0
+
+    cand_grid_ys = [float(y) for y in (table_grid.get("rowYs") or [])] if table_grid else []
+    if len(cand_grid_ys) >= 4 and cand_grid_ys[0] - 0.05 <= anchor_y <= cand_grid_ys[-1]:
+        max_y_bound = max(0.88, min(0.96, cand_grid_ys[-1] + 0.01))
+    elif anchor_y > 0.45:
+        max_y_bound = 0.94
+    else:
+        max_y_bound = 0.88
 
     max_scan_right = min(0.98, anchor_x0 + 0.65)
     min_val_x = anchor_x0 + 0.09
@@ -200,29 +240,23 @@ def parse_spec_table_from_tokens(
     )
 
     def _collect_headers(bound_right: float) -> List[SpatialToken]:
-        hdrs = [
-            t
-            for t in tokens
-            if t.cy <= 0.88
-            and abs(t.cy - anchor_y) <= 0.024
-            and t.cx > anchor_x0 + 0.08
-            and t.cx <= bound_right
-            and not (t.cy <= 0.045 and re.fullmatch(r"\d{1,2}|[A-H]", t.text.strip()))
-            and "technical specification" not in t.text.lower()
-            and not _NEIGHBOR_RE.search(t.text)
-        ]
-        if not hdrs and spec_title_toks:
-            hdrs = [
-                t
-                for t in tokens
-                if t.cy <= 0.88
-                and abs(t.cy - spec_title_toks[0].cy) <= 0.022
+        seen_ids: Set[int] = set()
+        hdrs: List[SpatialToken] = []
+        for t in tokens:
+            if not (
+                t.cy <= max_y_bound
                 and t.cx > anchor_x0 + 0.08
                 and t.cx <= bound_right
                 and not (t.cy <= 0.045 and re.fullmatch(r"\d{1,2}|[A-H]", t.text.strip()))
                 and "technical specification" not in t.text.lower()
                 and not _NEIGHBOR_RE.search(t.text)
-            ]
+            ):
+                continue
+            near_anchor = abs(t.cy - anchor_y) <= 0.024
+            near_title = bool(spec_title_toks) and abs(t.cy - spec_title_toks[0].cy) <= 0.022
+            if (near_anchor or near_title) and id(t) not in seen_ids:
+                seen_ids.add(id(t))
+                hdrs.append(t)
         return hdrs
 
     provisional_hdrs = _collect_headers(max_scan_right)
@@ -355,7 +389,7 @@ def parse_spec_table_from_tokens(
         t.x1
         for t in tokens
         if t.cy >= (anchor_y - 0.01)
-        and t.cy <= 0.88
+        and t.cy <= max_y_bound
         and t.x0 <= anchor_x0 + 0.045
         and t.cx <= label_x_max
         and match_spec_canonical_key(t.text) is not None
@@ -375,7 +409,7 @@ def parse_spec_table_from_tokens(
         and not re.match(r"^\d+\.", t.text.strip())
         and (_STOP_SECTION_RE.search(t.text) or _EN81_SECTION_RE.search(t.text))
     ]
-    max_table_y = min(min(stop_section_ys) - 0.005, 0.88) if stop_section_ys else 0.88
+    max_table_y = min(min(stop_section_ys) - 0.005, max_y_bound) if stop_section_ys else max_y_bound
 
     candidates = [t for t in tokens if t.cx <= table_right_bound + 0.015 and t.cy <= max_table_y]
     if not candidates:
@@ -453,13 +487,18 @@ def parse_spec_table_from_tokens(
 
         col_tok_buckets: Dict[int, List[SpatialToken]] = {}
         for val_tok in right_vals:
+            if re.fullmatch(r"\d{1,2}\.", val_tok.text.strip()):
+                continue
             if col_bounds:
                 nearest_idx = next(
-                    (i for i, (bx0, bx1) in enumerate(col_bounds) if (bx0 - 0.01) <= val_tok.cx <= (bx1 + 0.01)),
-                    min(range(len(col_centers)), key=lambda i: abs(val_tok.cx - col_centers[i])),
+                    (
+                        i
+                        for i, (bx0, bx1) in enumerate(col_bounds)
+                        if (bx0 - 0.005) <= val_tok.cx <= (bx1 - 0.001) and val_tok.x0 < bx1
+                    ),
+                    None,
                 )
-                bx0, bx1 = col_bounds[nearest_idx]
-                if not ((bx0 - 0.01) <= val_tok.cx <= (bx1 + 0.01)):
+                if nearest_idx is None:
                     continue
             else:
                 nearest_idx = min(
@@ -552,6 +591,7 @@ def parse_spec_table_from_tokens(
                 "unit": primary_unit,
                 "sourcePage": page_number,
                 "sourceRegion": "SPEC_TABLE",
+                "sourceView": "TECH_SPEC_TABLE",
                 "extractionMethod": extraction_method,
                 "confidence": 0.96 if extraction_method != "RAPIDOCR_CROP" else 0.86,
                 "verificationStatus": "NEEDS_VERIFICATION" if has_conflict else "VERIFIED",
@@ -652,6 +692,7 @@ def parse_spec_table_from_tokens(
                             "unit": unit,
                             "sourcePage": page_number,
                             "sourceRegion": "SPEC_TABLE",
+                            "sourceView": "TECH_SPEC_TABLE",
                             "extractionMethod": "RAPIDOCR_CROP",
                             "confidence": round(min(0.88, rec_score), 3),
                             "verificationStatus": "NEEDS_VERIFICATION" if needs_verify else "VERIFIED",

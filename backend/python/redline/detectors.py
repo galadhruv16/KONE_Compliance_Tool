@@ -196,7 +196,7 @@ def detect_digital_annotations(
         if not content and subtype not in {"Ink", "Highlight", "StrikeOut", "Underline", "Square", "Circle", "Line"}:
             continue
 
-        nx0, ny0, nx1, ny1 = transform_norm_rect(annot.rect, pw, ph, rotation_deg)
+        nx0, ny0, nx1, ny1 = transform_norm_rect(annot.rect * app_page.rotation_matrix, pw, ph, rotation_deg)
         x0 = max(0, int(round(nx0 * img_w)))
         y0 = max(0, int(round(ny0 * img_h)))
         x1 = min(img_w, max(x0 + 24, int(round(nx1 * img_w))))

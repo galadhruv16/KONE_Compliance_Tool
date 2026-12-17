@@ -100,6 +100,8 @@ export function runDeterministicComparison(input: {
     extraction,
     hydratedElevators,
     inheritanceMap,
+    slDiscovery,
+    approvedDiscovery,
   });
 
   const elevatorTables = buildElevatorComparisonTables({
@@ -108,13 +110,16 @@ export function runDeterministicComparison(input: {
     hydratedElevators,
     inheritanceMap,
     specDiffFindings,
+    slDiscovery,
+    approvedDiscovery,
   });
 
   const gTravelByLift = new Map<string, { sl: number | null; app: number | null }>();
   const gSheetStopsByLift = new Map<string, { sl: number | null; app: number | null }>();
   const parseMm = (raw: string | null): number | null => {
     if (!raw) return null;
-    const m = raw.match(/(\d+(?:\.\d+)?)\s*(mm|m)?/i);
+    const cleaned = raw.replace(/(\d),(?=\d{3}\b)/g, '$1');
+    const m = cleaned.match(/(\d+(?:\.\d+)?)\s*(mm|m)?/i);
     if (!m) return null;
     const n = Number.parseFloat(m[1]);
     if (!Number.isFinite(n)) return null;
@@ -124,7 +129,7 @@ export function runDeterministicComparison(input: {
   };
   const parseStopsCount = (raw: string | null): number | null => {
     if (!raw) return null;
-    const slash = raw.match(/(\d+)\s*\/\s*(\d+)/);
+    const slash = raw.match(/(\d+)\s*(?:floors?)?\s*\/\s*(\d+)/i);
     if (slash) return Number.parseInt(slash[2]!, 10);
     const pure = raw.match(/^\s*(\d+)\b/);
     return pure ? Number.parseInt(pure[1]!, 10) : null;
