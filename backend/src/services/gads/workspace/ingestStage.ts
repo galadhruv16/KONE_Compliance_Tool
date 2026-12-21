@@ -48,13 +48,24 @@ export async function saveSlotPdfStage(
   }
 
   let sizeBytes = 0;
-  if (file.filePath) {
-    sizeBytes = await assertValidPdfFile(file.filePath);
-  } else if (file.buffer) {
-    assertValidPdfBuffer(file.buffer);
-    sizeBytes = file.buffer.length;
-  } else {
-    throw new PdfValidationError('EMPTY_PDF_FILE', 'Uploaded file is empty.', 400);
+  try {
+    if (file.filePath) {
+      sizeBytes = await assertValidPdfFile(file.filePath);
+    } else if (file.buffer) {
+      assertValidPdfBuffer(file.buffer);
+      sizeBytes = file.buffer.length;
+    } else {
+      throw new PdfValidationError('EMPTY_PDF_FILE', 'Uploaded file is empty.', 400);
+    }
+  } catch (err) {
+    if (!manageStart) {
+      progressTracker?.fail(
+        projectId,
+        err instanceof PdfValidationError ? err.code : 'INVALID_PDF_FILE',
+        err instanceof Error ? err.message : 'Uploaded PDF failed validation.'
+      );
+    }
+    throw err;
   }
 
   const slotKey: GadPdfSlotKey = slot === 'slPdf' ? 'sl' : 'approved';

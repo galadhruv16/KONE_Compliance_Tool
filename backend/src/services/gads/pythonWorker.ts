@@ -94,6 +94,7 @@ export async function runPythonWorkerJson<T extends { ok: boolean; code?: string
     let stderrErrorTail = '';
     let settled = false;
     let timedOut = false;
+    let idleTimedOut = false;
     let tooLarge = false;
     let sigkillTimer: NodeJS.Timeout | null = null;
     let idleHandle: NodeJS.Timeout | null = null;
@@ -139,6 +140,7 @@ export async function runPythonWorkerJson<T extends { ok: boolean; code?: string
       }
       idleHandle = setTimeout(() => {
         if (settled) return;
+        idleTimedOut = true;
         timedOut = true;
         terminateChild();
       }, idleTimeoutMs);
@@ -252,16 +254,15 @@ export async function runPythonWorkerJson<T extends { ok: boolean; code?: string
           event: 'gad.python_worker.failed',
           script: scriptName,
           isTimeout: true,
+          idleTimeout: idleTimedOut,
           signal: signal ?? null,
           stderrTail: sanitizeWorkerText(stderrErrorTail.slice(-300)),
         });
-        fail(
-          new PythonWorkerError(
-            'PDF_WORKER_TIMEOUT',
-            `Local Python worker (${scriptName}) timed out after ${Math.round(timeoutMs / 1000)}s.`,
-            504
-          )
-        );
+        const timeoutMessage =
+          idleTimedOut && useIdleTimeout
+            ? `Local Python worker (${scriptName}) timed out after ${Math.round(idleTimeoutMs / 1000)}s without progress.`
+            : `Local Python worker (${scriptName}) timed out after ${Math.round(timeoutMs / 1000)}s.`;
+        fail(new PythonWorkerError('PDF_WORKER_TIMEOUT', timeoutMessage, 504));
         return;
       }
 

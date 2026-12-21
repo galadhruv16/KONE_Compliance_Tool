@@ -453,4 +453,63 @@ print(json.dumps(discover_pages(disc_spec)))
       await fs.rm(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it('15. isolates Pass 2 tiers (N1) and blocks Pass 2/3 SAP conflicts with clean MANUAL_LINK resolution (N3)', () => {
+    // N1: compactKey match ("PE 01") must NOT be blocked by fuzzy hit ("FE 01")
+    const compactVsFuzzy = reconcileDeclaredRoster(
+      { expectedCount: 2, declaredNames: ['PE 01', 'FE 01'], updatedAt: now },
+      makeScan(['PE01']),
+      makeScan(['PE01']),
+      now
+    );
+    assert.strictEqual(compactVsFuzzy.items[0]!.matchStatus, 'MINOR_DIFF_MATCH');
+    assert.strictEqual(compactVsFuzzy.items[0]!.suggestedCanonicalId, 'PE01');
+    assert.strictEqual(compactVsFuzzy.items[1]!.matchStatus, 'MISSING_IN_GSHEET');
+
+    // N1: compactKey match ("B FL 01") must NOT be blocked by coreKey hit ("A-FL01")
+    const compactVsCore = reconcileDeclaredRoster(
+      { expectedCount: 2, declaredNames: ['B FL 01', 'A-FL01'], updatedAt: now },
+      makeScan(['B-FL01']),
+      makeScan(['B-FL01']),
+      now
+    );
+    assert.strictEqual(compactVsCore.items[0]!.matchStatus, 'MINOR_DIFF_MATCH');
+    assert.strictEqual(compactVsCore.items[0]!.suggestedCanonicalId, 'B-FL01');
+    assert.strictEqual(compactVsCore.items[1]!.matchStatus, 'MISSING_IN_GSHEET');
+
+    // N3: Pass 2 must detect SAP conflict and emit AMBIGUOUS_CONFLICT with canonicalId option
+    const pass2Sap = reconcileDeclaredRoster(
+      { expectedCount: 1, declaredNames: ['A FL 01'], updatedAt: now },
+      makeScan(['A-FL01'], { 'A-FL01': '11111111' }),
+      makeScan(['A-FL01'], { 'A-FL01': '22222222' }),
+      now
+    );
+    assert.strictEqual(pass2Sap.items[0]!.matchStatus, 'AMBIGUOUS_CONFLICT');
+    assert.deepStrictEqual(pass2Sap.items[0]!.candidateOptions, ['A-FL01']);
+
+    // N3: Pass 3 compactKey merge must NOT combine entries with conflicting SAPs
+    const pass3Sap = reconcileDeclaredRoster(
+      { expectedCount: 1, declaredNames: ['B-FL01'], updatedAt: now },
+      makeScan(['B-FL01'], { 'B-FL01': '11111111' }),
+      makeScan(['BFL01'], { BFL01: '22222222' }),
+      now
+    );
+    assert.strictEqual(pass3Sap.detectedUniqueCount, 2);
+    assert.strictEqual(pass3Sap.items[0]!.matchStatus, 'PARTIAL_PDF_MATCH');
+    assert.strictEqual(pass3Sap.items[1]!.matchStatus, 'EXTRA_IN_GSHEET');
+    assert.strictEqual(pass3Sap.items[1]!.suggestedCanonicalId, 'BFL01');
+
+    // N3: MANUAL_LINK resolves cleanly via unambiguous alias/display variant
+    const aliasLinkState = reconcileDeclaredRoster(
+      { expectedCount: 1, declaredNames: ['T9-PE09'], updatedAt: now },
+      makeScan(['B-FL01']),
+      makeScan(['BFL01']),
+      now
+    );
+    const linked = buildConfirmedRosterFromDecisions(aliasLinkState, [
+      { itemId: aliasLinkState.items[0]!.itemId, decision: 'MANUAL_LINK', linkedScannedName: 'BFL01' },
+      { itemId: aliasLinkState.items[1]!.itemId, decision: 'EXCLUDED' },
+    ]);
+    assert.strictEqual(linked.confirmedRoster[0]!.canonicalId, 'B-FL01');
+  });
 });

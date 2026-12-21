@@ -318,12 +318,19 @@ export function mergeSlAndApprovedGSheetCandidates(
     if (matches.length === 1) claimPair(si, matches[0]!.idx);
   });
 
-  // Pass 3: same compactKey
+  // Pass 3: same compactKey (never merge entries with conflicting SAP equipment numbers)
   slEntries.forEach((sl, si) => {
     if (slMatched.has(si)) return;
     const matches = appEntries
       .map((ap, idx) => ({ ap, idx }))
-      .filter(({ ap, idx }) => !matchedAppIdx.has(idx) && ap.parts.compactKey === sl.parts.compactKey);
+      .filter(({ ap, idx }) => {
+        if (matchedAppIdx.has(idx)) return false;
+        if (ap.parts.compactKey !== sl.parts.compactKey) return false;
+        const hasConflictingSap = Boolean(
+          sl.sapNumber && ap.sapNumber && sl.sapNumber !== ap.sapNumber
+        );
+        return !hasConflictingSap;
+      });
     if (matches.length === 1) claimPair(si, matches[0]!.idx);
   });
 
@@ -449,7 +456,7 @@ export function reconcileDeclaredRoster(
           candIdx: null,
           status: 'AMBIGUOUS_CONFLICT',
           reason: `Conflicting SAP IDs for "${decl}": SL has ${cand.slDetectedName} (${cand.slSapNumber}) vs. Approved ${cand.approvedDetectedName} (${cand.approvedSapNumber}). Verify explicitly.`,
-          options: uniqStrings([cand.slDetectedName, cand.approvedDetectedName]),
+          options: [cand.canonicalId],
         });
       } else if (inBoth) {
         matchedCandIndices.add(ci);
@@ -471,120 +478,126 @@ export function reconcileDeclaredRoster(
     }
   });
 
-  // Second pass (order-independent): evaluate all unmatched declared names against the same post-Pass-1 pool
-  const remaining = candidates
-    .map((c, idx) => ({ c, idx }))
-    .filter(({ idx }) => !matchedCandIndices.has(idx));
+  // Second pass (tier-isolated & order-independent): resolve compact -> core -> fuzzy separately
+  // so a weak fuzzy/core hit never blocks an unambiguous compactKey match in a stronger tier.
+  const runPass2Tier = (tier: 'compact' | 'core' | 'fuzzy') => {
+    const remaining = candidates
+      .map((c, idx) => ({ c, idx }))
+      .filter(({ idx }) => !matchedCandIndices.has(idx));
 
-  interface Pass2Eval {
-    di: number;
-    decl: string;
-    tier: 'compact' | 'core' | 'fuzzy';
-    hits: Array<{ c: MergedGSheetCandidate; idx: number }>;
-  }
-  const pass2Evals: Pass2Eval[] = [];
-  const candClaimers = new Map<number, number[]>();
+    const tierEvals: Array<{
+      di: number;
+      decl: string;
+      hits: Array<{ c: MergedGSheetCandidate; idx: number }>;
+    }> = [];
+    const candClaimers = new Map<number, number[]>();
 
-  declaredNames.forEach((decl, di) => {
-    if (declaredMatchMap.has(di)) return;
-    const declParts = parseLiftCanonicalParts(decl);
+    declaredNames.forEach((decl, di) => {
+      if (declaredMatchMap.has(di)) return;
+      const declParts = parseLiftCanonicalParts(decl);
 
-    const compactHits = remaining.filter(({ c }) => c.parts.compactKey === declParts.compactKey);
-    if (compactHits.length > 0) {
-      pass2Evals.push({ di, decl, tier: 'compact', hits: compactHits });
-      for (const h of compactHits) {
-        const list = candClaimers.get(h.idx) ?? [];
-        list.push(di);
-        candClaimers.set(h.idx, list);
+      let hits: Array<{ c: MergedGSheetCandidate; idx: number }> = [];
+      if (tier === 'compact') {
+        hits = remaining.filter(({ c }) => c.parts.compactKey === declParts.compactKey);
+      } else if (tier === 'core') {
+        hits = declParts.coreKey
+          ? remaining.filter(({ c }) => c.parts.coreKey === declParts.coreKey)
+          : [];
+      } else {
+        hits =
+          declParts.numberInt !== null
+            ? remaining.filter(
+                ({ c }) =>
+                  c.parts.numberInt === declParts.numberInt &&
+                  levenshtein(c.parts.compactKey, declParts.compactKey) <= 1
+              )
+            : [];
       }
-      return;
-    }
 
-    const coreHits = declParts.coreKey
-      ? remaining.filter(({ c }) => c.parts.coreKey === declParts.coreKey)
-      : [];
-    if (coreHits.length > 0) {
-      pass2Evals.push({ di, decl, tier: 'core', hits: coreHits });
-      for (const h of coreHits) {
-        const list = candClaimers.get(h.idx) ?? [];
-        list.push(di);
-        candClaimers.set(h.idx, list);
+      if (hits.length > 0) {
+        tierEvals.push({ di, decl, hits });
+        for (const h of hits) {
+          const list = candClaimers.get(h.idx) ?? [];
+          list.push(di);
+          candClaimers.set(h.idx, list);
+        }
       }
-      return;
-    }
-
-    const fuzzyHits =
-      declParts.numberInt !== null
-        ? remaining.filter(
-            ({ c }) =>
-              c.parts.numberInt === declParts.numberInt &&
-              levenshtein(c.parts.compactKey, declParts.compactKey) <= 1
-          )
-        : [];
-    if (fuzzyHits.length > 0) {
-      pass2Evals.push({ di, decl, tier: 'fuzzy', hits: fuzzyHits });
-      for (const h of fuzzyHits) {
-        const list = candClaimers.get(h.idx) ?? [];
-        list.push(di);
-        candClaimers.set(h.idx, list);
-      }
-    }
-  });
-
-  for (const ev of pass2Evals) {
-    if (ev.hits.length > 1) {
-      const reason =
-        ev.tier === 'compact'
-          ? `Multiple G-Sheet elevators match "${ev.decl}": ${ev.hits.map((h) => h.c.canonicalId).join(', ')}. Please choose explicitly.`
-          : ev.tier === 'core'
-            ? `User entered "${ev.decl}", which ambiguously matches multiple G-Sheet elevators (${ev.hits.map((h) => h.c.canonicalId).join(', ')}). Select the correct lift explicitly.`
-            : `Multiple G-Sheet elevators closely resemble "${ev.decl}": ${ev.hits.map((h) => h.c.canonicalId).join(', ')}. Please choose explicitly.`;
-      declaredMatchMap.set(ev.di, {
-        candIdx: null,
-        status: 'AMBIGUOUS_CONFLICT',
-        reason,
-        options: ev.hits.map((h) => h.c.canonicalId),
-      });
-      continue;
-    }
-
-    const hit = ev.hits[0]!;
-    const claimers = candClaimers.get(hit.idx) ?? [];
-    if (claimers.length > 1) {
-      const otherLabels = claimers
-        .filter((d) => d !== ev.di)
-        .map((d) => `"${declaredNames[d]}"`)
-        .join(', ');
-      declaredMatchMap.set(ev.di, {
-        candIdx: null,
-        status: 'AMBIGUOUS_CONFLICT',
-        reason: `Declared elevator "${ev.decl}" competes with ${otherLabels} for scanned G-Sheet elevator ${hit.c.canonicalId}. Please choose explicitly.`,
-        options: [hit.c.canonicalId],
-      });
-      continue;
-    }
-
-    matchedCandIndices.add(hit.idx);
-    const inBoth = Boolean(hit.c.slDetectedName && hit.c.approvedDetectedName);
-    const reason =
-      ev.tier === 'compact'
-        ? inBoth
-          ? `User entered "${ev.decl}"; G-Sheet scanned "${hit.c.canonicalId}" (formatting/prefix difference). Approve scanned elevator?`
-          : `User entered "${ev.decl}"; scanned "${hit.c.canonicalId}" on only one PDF. ${buildMissingSideLabel(hit.c)}`
-        : ev.tier === 'core'
-          ? inBoth
-            ? `User entered "${ev.decl}"; G-Sheet scanned "${hit.c.canonicalId}" (prefix/formatting difference). Approve scanned elevator?`
-            : `User entered "${ev.decl}"; scanned "${hit.c.canonicalId}" on only one PDF. ${buildMissingSideLabel(hit.c)}`
-          : inBoth
-            ? `User entered "${ev.decl}"; G-Sheet scanned "${hit.c.canonicalId}" (minor 1-character naming difference). Approve scanned elevator?`
-            : `User entered "${ev.decl}"; scanned "${hit.c.canonicalId}" on only one PDF. ${buildMissingSideLabel(hit.c)}`;
-    declaredMatchMap.set(ev.di, {
-      candIdx: hit.idx,
-      status: inBoth ? 'MINOR_DIFF_MATCH' : 'PARTIAL_PDF_MATCH',
-      reason,
-      options: [],
     });
-  }
+
+    for (const ev of tierEvals) {
+      if (ev.hits.length > 1) {
+        const reason =
+          tier === 'compact'
+            ? `Multiple G-Sheet elevators match "${ev.decl}": ${ev.hits.map((h) => h.c.canonicalId).join(', ')}. Please choose explicitly.`
+            : tier === 'core'
+              ? `User entered "${ev.decl}", which ambiguously matches multiple G-Sheet elevators (${ev.hits.map((h) => h.c.canonicalId).join(', ')}). Select the correct lift explicitly.`
+              : `Multiple G-Sheet elevators closely resemble "${ev.decl}": ${ev.hits.map((h) => h.c.canonicalId).join(', ')}. Please choose explicitly.`;
+        declaredMatchMap.set(ev.di, {
+          candIdx: null,
+          status: 'AMBIGUOUS_CONFLICT',
+          reason,
+          options: ev.hits.map((h) => h.c.canonicalId),
+        });
+        continue;
+      }
+
+      const hit = ev.hits[0]!;
+      const claimers = candClaimers.get(hit.idx) ?? [];
+      if (claimers.length > 1) {
+        const otherLabels = claimers
+          .filter((d) => d !== ev.di)
+          .map((d) => `"${declaredNames[d]}"`)
+          .join(', ');
+        declaredMatchMap.set(ev.di, {
+          candIdx: null,
+          status: 'AMBIGUOUS_CONFLICT',
+          reason: `Declared elevator "${ev.decl}" competes with ${otherLabels} for scanned G-Sheet elevator ${hit.c.canonicalId}. Please choose explicitly.`,
+          options: [hit.c.canonicalId],
+        });
+        continue;
+      }
+
+      const inBoth = Boolean(hit.c.slDetectedName && hit.c.approvedDetectedName);
+      const sapConflict = Boolean(
+        hit.c.slSapNumber &&
+          hit.c.approvedSapNumber &&
+          hit.c.slSapNumber !== hit.c.approvedSapNumber
+      );
+      if (inBoth && sapConflict) {
+        declaredMatchMap.set(ev.di, {
+          candIdx: null,
+          status: 'AMBIGUOUS_CONFLICT',
+          reason: `Conflicting SAP IDs for "${ev.decl}": SL has ${hit.c.slDetectedName} (${hit.c.slSapNumber}) vs. Approved ${hit.c.approvedDetectedName} (${hit.c.approvedSapNumber}). Verify explicitly.`,
+          options: [hit.c.canonicalId],
+        });
+        continue;
+      }
+
+      matchedCandIndices.add(hit.idx);
+      const reason =
+        tier === 'compact'
+          ? inBoth
+            ? `User entered "${ev.decl}"; G-Sheet scanned "${hit.c.canonicalId}" (formatting/prefix difference). Approve scanned elevator?`
+            : `User entered "${ev.decl}"; scanned "${hit.c.canonicalId}" on only one PDF. ${buildMissingSideLabel(hit.c)}`
+          : tier === 'core'
+            ? inBoth
+              ? `User entered "${ev.decl}"; G-Sheet scanned "${hit.c.canonicalId}" (prefix/formatting difference). Approve scanned elevator?`
+              : `User entered "${ev.decl}"; scanned "${hit.c.canonicalId}" on only one PDF. ${buildMissingSideLabel(hit.c)}`
+            : inBoth
+              ? `User entered "${ev.decl}"; G-Sheet scanned "${hit.c.canonicalId}" (minor 1-character naming difference). Approve scanned elevator?`
+              : `User entered "${ev.decl}"; scanned "${hit.c.canonicalId}" on only one PDF. ${buildMissingSideLabel(hit.c)}`;
+      declaredMatchMap.set(ev.di, {
+        candIdx: hit.idx,
+        status: inBoth ? 'MINOR_DIFF_MATCH' : 'PARTIAL_PDF_MATCH',
+        reason,
+        options: [],
+      });
+    }
+  };
+
+  runPass2Tier('compact');
+  runPass2Tier('core');
+  runPass2Tier('fuzzy');
 
   // Remaining unmatched candidates (used as options for MISSING_IN_GSHEET and emitted as EXTRA_IN_GSHEET)
   const unmatchedCandidateIds = candidates
@@ -775,6 +788,31 @@ export function buildConfirmedRosterFromDecisions(
       ? mergeSlAndApprovedGSheetCandidates(state.slScan, state.approvedScan)
       : [];
   const candByUpper = new Map(mergedCandidates.map((c) => [c.canonicalId.toUpperCase(), c]));
+  const aliasBuckets = new Map<string, MergedGSheetCandidate[]>();
+  const compactBuckets = new Map<string, MergedGSheetCandidate[]>();
+  for (const c of mergedCandidates) {
+    for (const al of c.aliases) {
+      const k = al.trim().toUpperCase();
+      if (!k) continue;
+      const list = aliasBuckets.get(k) ?? [];
+      if (!list.includes(c)) list.push(c);
+      aliasBuckets.set(k, list);
+    }
+    const ck = c.parts.compactKey;
+    if (ck) {
+      const list = compactBuckets.get(ck) ?? [];
+      list.push(c);
+      compactBuckets.set(ck, list);
+    }
+  }
+  const candByAliasUpper = new Map<string, MergedGSheetCandidate>();
+  for (const [k, list] of aliasBuckets.entries()) {
+    if (list.length === 1) candByAliasUpper.set(k, list[0]!);
+  }
+  const candByCompact = new Map<string, MergedGSheetCandidate>();
+  for (const [k, list] of compactBuckets.entries()) {
+    if (list.length === 1) candByCompact.set(k, list[0]!);
+  }
 
   const resolvedItems: GadRosterReconciliationItem[] = state.items.map((item) => {
     const incoming = decisionByItemId.get(item.itemId);
@@ -845,9 +883,15 @@ export function buildConfirmedRosterFromDecisions(
         `Item "${item.itemId}" requires linkedScannedName for MANUAL_LINK.`
       );
     }
+    const linkedUpper = linked.toUpperCase();
+    const linkedCanon = canonicalizeLiftDisplay(linked).toUpperCase();
+    const linkedCompact = parseLiftCanonicalParts(linked).compactKey;
     const cand =
-      candByUpper.get(linked.toUpperCase()) ??
-      candByUpper.get(canonicalizeLiftDisplay(linked).toUpperCase());
+      candByUpper.get(linkedUpper) ??
+      candByUpper.get(linkedCanon) ??
+      candByAliasUpper.get(linkedUpper) ??
+      candByAliasUpper.get(linkedCanon) ??
+      candByCompact.get(linkedCompact);
     if (!cand) {
       throw new RosterReconciliationError(
         'INVALID_ROSTER_DECISION',

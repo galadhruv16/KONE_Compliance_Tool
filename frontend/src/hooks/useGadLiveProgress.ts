@@ -43,9 +43,9 @@ export function useGadLiveProgress(
         sawRunning = true;
         return true;
       }
-      if (evt.status === 'COMPLETED' && !sawRunning) {
+      if ((evt.status === 'COMPLETED' || evt.status === 'FAILED') && !sawRunning) {
         const ts = Date.parse(evt.updatedAt);
-        if (Number.isFinite(ts) && ts < startMs - 500) {
+        if (Number.isFinite(ts) && ts < startMs - 50) {
           return false;
         }
       }

@@ -288,7 +288,8 @@ describe('Phase W4 — Real-Time Progress Streaming (stderr IPC + Tracker + SSE 
       const received: GadProgressEvent[] = [];
       let sseReq: http.ClientRequest | null = null;
       let analyzeStarted = false;
-      let analyzePromise: Promise<void> | null = null;
+      let sseSettled = false;
+      let analyzePromise: Promise<request.Response> | null = null;
       await new Promise<void>((resolve, reject) => {
         sseReq = http.get(
           `http://127.0.0.1:${port}/api/v1/gads/projects/${projectId}/progress/stream`,
@@ -307,14 +308,16 @@ describe('Phase W4 — Real-Time Progress Streaming (stderr IPC + Tracker + SSE 
                     analyzeStarted = true;
                     analyzePromise = request(app)
                       .post(`/api/v1/gads/projects/${projectId}/analyze`)
-                      .expect(200)
-                      .then((r) => {
-                        assert.ok(r.body.data.extraction);
-                        assert.ok(r.body.data.results);
-                      })
-                      .catch(reject);
+                      .expect(200);
+                    analyzePromise.catch((err) => {
+                      if (!sseSettled) {
+                        sseSettled = true;
+                        reject(err);
+                      }
+                    });
                   }
                   if (evt.operation === 'EXTRACT_AND_COMPARE' && evt.status === 'COMPLETED') {
+                    sseSettled = true;
                     resolve();
                   }
                 }
@@ -322,10 +325,17 @@ describe('Phase W4 — Real-Time Progress Streaming (stderr IPC + Tracker + SSE 
             });
           }
         );
-        sseReq.on('error', reject);
+        sseReq.on('error', (err) => {
+          if (!sseSettled) {
+            sseSettled = true;
+            reject(err);
+          }
+        });
       });
       if (analyzePromise) {
-        await analyzePromise;
+        const analyzeRes = await analyzePromise;
+        assert.ok(analyzeRes.body.data.extraction);
+        assert.ok(analyzeRes.body.data.results);
       }
       sseReq?.destroy();
 
@@ -393,6 +403,16 @@ describe('Phase W4 — Real-Time Progress Streaming (stderr IPC + Tracker + SSE 
     await assert.rejects(
       () => runPythonWorkerJson<{ ok: boolean }>(sleepScript, [], 300),
       (err: unknown) => err instanceof PythonWorkerError && err.code === 'PDF_WORKER_TIMEOUT' && err.httpStatus === 504
+    );
+
+    // Idle watchdog reports idleTimeoutMs ("without progress") rather than hard ceiling timeoutMs (N7)
+    await assert.rejects(
+      () => runPythonWorkerJson<{ ok: boolean }>(sleepScript, [], 5_000, undefined, 250),
+      (err: unknown) =>
+        err instanceof PythonWorkerError &&
+        err.code === 'PDF_WORKER_TIMEOUT' &&
+        err.httpStatus === 504 &&
+        /without progress/i.test(err.message)
     );
 
     // Weighted spec timeout gives heavy 14-page packet > 630s
@@ -548,5 +568,20 @@ describe('Phase W4 — Real-Time Progress Streaming (stderr IPC + Tracker + SSE 
     // DELETE removes progress snapshot
     await request(app).delete(`/api/v1/gads/projects/${projectId}`).expect(200);
     assert.strictEqual(store.progressTracker.getSnapshot(projectId).status, 'IDLE');
+
+    // Dual-file upload where 2nd PDF is corrupt must transition tracker to FAILED, not stay RUNNING (N5)
+    const badDualCreate = await request(app)
+      .post('/api/v1/gads/projects')
+      .send({ projectName: 'Corrupt Second PDF Test' })
+      .expect(201);
+    const badDualId = badDualCreate.body.data.project.projectId as string;
+    await request(app)
+      .post(`/api/v1/gads/projects/${badDualId}/files`)
+      .attach('slPdf', MINIMAL_PDF, 'sl.pdf')
+      .attach('approvedPdf', Buffer.from('not-a-pdf'), 'bad.pdf')
+      .expect(400);
+    const badDualSnap = store.progressTracker.getSnapshot(badDualId);
+    assert.strictEqual(badDualSnap.status, 'FAILED');
+    assert.notStrictEqual(badDualSnap.status, 'RUNNING');
   });
 });

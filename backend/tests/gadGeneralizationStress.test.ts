@@ -1376,12 +1376,18 @@ assert extract_slot_lift_ids("LIFT 0") == []
 assert extract_slot_lift_ids("LIFT D0") == []
 assert extract_slot_lift_ids("D0-D2") == []
 
-# M2: preserve COP heading outside legend block, strip inside legend block
+# M2 / N2: preserve COP heading outside legend block, strip inside legend block, and stop before real CAD headers
 assert "COP - CAR OPERATING PANEL" in sanitize_legend_text("COP - CAR OPERATING PANEL")
-stripped_block = sanitize_legend_text("ABBREVIATIONS USED\\nCOP - CAR OPERATING PANEL\\nD0 CAR DEPTH")
-assert "CAR OPERATING" not in stripped_block and "D0" not in stripped_block
+stripped_block = sanitize_legend_text(
+    "ABBREVIATIONS USED\\nCOP - CAR OPERATING PANEL\\nD0 - CAR DEPTH\\n"
+    "G-1 TECHNICAL SPECIFICATION\\nA-1 CAR AND SHAFT PLAN\\nPE01 - FLOOR CHART"
+)
+assert "CAR OPERATING" not in stripped_block and "D0 - CAR DEPTH" not in stripped_block
+assert "G-1 TECHNICAL SPECIFICATION" in stripped_block
+assert "A-1 CAR AND SHAFT PLAN" in stripped_block
+assert "PE01 - FLOOR CHART" in stripped_block
 
-# M2: spaced equipment lines & inline SAP pairing
+# M2 / N6: spaced equipment lines (inline & pre_start lookback) & inline SAP pairing
 assert extract_inline_lift_sap_pairs(["B FL 01 (46296785)"]) == {"46296785": "B-FL01"}
 eq_raw, _, lifts, _ = extract_equipment_and_towers(
     ["Equipment Number: B - FL 01"],
@@ -1390,6 +1396,13 @@ eq_raw, _, lifts, _ = extract_equipment_and_towers(
     sheet_category="G_SHEET",
 )
 assert lifts == ["B-FL01"], f"Expected ['B-FL01'], got {lifts!r} (eq_raw={eq_raw!r})"
+eq_raw_pre, _, lifts_pre, _ = extract_equipment_and_towers(
+    ["B FL 01", "Equipment Number:"],
+    ["B FL 01", "Equipment Number:"],
+    [],
+    sheet_category="G_SHEET",
+)
+assert lifts_pre == ["B-FL01"], f"Expected ['B-FL01'], got {lifts_pre!r} (eq_raw={eq_raw_pre!r})"
 
 inputs = ${JSON.stringify(parityInputs)}
 print(json.dumps({s: lift_canonical_key(s) for s in inputs}))

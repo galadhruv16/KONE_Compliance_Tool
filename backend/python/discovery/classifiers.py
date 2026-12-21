@@ -89,6 +89,14 @@ _ABBREV_LEGEND_LINE_RE = re.compile(
     r"^\s*(?:WW|WD|BB|DD|D0|DBG|LL|HH|LR|HR|CH|CL|PH|SH|H)\s*[-–:]?\s*(?:SHAFT|CAR|DOOR|DISTANCE|CENTRE|CENTER|PIT|HEADROOM|TRAVEL|STRUCTURAL|OPERATING)\b",
     re.IGNORECASE,
 )
+_KNOWN_ABBREV_DEF_LINE_RE = re.compile(
+    r"^(?:WW|WD|BB|DD|D0|DBG|LL|HH|LR|HR|CH|CL|PH|SH|H|COP|LOP|LCS|HLI|KDS|FFL|SSL|OC|MR|MRL)\s*[-–:=]\s*\S",
+    re.IGNORECASE,
+)
+_HARD_LEGEND_STOP_RE = re.compile(
+    r"(?:technical\s+specification|floor\s*chart|equipment\s*numb|cop\s+drawing|car\s+interior\s+drawing)",
+    re.IGNORECASE,
+)
 
 
 def sanitize_legend_text(text: str) -> str:
@@ -103,7 +111,7 @@ def sanitize_legend_text(text: str) -> str:
         stripped = line.strip()
         low = stripped.lower()
         if in_abbrev:
-            is_abbrev_def_line = bool(re.match(r"^[A-Z0-9]{1,4}\s*[-–:=]\s*\S", stripped, re.IGNORECASE))
+            is_abbrev_def_line = bool(_KNOWN_ABBREV_DEF_LINE_RE.match(stripped)) and not bool(_HARD_LEGEND_STOP_RE.search(low))
             if not stripped or (not is_abbrev_def_line and _LEGEND_STOP_LINE_RE.search(low)) or abbrev_chars > 2600:
                 in_abbrev = False
             else:
