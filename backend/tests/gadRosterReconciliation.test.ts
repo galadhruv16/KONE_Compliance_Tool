@@ -298,4 +298,159 @@ print(json.dumps({"gscan": gscan, "disc": disc}))
       await fs.rm(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it('12. blocks cross-tower/conflicting-SAP auto-approval (C2) and order-dependent greedy claiming (M3)', () => {
+    const sapConflict = reconcileDeclaredRoster(
+      { expectedCount: 1, declaredNames: ['A-FL01'], updatedAt: now },
+      makeScan(['A-FL01'], { 'A-FL01': '11111111' }),
+      makeScan(['B-FL01'], { 'B-FL01': '22222222' }),
+      now
+    );
+    assert.strictEqual(sapConflict.hasConflicts, true);
+    assert.notStrictEqual(sapConflict.items[0]!.matchStatus, 'EXACT_MATCH');
+    assert.strictEqual(sapConflict.items[0]!.userDecision, 'PENDING');
+
+    const crossSideDiff = reconcileDeclaredRoster(
+      { expectedCount: 1, declaredNames: ['A-FL01'], updatedAt: now },
+      makeScan(['A-FL01']),
+      makeScan(['FL01']),
+      now
+    );
+    assert.strictEqual(crossSideDiff.items[0]!.matchStatus, 'MINOR_DIFF_MATCH');
+    assert.strictEqual(crossSideDiff.items[0]!.userDecision, 'PENDING');
+
+    const greedy = reconcileDeclaredRoster(
+      { expectedCount: 2, declaredNames: ['A-FL01', 'B-FL01'], updatedAt: now },
+      makeScan(['C-FL01']),
+      makeScan(['C-FL01']),
+      now
+    );
+    assert.strictEqual(greedy.items[0]!.matchStatus, 'AMBIGUOUS_CONFLICT');
+    assert.strictEqual(greedy.items[1]!.matchStatus, 'AMBIGUOUS_CONFLICT');
+  });
+
+  it('13. rejects duplicate canonical IDs across decisions, handles KEEP_DECLARED/CUSTOM_NAME/MANUAL_LINK, and parses M1 tags', () => {
+    assert.strictEqual(parseLiftCanonicalParts('LIFT-1').coreKey, 'LIFT1');
+    assert.strictEqual(parseLiftCanonicalParts('LIFT - 1').coreKey, 'LIFT1');
+    assert.strictEqual(parseLiftCanonicalParts('T1-01').coreKey, '1');
+    assert.strictEqual(parseLiftCanonicalParts('T1-01').prefix, 'T1');
+    assert.strictEqual(parseLiftCanonicalParts('SHL01').coreKey, 'SHL1');
+    assert.strictEqual(parseLiftCanonicalParts('SHL01').prefix, '');
+    assert.strictEqual(parseLiftCanonicalParts('B - FL 01').compactKey, 'BFL1');
+    assert.strictEqual(parseLiftCanonicalParts('BFL01').compactKey, 'BFL1');
+    assert.strictEqual(parseLiftCanonicalParts('B-FLO1').compactKey, 'BFL1');
+    assert.strictEqual(parseLiftCanonicalParts('T1-PE0I').display, 'T1-PE01');
+
+    // Duplicate canonical IDs rejected (L6 #10)
+    const dupState = reconcileDeclaredRoster(
+      { expectedCount: 2, declaredNames: ['A-FL01', 'B-FL01'], updatedAt: now },
+      makeScan(['C-FL01']),
+      makeScan(['C-FL01']),
+      now
+    );
+    assert.strictEqual(dupState.items.length, 3);
+    const extraItemId = dupState.items[2]!.itemId;
+    assert.throws(
+      () =>
+        buildConfirmedRosterFromDecisions(dupState, [
+          { itemId: dupState.items[0]!.itemId, decision: 'CUSTOM_NAME', customName: 'B-FL01' },
+          { itemId: dupState.items[1]!.itemId, decision: 'CUSTOM_NAME', customName: 'BFL01' },
+          { itemId: extraItemId, decision: 'EXCLUDED' },
+        ]),
+      (err: unknown) =>
+        err instanceof RosterReconciliationError && err.code === 'INVALID_ROSTER_DECISION'
+    );
+
+    // KEEP_DECLARED, CUSTOM_NAME, MANUAL_LINK, and legacy undefined declaredRoster
+    const kept = buildConfirmedRosterFromDecisions(dupState, [
+      { itemId: dupState.items[0]!.itemId, decision: 'KEEP_DECLARED' },
+      { itemId: dupState.items[1]!.itemId, decision: 'MANUAL_LINK', linkedScannedName: 'c - fl 01' },
+      { itemId: extraItemId, decision: 'EXCLUDED' },
+    ]);
+    assert.strictEqual(kept.confirmedRoster.length, 2);
+    assert.strictEqual(kept.confirmedRoster[0]!.canonicalId, 'A-FL01');
+    assert.strictEqual(kept.confirmedRoster[1]!.canonicalId, 'C-FL01');
+
+    const legacy = reconcileDeclaredRoster(undefined, makeScan(['B-FL01']), makeScan(['B-FL01']), now);
+    assert.strictEqual(legacy.expectedCount, 1);
+    assert.strictEqual(legacy.detectedUniqueCount, 1);
+  });
+
+  it('14. preserves CUSTOM_NAME confirmedRoster detection during Python discover_pages (H1)', async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'kone-w2-h1-'));
+    try {
+      const pyExe = await resolvePythonExecutable();
+      const pythonDir = path.resolve(__dirname, '../python');
+      const script = `
+import json, sys
+from pathlib import Path
+import fitz
+
+sys.path.insert(0, ${JSON.stringify(pythonDir)})
+from discovery.pipeline import discover_pages
+
+pdf_path = Path(${JSON.stringify(path.join(tmpDir, 'custom_name.pdf'))})
+doc = fitz.open()
+def add_shx(pg, x, y, txt):
+    a = pg.add_freetext_annot(fitz.Rect(x, y, x + 260, y + 18), txt)
+    a.set_info(title="AutoCAD SHX Text", content=txt)
+    a.update()
+
+p1 = doc.new_page(width=1190, height=842)
+add_shx(p1, 50, 40, "TECHNICAL SPECIFICATION FOR ELEVATOR")
+add_shx(p1, 50, 62, "Equipment Number B-FL01(46296785)")
+add_shx(p1, 700, 720, "GENERAL DRAWING")
+add_shx(p1, 700, 750, "T-000111222-01-01-G-1")
+for k in range(18):
+    add_shx(p1, 50, 120 + k * 25, f"Row {k}")
+
+p2 = doc.new_page(width=1190, height=842)
+add_shx(p2, 50, 40, "TECHNICAL SPECIFICATION FOR ELEVATOR")
+add_shx(p2, 50, 62, "Equipment Number A-PE01(46296786)")
+add_shx(p2, 700, 720, "GENERAL DRAWING")
+add_shx(p2, 700, 750, "T-000111222-01-01-G-2")
+for k in range(18):
+    add_shx(p2, 50, 120 + k * 25, f"Row {k}")
+
+doc.save(str(pdf_path))
+doc.close()
+
+disc_spec = Path(${JSON.stringify(path.join(tmpDir, 'disc_h1.json'))})
+disc_spec.write_text(json.dumps({
+    "pdfPath": str(pdf_path),
+    "originalName": "custom_name.pdf",
+    "pages": [{"pageNumber": 1, "rotationDeg": 0, "skewDeg": 0.0}, {"pageNumber": 2, "rotationDeg": 0, "skewDeg": 0.0}],
+    "confirmedRoster": [
+        {
+            "canonicalId": "FIRE-1",
+            "declaredName": "FIRE-1",
+            "aliases": ["B-FL01", "BFL01"],
+            "sapNumbers": ["46296785"],
+            "inSlGSheet": True,
+            "inApprovedGSheet": True
+        },
+        {
+            "canonicalId": "A-PE01",
+            "declaredName": "A-PE01",
+            "aliases": ["A-PE01"],
+            "sapNumbers": ["46296786"],
+            "inSlGSheet": True,
+            "inApprovedGSheet": True
+        }
+    ]
+}), encoding="utf-8")
+print(json.dumps(discover_pages(disc_spec)))
+`;
+      const { stdout } = await execFileAsync(pyExe, ['-c', script], {
+        timeout: 60000,
+        windowsHide: true,
+      });
+      const out = JSON.parse(stdout.trim());
+      assert.strictEqual(out.ok, true);
+      assert.deepStrictEqual(out.pages[0].elevatorIds, ['FIRE-1']);
+      assert.deepStrictEqual(out.pages[1].elevatorIds, ['A-PE01']);
+    } finally {
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

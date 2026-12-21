@@ -74,7 +74,22 @@ export function useGadProjectWorkspace(projectId: string) {
   const [previewModal, setPreviewModal] = useState<PreviewModalState | null>(null);
 
   const activeProjectIdRef = useRef(projectId);
-  activeProjectIdRef.current = projectId;
+  useEffect(() => {
+    activeProjectIdRef.current = projectId;
+    return () => {
+      activeProjectIdRef.current = '';
+    };
+  }, [projectId]);
+
+  const handleProjectRosterUpdated = (updated: GadProjectWorkspace) => {
+    setProject(updated);
+    setMapping(null);
+    setExtraction(null);
+    setRedlines(null);
+    setResults(null);
+    setActionError(null);
+    setAnalyzeError(null);
+  };
 
   const isAnyActionRunning = Boolean(
     uploadingSlot ||
@@ -615,5 +630,6 @@ export function useGadProjectWorkspace(projectId: string) {
     handleVerifyTableRow,
     handleToggleSkip,
     handleRotatePage,
+    handleProjectRosterUpdated,
   };
 }

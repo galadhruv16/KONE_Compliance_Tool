@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { AppHeader } from '../components/common/AppHeader.js';
 import { GadWizardLayout } from '../components/gads/wizard/GadWizardLayout.js';
 import { createGadProject, updateGadDeclaredRoster } from '../services/gadApi.js';
@@ -44,14 +44,31 @@ export const GadProjectSetupPage: React.FC<GadProjectSetupPageProps> = ({
   const [towerOrScope, setTowerOrScope] = useState(project?.towerOrScope ?? '');
   const [referenceNo, setReferenceNo] = useState(project?.referenceNo ?? '');
   const [expectedCount, setExpectedCount] = useState<number>(initialCount);
+  const [countInputText, setCountInputText] = useState<string>(String(initialCount));
   const [declaredNames, setDeclaredNames] = useState<string[]>(initialNames);
   const [pasteInput, setPasteInput] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
+  useEffect(() => {
+    const nextCount = project?.declaredRoster?.expectedCount ?? 1;
+    const nextNames =
+      project?.declaredRoster?.declaredNames && project.declaredRoster.declaredNames.length > 0
+        ? [...project.declaredRoster.declaredNames]
+        : [''];
+    setProjectName(project?.projectName ?? '');
+    setTowerOrScope(project?.towerOrScope ?? '');
+    setReferenceNo(project?.referenceNo ?? '');
+    setExpectedCount(nextCount);
+    setCountInputText(String(nextCount));
+    setDeclaredNames(nextNames);
+    setFormError(null);
+  }, [mode, project?.projectId, project?.declaredRoster?.updatedAt]);
+
   const resizeRoster = (nextRaw: number) => {
     const next = Math.max(1, Math.min(50, Math.round(nextRaw) || 1));
     setExpectedCount(next);
+    setCountInputText(String(next));
     setDeclaredNames((prev) => {
       if (next === prev.length) return prev;
       if (next < prev.length) return prev.slice(0, next);
@@ -68,6 +85,7 @@ export const GadProjectSetupPage: React.FC<GadProjectSetupPageProps> = ({
     if (parts.length === 0) return;
     const capped = parts.slice(0, 50);
     setExpectedCount(capped.length);
+    setCountInputText(String(capped.length));
     setDeclaredNames(capped);
     setPasteInput('');
     setFormError(null);
@@ -147,7 +165,14 @@ export const GadProjectSetupPage: React.FC<GadProjectSetupPageProps> = ({
         </p>
       </div>
 
-      {mode === 'edit' && project?.rosterVerification && (
+      {mode === 'edit' &&
+        Boolean(
+          project?.rosterVerification ||
+            project?.discoverySummary ||
+            project?.mappingSummary ||
+            hasLockedMapping ||
+            hasResults
+        ) && (
         <div style={styles.warnBanner}>
           Updating this roster will clear the previous G-Sheet verification scan, sheet mapping, and results so everything stays strictly consistent.
         </div>
@@ -163,6 +188,7 @@ export const GadProjectSetupPage: React.FC<GadProjectSetupPageProps> = ({
             <input
               id="setup-project-name"
               type="text"
+              maxLength={120}
               value={projectName}
               disabled={mode === 'edit'}
               onChange={(e) => setProjectName(e.target.value)}
@@ -182,6 +208,7 @@ export const GadProjectSetupPage: React.FC<GadProjectSetupPageProps> = ({
             <input
               id="setup-scope"
               type="text"
+              maxLength={120}
               value={towerOrScope}
               disabled={mode === 'edit'}
               onChange={(e) => setTowerOrScope(e.target.value)}
@@ -200,6 +227,7 @@ export const GadProjectSetupPage: React.FC<GadProjectSetupPageProps> = ({
             <input
               id="setup-ref"
               type="text"
+              maxLength={80}
               value={referenceNo}
               disabled={mode === 'edit'}
               onChange={(e) => setReferenceNo(e.target.value)}
@@ -234,8 +262,26 @@ export const GadProjectSetupPage: React.FC<GadProjectSetupPageProps> = ({
               type="number"
               min={1}
               max={50}
-              value={expectedCount}
-              onChange={(e) => resizeRoster(Number(e.target.value))}
+              value={countInputText}
+              onChange={(e) => {
+                const raw = e.target.value;
+                setCountInputText(raw);
+                const parsed = Number(raw);
+                if (raw.trim() !== '' && Number.isInteger(parsed) && parsed >= 1 && parsed <= 50) {
+                  resizeRoster(parsed);
+                }
+              }}
+              onBlur={() => {
+                const parsed = Number(countInputText);
+                if (
+                  countInputText.trim() === '' ||
+                  !Number.isInteger(parsed) ||
+                  parsed < 1 ||
+                  parsed > 50
+                ) {
+                  setCountInputText(String(expectedCount));
+                }
+              }}
               style={styles.countInput}
             />
             <button
@@ -272,6 +318,7 @@ export const GadProjectSetupPage: React.FC<GadProjectSetupPageProps> = ({
               <span style={styles.nameIndex}>Elevator {idx + 1}</span>
               <input
                 type="text"
+                maxLength={32}
                 value={val}
                 aria-label={`G-Sheet Elevator Name ${idx + 1}`}
                 placeholder="e.g. B-FL01, FL 01, T1-PE01"

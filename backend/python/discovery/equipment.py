@@ -59,7 +59,7 @@ _VIEW_CAPTION_SAP_RE = re.compile(
     re.IGNORECASE,
 )
 _INLINE_LIFT_SAP_RE = re.compile(
-    r"\b((?:[A-Z]{1,3}\d{0,2}\s*-\s*)?[A-Z]{1,4}\s*0?\d{1,2})\s*\(\s*(\d{7,10})\s*\)",
+    r"\b((?:[A-Z]{1,3}\d{0,2}\s*[- ]\s*)?[A-Z]{1,4}\s*0?\d{1,2})\s*\(\s*(\d{7,10})\s*\)",
     re.IGNORECASE,
 )
 _DRG_NUMBER_LINE_RE = re.compile(r"T[-−]\d|-\d{2}-", re.IGNORECASE)
@@ -295,6 +295,10 @@ def _extract_scoped_lift_candidates(
         or bool(view_set - {"TECH_SPEC_TABLE", "BRACKET_DETAIL"})
     )
 
+    top_lines = sanitize_legend_text("\n".join(top_lines)).splitlines()
+    mid_lines = sanitize_legend_text("\n".join(mid_lines)).splitlines()
+    panel_lines = sanitize_legend_text("\n".join(panel_lines)).splitlines()
+
     scoped_texts: List[str] = []
     panel_slot_re = re.compile(
         rf"(?:for\s*elevator|{_EQUIP_NUM_LABEL_RE.pattern}|headroom\s*&\s*pit|floor\s*chart)",
@@ -314,10 +318,6 @@ def _extract_scoped_lift_candidates(
                 re.search(r"(?:[A-Z]\d?-)?[A-Z]{1,4}\d|\d{7,10}", line, re.I)
             ):
                 scoped_texts.append(line.strip())
-
-    top_lines = sanitize_legend_text("\n".join(top_lines)).splitlines()
-    mid_lines = sanitize_legend_text("\n".join(mid_lines)).splitlines()
-    panel_lines = sanitize_legend_text("\n".join(panel_lines)).splitlines()
 
     if has_tech_spec:
         spec_hdr_line_re = re.compile(
@@ -447,23 +447,20 @@ def extract_equipment_and_towers(
                     flags=re.IGNORECASE,
                 ).strip()
                 if after_lbl:
-                    for tok in re.split(r"[,;/|\s]+", after_lbl):
-                        up_tok = tok.upper()
-                        if re.fullmatch(r"(?:[A-Z]{1,3}\d{0,2}-)?(?:[A-Z]{1,4}\d{1,2})", up_tok):
-                            if not _NON_LIFT_PREFIX_PAT.match(up_tok.split("-")[-1]) and extract_slot_lift_ids(up_tok):
-                                candidates.append(up_tok)
+                    for seg in re.split(r"[,;/|]+", after_lbl):
+                        for lid in extract_slot_lift_ids(seg):
+                            if not _NON_LIFT_PREFIX_PAT.match(lid.split("-")[-1]) and lid not in candidates:
+                                candidates.append(lid)
                 pre_start = max(0, idx - 4)
                 for cand in lines_src[pre_start:idx]:
-                    if re.fullmatch(r"\s*(?:[A-Z]{1,3}\d{0,2}-)?(?:[A-Z]{1,4}0?\d{1,2})\s*", cand, re.IGNORECASE):
-                        up_c = cand.strip().upper()
-                        if not _NON_LIFT_PREFIX_PAT.match(up_c.split("-")[-1]) and extract_slot_lift_ids(up_c):
-                            candidates.append(cand.strip())
+                    if re.fullmatch(r"\s*(?:[A-Z]{1,3}\d{0,2}\s*-\s*)?(?:[A-Z]{1,4}\s*0?\d{1,2})\s*", cand, re.IGNORECASE):
+                        for lid in extract_slot_lift_ids(cand):
+                            if not _NON_LIFT_PREFIX_PAT.match(lid.split("-")[-1]) and lid not in candidates:
+                                candidates.append(lid)
                 for cand in window[1:]:
-                    m_cand = re.search(r"\b((?:[A-Z]{1,3}\d{0,2}-)?(?:[A-Z]{2,4}0?\d{1,2}|[A-Z]\d{1,2}))\b", cand, re.IGNORECASE)
-                    if m_cand:
-                        up_c = m_cand.group(1).upper()
-                        if not _NON_LIFT_PREFIX_PAT.match(up_c.split("-")[-1]) and extract_slot_lift_ids(up_c):
-                            candidates.append(cand.strip())
+                    for lid in extract_slot_lift_ids(cand):
+                        if not _NON_LIFT_PREFIX_PAT.match(lid.split("-")[-1]) and lid not in candidates:
+                            candidates.append(lid)
                 if candidates:
                     return ", ".join(candidates)
         return None

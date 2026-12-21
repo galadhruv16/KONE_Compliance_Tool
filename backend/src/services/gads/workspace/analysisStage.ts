@@ -144,75 +144,86 @@ export async function runSpecExtractionStage(
       'EXTRACT_SL_PAGE'
     );
   }
-  const extracted = await specWorker.extractSpecs(
-    {
-      slPdfPath: path.join(filesDir, slFile.storedFilename),
-      approvedPdfPath: path.join(filesDir, appFile.storedFilename),
-      slPages: buildExtractionPageInputs(slFile, slNumbers, slLiftMap),
-      approvedPages: buildExtractionPageInputs(appFile, appNumbers, appLiftMap),
-    },
-    (evt) => {
-      tracker?.update(projectId, {
-        phase: evt.phase,
-        percent: mapRangePercent(evt.current, evt.total, startPct, endPct),
-        current: evt.current,
-        total: evt.total,
-        message: evt.message,
-        pageNumber: evt.pageNumber,
-        sheetCode: evt.sheetCode,
-      });
+  try {
+    const extracted = await specWorker.extractSpecs(
+      {
+        slPdfPath: path.join(filesDir, slFile.storedFilename),
+        approvedPdfPath: path.join(filesDir, appFile.storedFilename),
+        slPages: buildExtractionPageInputs(slFile, slNumbers, slLiftMap),
+        approvedPages: buildExtractionPageInputs(appFile, appNumbers, appLiftMap),
+      },
+      (evt) => {
+        tracker?.update(projectId, {
+          phase: evt.phase,
+          percent: mapRangePercent(evt.current, evt.total, startPct, endPct),
+          current: evt.current,
+          total: evt.total,
+          message: evt.message,
+          pageNumber: evt.pageNumber,
+          sheetCode: evt.sheetCode,
+        });
+      }
+    );
+
+    const existing = await getProjectExtraction(projectId);
+    const now = new Date().toISOString();
+
+    const slStats = countExtractionStats(extracted.slPages);
+    const appStats = countExtractionStats(extracted.approvedPages);
+    const summary: GadExtractionSummary = {
+      extractedAt: now,
+      mappingVersion: mapping.version,
+      slPagesExtracted: extracted.slPages.length,
+      approvedPagesExtracted: extracted.approvedPages.length,
+      specParamCount: slStats.specParams + appStats.specParams,
+      dimensionCalloutCount: slStats.dims + appStats.dims,
+      floorChartCount: slStats.charts + appStats.charts,
+      digitalAnnotationCount: slStats.annots + appStats.annots,
+    };
+
+    const extractionData: GadProjectExtractionData = {
+      version: (existing?.version ?? 0) + 1,
+      mappingVersion: mapping.version,
+      extractedAt: now,
+      slPages: extracted.slPages,
+      approvedPages: extracted.approvedPages,
+      summary,
+    };
+
+    await fsOps.writeJsonAtomic(fsOps.getExtractionPath(projectDir), extractionData);
+    await Promise.all([
+      fs.rm(fsOps.getRedlinesPath(projectDir), { force: true }),
+      fs.rm(fsOps.getResultsPath(projectDir), { force: true }),
+      fs.rm(path.join(projectDir, 'crops'), { recursive: true, force: true }),
+    ]);
+    await fs.mkdir(path.join(projectDir, 'crops'), { recursive: true });
+
+    workspace.extractionSummary = summary;
+    delete workspace.redlineSummary;
+    workspace.stage = 'EXTRACTED';
+    workspace.ms2Verdict = 'PENDING';
+    workspace.findingCounts = {
+      supplyLineImpact: 0,
+      localConstructionOnly: 0,
+      requiresReview: 0,
+    };
+    workspace.updatedAt = now;
+
+    await fsOps.writeJsonAtomic(fsOps.getMetadataPath(projectDir), workspace);
+    if (tracker && manageLifecycle) {
+      tracker.complete(projectId, 'Structured CAD extraction complete.');
     }
-  );
-
-  const existing = await getProjectExtraction(projectId);
-  const now = new Date().toISOString();
-
-  const slStats = countExtractionStats(extracted.slPages);
-  const appStats = countExtractionStats(extracted.approvedPages);
-  const summary: GadExtractionSummary = {
-    extractedAt: now,
-    mappingVersion: mapping.version,
-    slPagesExtracted: extracted.slPages.length,
-    approvedPagesExtracted: extracted.approvedPages.length,
-    specParamCount: slStats.specParams + appStats.specParams,
-    dimensionCalloutCount: slStats.dims + appStats.dims,
-    floorChartCount: slStats.charts + appStats.charts,
-    digitalAnnotationCount: slStats.annots + appStats.annots,
-  };
-
-  const extractionData: GadProjectExtractionData = {
-    version: (existing?.version ?? 0) + 1,
-    mappingVersion: mapping.version,
-    extractedAt: now,
-    slPages: extracted.slPages,
-    approvedPages: extracted.approvedPages,
-    summary,
-  };
-
-  await fsOps.writeJsonAtomic(fsOps.getExtractionPath(projectDir), extractionData);
-  await Promise.all([
-    fs.rm(fsOps.getRedlinesPath(projectDir), { force: true }),
-    fs.rm(fsOps.getResultsPath(projectDir), { force: true }),
-    fs.rm(path.join(projectDir, 'crops'), { recursive: true, force: true }),
-  ]);
-  await fs.mkdir(path.join(projectDir, 'crops'), { recursive: true });
-
-  workspace.extractionSummary = summary;
-  delete workspace.redlineSummary;
-  workspace.stage = 'EXTRACTED';
-  workspace.ms2Verdict = 'PENDING';
-  workspace.findingCounts = {
-    supplyLineImpact: 0,
-    localConstructionOnly: 0,
-    requiresReview: 0,
-  };
-  workspace.updatedAt = now;
-
-  await fsOps.writeJsonAtomic(fsOps.getMetadataPath(projectDir), workspace);
-  if (tracker && manageLifecycle) {
-    tracker.complete(projectId, 'Structured CAD extraction complete.');
+    return { project: workspace, extraction: extractionData };
+  } catch (err) {
+    if (tracker && manageLifecycle) {
+      tracker.fail(
+        projectId,
+        err instanceof PdfValidationError ? err.code : 'SPEC_EXTRACTION_FAILED',
+        err instanceof Error ? err.message : 'Structured CAD extraction failed.'
+      );
+    }
+    throw err;
   }
-  return { project: workspace, extraction: extractionData };
 }
 
 export async function runRedlineHuntStage(

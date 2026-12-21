@@ -27,6 +27,7 @@ export function createRosterHandlers(
             error: {
               code: 'INVALID_ROSTER_INPUT',
               message: parsed.error.issues[0]?.message ?? 'Invalid declared elevator roster.',
+              correlationId: req.correlationId,
             },
           };
           res.status(400).json(payload);
@@ -97,6 +98,7 @@ export function createRosterHandlers(
             error: {
               code: 'INVALID_ROSTER_DECISION',
               message: parsed.error.issues[0]?.message ?? 'Invalid roster confirmation decisions.',
+              correlationId: req.correlationId,
             },
           };
           res.status(400).json(payload);

@@ -58,12 +58,19 @@ export const GadRosterVerificationPage: React.FC<GadRosterVerificationPageProps>
 }) => {
   const verification = project.rosterVerification;
   const showProgress = isScanningGSheets || isConfirmingRoster || isDiscoveringAndProposing;
-  const { progress, elapsedSeconds } = useGadLiveProgress(project.projectId, showProgress);
+  const { progress, elapsedSeconds } = useGadLiveProgress(
+    project.projectId,
+    showProgress,
+    isDiscoveringAndProposing ? ['DISCOVERY_AND_PROPOSE'] : ['GSHEET_SCAN']
+  );
 
   const [drafts, setDrafts] = useState<Record<string, LocalRowDraft>>({});
 
   useEffect(() => {
-    if (!verification) return;
+    if (!verification) {
+      setDrafts({});
+      return;
+    }
     const next: Record<string, LocalRowDraft> = {};
     for (const item of verification.items) {
       next[item.itemId] = {
@@ -74,7 +81,7 @@ export const GadRosterVerificationPage: React.FC<GadRosterVerificationPageProps>
       };
     }
     setDrafts(next);
-  }, [verification?.scannedAt, verification?.items.length]);
+  }, [project.projectId, verification?.scannedAt, verification?.confirmedAt, verification?.items.length]);
 
   const minorDiffItems = useMemo(
     () =>
@@ -264,6 +271,7 @@ export const GadRosterVerificationPage: React.FC<GadRosterVerificationPageProps>
             {minorDiffItems.length > 0 && (
               <button
                 type="button"
+                disabled={isAnyActionRunning}
                 style={styles.approveAllBtn}
                 onClick={handleApproveAllSuggested}
               >
@@ -402,6 +410,7 @@ export const GadRosterVerificationPage: React.FC<GadRosterVerificationPageProps>
                               {item.suggestedCanonicalId && (
                                 <button
                                   type="button"
+                                  disabled={isAnyActionRunning}
                                   style={
                                     dec === 'APPROVED_SCANNED'
                                       ? styles.choiceActive
@@ -420,6 +429,7 @@ export const GadRosterVerificationPage: React.FC<GadRosterVerificationPageProps>
                               {item.declaredName && (
                                 <button
                                   type="button"
+                                  disabled={isAnyActionRunning}
                                   style={
                                     dec === 'KEEP_DECLARED'
                                       ? styles.choiceActive
@@ -437,6 +447,7 @@ export const GadRosterVerificationPage: React.FC<GadRosterVerificationPageProps>
                               )}
                               <button
                                 type="button"
+                                disabled={isAnyActionRunning}
                                 style={
                                   dec === 'CUSTOM_NAME' ? styles.choiceActive : styles.choiceBtn
                                 }
@@ -449,10 +460,27 @@ export const GadRosterVerificationPage: React.FC<GadRosterVerificationPageProps>
                               >
                                 Custom
                               </button>
+                              <button
+                                type="button"
+                                disabled={isAnyActionRunning}
+                                style={
+                                  dec === 'EXCLUDED' ? styles.choiceExclude : styles.choiceBtn
+                                }
+                                onClick={() =>
+                                  setRowDraft(item.itemId, {
+                                    decision: 'EXCLUDED',
+                                    editingCustom: false,
+                                  })
+                                }
+                              >
+                                Exclude
+                              </button>
                             </div>
                             {(draft.editingCustom || dec === 'CUSTOM_NAME') && (
                               <input
                                 type="text"
+                                maxLength={32}
+                                disabled={isAnyActionRunning}
                                 value={draft.customName}
                                 placeholder="Enter canonical lift ID"
                                 onChange={(e) =>
@@ -470,12 +498,40 @@ export const GadRosterVerificationPage: React.FC<GadRosterVerificationPageProps>
                           <div style={styles.btnStack}>
                             {item.candidateOptions.length > 0 && (
                               <select
+                                disabled={isAnyActionRunning}
                                 value={dec === 'MANUAL_LINK' ? draft.linkedScannedName : ''}
                                 onChange={(e) => {
-                                  if (!e.target.value) return;
-                                  setRowDraft(item.itemId, {
-                                    decision: 'MANUAL_LINK',
-                                    linkedScannedName: e.target.value,
+                                  const val = e.target.value;
+                                  if (!val) return;
+                                  setDrafts((prev) => {
+                                    const next: Record<string, LocalRowDraft> = {
+                                      ...prev,
+                                      [item.itemId]: {
+                                        decision: 'MANUAL_LINK',
+                                        customName: prev[item.itemId]?.customName ?? '',
+                                        linkedScannedName: val,
+                                        editingCustom: false,
+                                      },
+                                    };
+                                    for (const other of verification.items) {
+                                      if (
+                                        other.matchStatus === 'EXTRA_IN_GSHEET' &&
+                                        other.suggestedCanonicalId?.toUpperCase() ===
+                                          val.toUpperCase()
+                                      ) {
+                                        next[other.itemId] = {
+                                          decision: 'EXCLUDED',
+                                          customName:
+                                            prev[other.itemId]?.customName ??
+                                            other.suggestedCanonicalId ??
+                                            '',
+                                          linkedScannedName:
+                                            prev[other.itemId]?.linkedScannedName ?? '',
+                                          editingCustom: false,
+                                        };
+                                      }
+                                    }
+                                    return next;
                                   });
                                 }}
                                 style={styles.inlineInput}
@@ -492,6 +548,7 @@ export const GadRosterVerificationPage: React.FC<GadRosterVerificationPageProps>
                               {item.declaredName && (
                                 <button
                                   type="button"
+                                  disabled={isAnyActionRunning}
                                   style={
                                     dec === 'KEEP_DECLARED'
                                       ? styles.choiceActive
@@ -506,6 +563,7 @@ export const GadRosterVerificationPage: React.FC<GadRosterVerificationPageProps>
                               )}
                               <button
                                 type="button"
+                                disabled={isAnyActionRunning}
                                 style={
                                   dec === 'EXCLUDED' ? styles.choiceExclude : styles.choiceBtn
                                 }
@@ -521,6 +579,7 @@ export const GadRosterVerificationPage: React.FC<GadRosterVerificationPageProps>
                           <div style={styles.btnGroup}>
                             <button
                               type="button"
+                              disabled={isAnyActionRunning}
                               style={
                                 dec === 'APPROVED_SCANNED'
                                   ? styles.choiceActive
@@ -534,6 +593,7 @@ export const GadRosterVerificationPage: React.FC<GadRosterVerificationPageProps>
                             </button>
                             <button
                               type="button"
+                              disabled={isAnyActionRunning}
                               style={
                                 dec === 'EXCLUDED' ? styles.choiceExclude : styles.choiceBtn
                               }

@@ -68,7 +68,14 @@ export const GadUploadAndTriagePage: React.FC<GadUploadAndTriagePageProps> = ({
   onSwitchMode,
 }) => {
   const showLiveProgress = isTriaging || isScanningGSheets || uploadingSlot !== null;
-  const { progress, elapsedSeconds } = useGadLiveProgress(project.projectId, showLiveProgress);
+  const expectedOps = uploadingSlot
+    ? (['UPLOAD_INSPECT'] as const)
+    : isTriaging
+      ? (['TRIAGE'] as const)
+      : (['GSHEET_SCAN'] as const);
+  const { progress, elapsedSeconds } = useGadLiveProgress(project.projectId, showLiveProgress, [
+    ...expectedOps,
+  ]);
 
   const skippedEntries = useMemo<SkippedPageEntry[]>(() => {
     const out: SkippedPageEntry[] = [];

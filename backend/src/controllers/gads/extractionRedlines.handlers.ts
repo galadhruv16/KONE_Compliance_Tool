@@ -5,7 +5,7 @@ import { RedlineHunterWorker } from '../../services/gads/redlineHunt.service.js'
 import { SheetDiscoveryWorker } from '../../services/gads/sheetDiscovery.service.js';
 import { SpecExtractionWorker } from '../../services/gads/specExtraction.service.js';
 import { VisionReader } from '../../services/gads/visionReader.service.js';
-import { GadWorkspaceStore } from '../../services/gads/workspace.store.js';
+import { GadWorkspaceStore, ProjectNotFoundError } from '../../services/gads/workspace.store.js';
 import { handleKnownWorkspaceError, sendPngFile } from './errorMapper.js';
 
 export function createExtractionRedlineHandlers(
@@ -22,8 +22,12 @@ export function createExtractionRedlineHandlers(
       next: NextFunction
     ): Promise<void> => {
       try {
-        store.resolveProjectDir(req.params.projectId);
-        const progress = store.progressTracker.getSnapshot(req.params.projectId);
+        const projectId = req.params.projectId;
+        const workspace = await store.getProject(projectId);
+        if (!workspace) {
+          throw new ProjectNotFoundError();
+        }
+        const progress = store.progressTracker.getSnapshot(projectId);
         res.status(200).json({
           success: true,
           data: { progress },
@@ -41,7 +45,10 @@ export function createExtractionRedlineHandlers(
     ): Promise<void> => {
       try {
         const projectId = req.params.projectId;
-        store.resolveProjectDir(projectId);
+        const workspace = await store.getProject(projectId);
+        if (!workspace) {
+          throw new ProjectNotFoundError();
+        }
 
         res.setHeader('Content-Type', 'text/event-stream');
         res.setHeader('Cache-Control', 'no-cache, no-transform');
@@ -49,25 +56,49 @@ export function createExtractionRedlineHandlers(
         res.setHeader('X-Accel-Buffering', 'no');
         res.flushHeaders();
 
+        let closed = false;
+        let heartbeat: NodeJS.Timeout | null = null;
+        let unsubscribe: () => void = () => undefined;
+
+        const cleanup = () => {
+          if (closed) return;
+          closed = true;
+          if (heartbeat) {
+            clearInterval(heartbeat);
+            heartbeat = null;
+          }
+          unsubscribe();
+        };
+
         const sendEvent = (evt: unknown) => {
-          if (res.writableEnded || res.destroyed) return;
-          res.write(`data: ${JSON.stringify(evt)}\n\n`);
+          if (closed || res.writableEnded || res.destroyed) return;
+          try {
+            res.write(`data: ${JSON.stringify(evt)}\n\n`);
+          } catch {
+            cleanup();
+          }
         };
 
         // Emit immediate snapshot
         sendEvent(store.progressTracker.getSnapshot(projectId));
 
-        const unsubscribe = store.progressTracker.subscribe(projectId, sendEvent);
-        const heartbeat = setInterval(() => {
-          if (res.writableEnded || res.destroyed) return;
-          res.write(': ping\n\n');
+        unsubscribe = store.progressTracker.subscribe(projectId, sendEvent);
+        heartbeat = setInterval(() => {
+          if (closed || res.writableEnded || res.destroyed) {
+            cleanup();
+            return;
+          }
+          try {
+            res.write(': ping\n\n');
+          } catch {
+            cleanup();
+          }
         }, 15_000);
         heartbeat.unref();
 
-        req.on('close', () => {
-          clearInterval(heartbeat);
-          unsubscribe();
-        });
+        req.on('close', cleanup);
+        res.on('close', cleanup);
+        res.on('error', cleanup);
       } catch (err) {
         if (handleKnownWorkspaceError(err, req, res)) return;
         next(err);

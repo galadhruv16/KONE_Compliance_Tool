@@ -20,7 +20,7 @@ _LEGEND_STOP_LINE_RE = re.compile(
     r"machine\s+room\s+(?:plan|layout|door)|headroom\s*&?\s*pit|buffer\s+compressed|"
     r"forces?\s+on\s+pit|guide\s+rail|floor\s*chart|floor\s*n[o0]\b|view\s+from\s+landing|"
     r"for\s+landing\s+call|description\s+of\s+items|plan\s+for\s+hook|terrace\s+plan|"
-    r"for\s+elevator\(?s\)?|car\s+interior\s+drawing|cop\s+drawing|car\s+operating\s+panel)",
+    r"for\s+elevator\(?s\)?|car\s+interior\s+drawing|cop\s+drawing|car\s+operating\s+panel|equipment\s*numb)",
     re.IGNORECASE,
 )
 
@@ -86,7 +86,7 @@ _ABBREV_HEADER_RE = re.compile(
     re.IGNORECASE,
 )
 _ABBREV_LEGEND_LINE_RE = re.compile(
-    r"^\s*(?:WW|WD|BB|DD|D0|DBG|LL|HH|LR|HR|CH|CL|PH|SH|H|COP)\s*[-–:]?\s*(?:SHAFT|CAR|DOOR|DISTANCE|CENTRE|CENTER|PIT|HEADROOM|TRAVEL|STRUCTURAL|OPERATING)\b",
+    r"^\s*(?:WW|WD|BB|DD|D0|DBG|LL|HH|LR|HR|CH|CL|PH|SH|H)\s*[-–:]?\s*(?:SHAFT|CAR|DOOR|DISTANCE|CENTRE|CENTER|PIT|HEADROOM|TRAVEL|STRUCTURAL|OPERATING)\b",
     re.IGNORECASE,
 )
 
@@ -103,7 +103,8 @@ def sanitize_legend_text(text: str) -> str:
         stripped = line.strip()
         low = stripped.lower()
         if in_abbrev:
-            if not stripped or _LEGEND_STOP_LINE_RE.search(low) or abbrev_chars > 2600:
+            is_abbrev_def_line = bool(re.match(r"^[A-Z0-9]{1,4}\s*[-–:=]\s*\S", stripped, re.IGNORECASE))
+            if not stripped or (not is_abbrev_def_line and _LEGEND_STOP_LINE_RE.search(low)) or abbrev_chars > 2600:
                 in_abbrev = False
             else:
                 abbrev_chars += len(stripped) + 1

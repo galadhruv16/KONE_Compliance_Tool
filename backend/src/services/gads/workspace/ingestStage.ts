@@ -20,6 +20,13 @@ import { computeTriageSummary } from './summaries.js';
 
 const HIRES_PREVIEW_DIM_PX = 2600;
 
+export interface UploadProgressRange {
+  startPct: number;
+  endPct: number;
+  manageStart?: boolean;
+  manageComplete?: boolean;
+}
+
 export async function saveSlotPdfStage(
   fsOps: WorkspaceFilesystem,
   getProject: (projectId: string) => Promise<GadProjectWorkspace | null>,
@@ -27,8 +34,13 @@ export async function saveSlotPdfStage(
   slot: GadPdfSlot,
   file: { originalName: string; buffer?: Buffer; filePath?: string; sizeBytes?: number },
   inspector: PdfInventoryInspector,
-  progressTracker?: GadProgressTracker
+  progressTracker?: GadProgressTracker,
+  progressRange?: UploadProgressRange
 ): Promise<GadProjectWorkspace> {
+  const startPct = progressRange?.startPct ?? 5;
+  const endPct = progressRange?.endPct ?? 95;
+  const manageStart = progressRange?.manageStart ?? true;
+  const manageComplete = progressRange?.manageComplete ?? true;
   const projectDir = fsOps.resolveProjectDir(projectId);
   const workspace = await getProject(projectId);
   if (!workspace) {
@@ -68,17 +80,25 @@ export async function saveSlotPdfStage(
       await fs.writeFile(tmpPdfPath, file.buffer);
     }
     const slotLabel = slot === 'slPdf' ? 'Supply-Line PDF' : 'Customer-Approved PDF';
-    progressTracker?.start(
-      projectId,
-      'UPLOAD_INSPECT',
-      1,
-      `Inspecting ${slotLabel}...`,
-      'INSPECT_PAGE'
-    );
+    if (manageStart) {
+      progressTracker?.start(
+        projectId,
+        'UPLOAD_INSPECT',
+        1,
+        `Inspecting ${slotLabel}...`,
+        'INSPECT_PAGE'
+      );
+    } else {
+      progressTracker?.update(projectId, {
+        phase: 'INSPECT_PAGE',
+        percent: startPct,
+        message: `Inspecting ${slotLabel}...`,
+      });
+    }
     const inspection = await inspector.inspectAndRender(tmpPdfPath, tmpThumbsDir, (evt) => {
       progressTracker?.update(projectId, {
         phase: evt.phase,
-        percent: mapRangePercent(evt.current, evt.total, 5, 95),
+        percent: mapRangePercent(evt.current, evt.total, startPct, endPct),
         current: evt.current,
         total: evt.total,
         message: `${slotLabel}: ${evt.message}`,
@@ -137,10 +157,18 @@ export async function saveSlotPdfStage(
     workspace.updatedAt = now;
 
     await fsOps.writeJsonAtomic(fsOps.getMetadataPath(projectDir), workspace);
-    progressTracker?.complete(
-      projectId,
-      `Uploaded ${slotLabel} (${inspection.pageCount} page${inspection.pageCount === 1 ? '' : 's'}).`
-    );
+    if (manageComplete) {
+      progressTracker?.complete(
+        projectId,
+        `Uploaded ${slotLabel} (${inspection.pageCount} page${inspection.pageCount === 1 ? '' : 's'}).`
+      );
+    } else {
+      progressTracker?.update(projectId, {
+        phase: 'INSPECT_PAGE',
+        percent: endPct,
+        message: `Uploaded ${slotLabel} (${inspection.pageCount} page${inspection.pageCount === 1 ? '' : 's'}).`,
+      });
+    }
     return workspace;
   } catch (err) {
     progressTracker?.fail(
@@ -388,6 +416,11 @@ export async function updatePageTriageOverrideStage(
     delete workspace.extractionSummary;
     delete workspace.redlineSummary;
     workspace.stage = 'TRIAGED';
+    workspace.findingCounts = {
+      supplyLineImpact: 0,
+      localConstructionOnly: 0,
+      requiresReview: 0,
+    };
   }
   workspace.ms2Verdict = 'PENDING';
   workspace.updatedAt = now;

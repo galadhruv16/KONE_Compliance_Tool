@@ -131,7 +131,7 @@ def scan_gsheets_only(spec_path: Path) -> Dict[str, Any]:
         g_pages: List[Dict[str, Any]] = []
         sap_lift_votes: Dict[str, Dict[str, int]] = {}
         all_saps: Set[str] = set()
-        cached_non_shx: List[Tuple[int, int, float, np.ndarray, List[str], List[str], str, Optional[str], Optional[str], str]] = []
+        cached_non_shx: List[Tuple[int, int, float, List[str], List[str], Optional[str], Optional[str], str]] = []
 
         def record_sap_vote(sap_id: str, lift_id: str, weight: int) -> None:
             canon = lift_canonical_key(lift_id)["display"]
@@ -350,6 +350,7 @@ def scan_gsheets_only(spec_path: Path) -> Dict[str, Any]:
                             "NATIVE_AND_SHX",
                         )
                     )
+                    cached_non_shx.clear()
                 continue
 
             engine = get_ocr()
@@ -404,19 +405,30 @@ def scan_gsheets_only(spec_path: Path) -> Dict[str, Any]:
                         source_method,
                     )
                 )
-            else:
+                cached_non_shx.clear()
+            elif not g_pages:
                 cached_non_shx.append(
-                    (pg_num, rot_deg, skew_deg, bgr_norm, tb_lines, top_lines, "\n".join(all_lines), sheet_code, drawing_no, source_method)
+                    (pg_num, rot_deg, skew_deg, tb_lines, top_lines, sheet_code, drawing_no, source_method)
                 )
 
         # Pass B: fallback mid-crop scan ONLY if Pass A found 0 G-sheet pages
         if not g_pages and cached_non_shx:
             engine = get_ocr()
-            for pg_num, rot_deg, skew_deg, bgr_norm, tb_lines, top_lines, all_joined, sheet_code, drawing_no, source_method in cached_non_shx:
+            total_fallback = max(1, len(cached_non_shx))
+            for fb_idx, (pg_num, rot_deg, skew_deg, tb_lines, top_lines, sheet_code, drawing_no, source_method) in enumerate(cached_non_shx):
+                emit_progress(
+                    "GSHEET_PROBE_FALLBACK",
+                    fb_idx + 1,
+                    total_fallback,
+                    f"Deep-scanning page {pg_num} ({fb_idx + 1} of {total_fallback}) for G-Sheet...",
+                    page_number=pg_num,
+                )
+                page = doc.load_page(pg_num - 1)
+                bgr_norm = render_page_bgr(page, max_dim=1800, max_scale=2.2, rotation_deg=rot_deg, skew_deg=skew_deg)
                 mid_lines = ocr_crop(engine, crop_norm_box(bgr_norm, (0.03, 0.22, 0.96, 0.92), 1400))
                 mid_joined = "\n".join(mid_lines)
-                if _is_gsheet_probe_match(sheet_code, "\n".join(tb_lines), f"{'\n'.join(top_lines)}\n{mid_joined}"):
-                    page = doc.load_page(pg_num - 1)
+                top_and_mid = "\n".join(top_lines + mid_lines)
+                if _is_gsheet_probe_match(sheet_code, "\n".join(tb_lines), top_and_mid):
                     g_pages.append(
                         parse_matched_gsheet(
                             pg_num,
@@ -445,9 +457,14 @@ def scan_gsheets_only(spec_path: Path) -> Dict[str, Any]:
                 key=lambda kv: (kv[1] + (2 if "-" in kv[0] else 0), "-" in kv[0], len(kv[0]), kv[0]),
             )[0]
             sap_to_lift[sap] = best_lift
-            canonical_key_map[lift_canonical_key(best_lift)["compactKey"]] = best_lift
+            best_info = lift_canonical_key(best_lift)
+            canonical_key_map[best_info["compactKey"]] = best_lift
             for variant in counts.keys():
-                canonical_key_map[lift_canonical_key(variant)["compactKey"]] = best_lift
+                v_info = lift_canonical_key(variant)
+                if v_info["compactKey"] == best_info["compactKey"] or (
+                    best_info["coreKey"] and v_info["coreKey"] == best_info["coreKey"]
+                ):
+                    canonical_key_map[v_info["compactKey"]] = best_lift
 
         def _reg(raw_lift: str) -> None:
             info = lift_canonical_key(raw_lift)
@@ -820,9 +837,14 @@ def discover_pages(spec_path: Path) -> Dict[str, Any]:
                 key=lambda kv: (kv[1] + (2 if "-" in kv[0] else 0), "-" in kv[0], len(kv[0]), kv[0]),
             )[0]
             sap_to_lift_alias[sap] = best_lift
-            canonical_key_map[lift_canonical_key(best_lift)["compactKey"]] = best_lift
+            best_info = lift_canonical_key(best_lift)
+            canonical_key_map[best_info["compactKey"]] = best_lift
             for variant in counts.keys():
-                canonical_key_map[lift_canonical_key(variant)["compactKey"]] = best_lift
+                v_info = lift_canonical_key(variant)
+                if v_info["compactKey"] == best_info["compactKey"] or (
+                    best_info["coreKey"] and v_info["coreKey"] == best_info["coreKey"]
+                ):
+                    canonical_key_map[v_info["compactKey"]] = best_lift
 
         def _register_canon_choice(raw_lift: str) -> None:
             info = lift_canonical_key(raw_lift)
@@ -890,6 +912,7 @@ def discover_pages(spec_path: Path) -> Dict[str, Any]:
         alias_to_canonical: Dict[str, str] = {}
         confirmed_compact_map: Dict[str, str] = {}
         confirmed_core_buckets: Dict[str, List[str]] = {}
+        # Pass A over confirmed_roster: collect canonical IDs, core buckets, and SAP bindings first
         for entry in confirmed_roster:
             canon_id = str(entry.get("canonicalId") or "").strip().upper()
             if not canon_id:
@@ -903,29 +926,47 @@ def discover_pages(spec_path: Path) -> Dict[str, Any]:
                 bucket = confirmed_core_buckets.setdefault(c_info["coreKey"], [])
                 if canon_id not in bucket:
                     bucket.append(canon_id)
-            decl = entry.get("declaredName")
-            if decl:
-                d_str = str(decl).strip().upper()
-                alias_to_canonical[d_str] = canon_id
-                d_info = lift_canonical_key(d_str)
-                if d_info["compactKey"] and d_info["compactKey"] not in confirmed_compact_map:
-                    confirmed_compact_map[d_info["compactKey"]] = canon_id
-            for al in entry.get("aliases") or []:
-                al_str = str(al).strip().upper()
-                if al_str:
-                    alias_to_canonical[al_str] = canon_id
-                    al_info = lift_canonical_key(al_str)
-                    if al_info["compactKey"] and al_info["compactKey"] not in confirmed_compact_map:
-                        confirmed_compact_map[al_info["compactKey"]] = canon_id
             for sap in entry.get("sapNumbers") or []:
                 sap_str = str(sap).strip()
                 if sap_str:
                     sap_to_lift_alias[sap_str] = canon_id
 
+        ambiguous_core_keys: Set[str] = {
+            ck for ck, lst in confirmed_core_buckets.items() if len(lst) > 1
+        }
         # Only map coreKey -> canonicalId when STRICTLY 1 confirmed elevator shares that coreKey
         unambiguous_core_map: Dict[str, str] = {
             ck: lst[0] for ck, lst in confirmed_core_buckets.items() if len(lst) == 1
         }
+
+        # Pass B over confirmed_roster: register declaredName and aliases while skipping ambiguous bare coreKeys
+        for entry in confirmed_roster:
+            canon_id = str(entry.get("canonicalId") or "").strip().upper()
+            if not canon_id:
+                continue
+            c_ck = lift_canonical_key(canon_id)["compactKey"]
+            decl = entry.get("declaredName")
+            if decl:
+                d_str = str(decl).strip().upper()
+                d_info = lift_canonical_key(d_str)
+                d_ck = d_info["compactKey"]
+                if not (d_ck in ambiguous_core_keys and d_ck != c_ck):
+                    if d_str not in alias_to_canonical:
+                        alias_to_canonical[d_str] = canon_id
+                    if d_ck and d_ck not in confirmed_compact_map:
+                        confirmed_compact_map[d_ck] = canon_id
+            for al in entry.get("aliases") or []:
+                al_str = str(al).strip().upper()
+                if not al_str:
+                    continue
+                al_info = lift_canonical_key(al_str)
+                al_ck = al_info["compactKey"]
+                if al_ck in ambiguous_core_keys and al_ck != c_ck:
+                    continue
+                if al_str not in alias_to_canonical:
+                    alias_to_canonical[al_str] = canon_id
+                if al_ck and al_ck not in confirmed_compact_map:
+                    confirmed_compact_map[al_ck] = canon_id
 
         def _resolve_confirmed_token(raw_tok: str) -> Optional[str]:
             if not raw_tok:
@@ -945,7 +986,7 @@ def discover_pages(spec_path: Path) -> Dict[str, Any]:
             return None
 
         if confirmed_canonicals:
-            project_lift_vocab = set(confirmed_canonicals)
+            project_lift_vocab = set(confirmed_canonicals) | set(alias_to_canonical.keys())
         else:
             if len(project_lift_vocab) == 1:
                 only_lift = next(iter(project_lift_vocab))

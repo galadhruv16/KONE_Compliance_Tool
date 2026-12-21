@@ -87,7 +87,12 @@ export const GadResultsPage: React.FC<GadResultsPageProps> = ({
           )}
           <button
             type="button"
-            style={styles.primaryBtn}
+            disabled={!hasLockedMapping || isComparing}
+            style={{
+              ...styles.primaryBtn,
+              opacity: !hasLockedMapping || isComparing ? 0.55 : 1,
+              cursor: !hasLockedMapping || isComparing ? 'not-allowed' : 'pointer',
+            }}
             onClick={() => onNavigateStep('processing', { search: '?rerun=1' })}
           >
             Re-Run Analysis

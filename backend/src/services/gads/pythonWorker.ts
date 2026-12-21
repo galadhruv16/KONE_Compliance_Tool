@@ -16,10 +16,10 @@ export interface PythonWorkerProgressEvent {
   sheetCode?: string;
 }
 
-function sanitizeWorkerText(raw: string): string {
+export function sanitizeWorkerText(raw: string): string {
   return raw
-    .replace(/[A-Za-z]:\\[^\s"'|]+/g, '<path>')
-    .replace(/\/(?:Users|home|tmp|var|opt|app)[^\s"'|]+/g, '<path>')
+    .replace(/[A-Za-z]:[\\/][^\s"'|]+/g, '<path>')
+    .replace(/\/(?:Users|home|tmp|var|opt|app|workspace)[^\s"'|]+/g, '<path>')
     .trim();
 }
 
@@ -64,7 +64,8 @@ export async function runPythonWorkerJson<T extends { ok: boolean; code?: string
   scriptPath: string,
   args: string[],
   timeoutMs = 120_000,
-  onProgress?: (event: PythonWorkerProgressEvent) => void
+  onProgress?: (event: PythonWorkerProgressEvent) => void,
+  idleTimeoutMs?: number
 ): Promise<T> {
   const pythonExe = await resolvePythonExecutable();
 
@@ -95,13 +96,52 @@ export async function runPythonWorkerJson<T extends { ok: boolean; code?: string
     let timedOut = false;
     let tooLarge = false;
     let sigkillTimer: NodeJS.Timeout | null = null;
+    let idleHandle: NodeJS.Timeout | null = null;
+    const useIdleTimeout =
+      typeof idleTimeoutMs === 'number' && Number.isFinite(idleTimeoutMs) && idleTimeoutMs > 0;
 
     const cleanupTimers = () => {
       clearTimeout(timeoutHandle);
+      if (idleHandle) {
+        clearTimeout(idleHandle);
+        idleHandle = null;
+      }
       if (sigkillTimer) {
         clearTimeout(sigkillTimer);
         sigkillTimer = null;
       }
+    };
+
+    const terminateChild = () => {
+      try {
+        child.kill('SIGTERM');
+      } catch {
+        // Ignore if already exited
+      }
+      if (!sigkillTimer) {
+        sigkillTimer = setTimeout(() => {
+          try {
+            if (child.exitCode === null && child.signalCode === null) {
+              child.kill('SIGKILL');
+            }
+          } catch {
+            // Ignore if already exited
+          }
+        }, 1500);
+        sigkillTimer.unref();
+      }
+    };
+
+    const resetIdleTimer = () => {
+      if (!useIdleTimeout || settled || timedOut || tooLarge) return;
+      if (idleHandle) {
+        clearTimeout(idleHandle);
+      }
+      idleHandle = setTimeout(() => {
+        if (settled) return;
+        timedOut = true;
+        terminateChild();
+      }, idleTimeoutMs);
     };
 
     const fail = (err: PythonWorkerError) => {
@@ -125,7 +165,16 @@ export async function runPythonWorkerJson<T extends { ok: boolean; code?: string
         const jsonPart = line.slice(PROGRESS_PREFIX.length);
         try {
           const parsed = JSON.parse(jsonPart) as PythonWorkerProgressEvent;
-          if (parsed && typeof parsed.phase === 'string' && typeof parsed.message === 'string') {
+          if (
+            parsed &&
+            typeof parsed.phase === 'string' &&
+            typeof parsed.message === 'string' &&
+            typeof parsed.current === 'number' &&
+            Number.isFinite(parsed.current) &&
+            typeof parsed.total === 'number' &&
+            Number.isFinite(parsed.total)
+          ) {
+            resetIdleTimer();
             onProgress?.(parsed);
           }
         } catch {
@@ -139,33 +188,16 @@ export async function runPythonWorkerJson<T extends { ok: boolean; code?: string
     const timeoutHandle = setTimeout(() => {
       if (settled) return;
       timedOut = true;
-      try {
-        child.kill('SIGTERM');
-      } catch {
-        // Ignore if already exited
-      }
-      sigkillTimer = setTimeout(() => {
-        try {
-          if (child.exitCode === null && child.signalCode === null) {
-            child.kill('SIGKILL');
-          }
-        } catch {
-          // Ignore if already exited
-        }
-      }, 1500);
-      sigkillTimer.unref();
+      terminateChild();
     }, timeoutMs);
+    resetIdleTimer();
 
     child.stdout.on('data', (chunk: Buffer) => {
       stdoutBytes += chunk.length;
       if (stdoutBytes > MAX_STDOUT_BYTES) {
         if (!tooLarge) {
           tooLarge = true;
-          try {
-            child.kill('SIGTERM');
-          } catch {
-            // Ignore
-          }
+          terminateChild();
         }
         return;
       }

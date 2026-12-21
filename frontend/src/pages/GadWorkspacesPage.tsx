@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { AppHeader } from '../components/common/AppHeader.js';
 import { MS2_BADGE_MAP, STAGE_LABELS } from '../constants/gadLabels.js';
-import { createGadProject, deleteGadProject, listGadProjects } from '../services/gadApi.js';
+import { deleteGadProject, listGadProjects } from '../services/gadApi.js';
 import type { GadProjectWorkspace } from '../types/gad.js';
 import { formatDate } from '../utils/formatters.js';
 
@@ -19,13 +19,6 @@ export const GadWorkspacesPage: React.FC<GadWorkspacesPageProps> = ({
   const [projects, setProjects] = useState<GadProjectWorkspace[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
-
-  const [isCreating, setIsCreating] = useState(false);
-  const [projectName, setProjectName] = useState('');
-  const [towerOrScope, setTowerOrScope] = useState('');
-  const [referenceNo, setReferenceNo] = useState('');
-  const [formError, setFormError] = useState<string | null>(null);
-  const [isSubmitting, setIsSubmitting] = useState(false);
 
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
@@ -56,36 +49,6 @@ export const GadWorkspacesPage: React.FC<GadWorkspacesPageProps> = ({
   useEffect(() => {
     void loadProjects();
   }, []);
-
-  const handleCreateSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const trimmedName = projectName.trim();
-    if (trimmedName.length < 2) {
-      setFormError('Please enter a project name (at least 2 characters).');
-      return;
-    }
-
-    setIsSubmitting(true);
-    setFormError(null);
-    try {
-      const created = await createGadProject({
-        projectName: trimmedName,
-        towerOrScope: towerOrScope.trim(),
-        referenceNo: referenceNo.trim(),
-      });
-      if (!mountedRef.current) return;
-      setProjectName('');
-      setTowerOrScope('');
-      setReferenceNo('');
-      setIsCreating(false);
-      onOpenProject(created.projectId);
-    } catch (err) {
-      if (!mountedRef.current) return;
-      setFormError(err instanceof Error ? err.message : 'Could not create project workspace.');
-    } finally {
-      if (mountedRef.current) setIsSubmitting(false);
-    }
-  };
 
   const handleConfirmDelete = async (projectId: string) => {
     setDeletingId(projectId);
@@ -140,88 +103,6 @@ export const GadWorkspacesPage: React.FC<GadWorkspacesPageProps> = ({
             </div>
           )}
 
-          {isCreating && (
-            <form onSubmit={handleCreateSubmit} style={styles.createCard}>
-              <div style={styles.createHeader}>
-                <h2 style={styles.createTitle}>Create New GAD Project</h2>
-                <p style={styles.createDesc}>
-                  Starts a fresh isolated workspace where you can upload your compiled Supply-Line and Customer-Approved PDFs.
-                </p>
-              </div>
-
-              <div style={styles.formGrid}>
-                <div style={styles.fieldGroup}>
-                  <label htmlFor="gad-project-name" style={styles.label}>
-                    Project Name *
-                  </label>
-                  <input
-                    id="gad-project-name"
-                    type="text"
-                    value={projectName}
-                    onChange={(e) => setProjectName(e.target.value)}
-                    placeholder="e.g., Godrej Reserve - Tower 3"
-                    style={styles.input}
-                    autoFocus
-                  />
-                </div>
-
-                <div style={styles.fieldGroup}>
-                  <label htmlFor="gad-project-scope" style={styles.label}>
-                    Tower / Lift Group (Optional)
-                  </label>
-                  <input
-                    id="gad-project-scope"
-                    type="text"
-                    value={towerOrScope}
-                    onChange={(e) => setTowerOrScope(e.target.value)}
-                    placeholder="e.g., PE1-PE6, FE01"
-                    style={styles.input}
-                  />
-                </div>
-
-                <div style={styles.fieldGroup}>
-                  <label htmlFor="gad-project-ref" style={styles.label}>
-                    Order / Reference No. (Optional)
-                  </label>
-                  <input
-                    id="gad-project-ref"
-                    type="text"
-                    value={referenceNo}
-                    onChange={(e) => setReferenceNo(e.target.value)}
-                    placeholder="e.g., T-0009440925"
-                    style={styles.input}
-                  />
-                </div>
-              </div>
-
-              {formError && <p style={styles.formError}>{formError}</p>}
-
-              <div style={styles.formActions}>
-                <button
-                  type="button"
-                  style={styles.cancelBtn}
-                  onClick={() => {
-                    setIsCreating(false);
-                    setFormError(null);
-                  }}
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={isSubmitting}
-                  style={{
-                    ...styles.createSubmitBtn,
-                    opacity: isSubmitting ? 0.7 : 1,
-                    cursor: isSubmitting ? 'wait' : 'pointer',
-                  }}
-                >
-                  {isSubmitting ? 'Creating...' : 'Create Workspace'}
-                </button>
-              </div>
-            </form>
-          )}
-
           {isLoading ? (
             <div style={styles.emptyCard}>
               <p style={styles.emptyText}>Loading project workspaces...</p>
@@ -244,15 +125,13 @@ export const GadWorkspacesPage: React.FC<GadWorkspacesPageProps> = ({
               <p style={styles.emptyText}>
                 Create a project workspace to upload your Supply-Line VariPDM PDF and Customer-Approved PDF.
               </p>
-              {!isCreating && (
-                <button
-                  type="button"
-                  style={styles.createSubmitBtn}
-                  onClick={onNewProject}
-                >
-                  + Create First Project
-                </button>
-              )}
+              <button
+                type="button"
+                style={styles.createSubmitBtn}
+                onClick={onNewProject}
+              >
+                + Create First Project
+              </button>
             </div>
           ) : (
             <div style={styles.projectList}>
@@ -420,74 +299,6 @@ const styles: Record<string, React.CSSProperties> = {
     fontSize: '12px',
     fontWeight: 600,
     padding: '4px 12px',
-    borderRadius: '6px',
-    cursor: 'pointer',
-  },
-  createCard: {
-    backgroundColor: '#FFFFFF',
-    border: '1px solid #DBEAFE',
-    borderRadius: '12px',
-    padding: '24px',
-    marginBottom: '24px',
-    boxShadow: '0 4px 12px rgba(0, 85, 212, 0.06)',
-  },
-  createHeader: {
-    marginBottom: '18px',
-  },
-  createTitle: {
-    fontSize: '17px',
-    fontWeight: 700,
-    color: '#0F172A',
-    margin: '0 0 4px 0',
-  },
-  createDesc: {
-    fontSize: '13px',
-    color: '#64748B',
-    margin: 0,
-  },
-  formGrid: {
-    display: 'grid',
-    gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))',
-    gap: '16px',
-    marginBottom: '16px',
-  },
-  fieldGroup: {
-    display: 'flex',
-    flexDirection: 'column',
-    gap: '6px',
-  },
-  label: {
-    fontSize: '12px',
-    fontWeight: 600,
-    color: '#334155',
-  },
-  input: {
-    height: '38px',
-    padding: '0 12px',
-    borderRadius: '8px',
-    border: '1px solid #CBD5E1',
-    fontSize: '13px',
-    color: '#0F172A',
-    backgroundColor: '#FFFFFF',
-    outline: 'none',
-  },
-  formError: {
-    fontSize: '12px',
-    color: '#DC2626',
-    margin: '0 0 12px 0',
-  },
-  formActions: {
-    display: 'flex',
-    justifyContent: 'flex-end',
-    gap: '10px',
-  },
-  cancelBtn: {
-    backgroundColor: '#F8FAFC',
-    border: '1px solid #CBD5E1',
-    color: '#334155',
-    fontSize: '13px',
-    fontWeight: 600,
-    padding: '8px 16px',
     borderRadius: '6px',
     cursor: 'pointer',
   },

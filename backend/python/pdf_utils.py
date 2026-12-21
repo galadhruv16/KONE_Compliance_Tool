@@ -152,27 +152,30 @@ _OCR_SLIP_GENERAL_ZERO_PAT = re.compile(
     re.IGNORECASE,
 )
 _OCR_SLIP_ZERO_I_PAT = re.compile(
-    r"(\b(?:[A-Z]{1,3}\d{0,2}-)?(?:PE|PL|FL|FE|SL|SE|GL|TE|HL|CL|RL|BL|EL|AL)0)[Il](\b)"
+    r"(\b(?:[A-Z]{1,3}\d{0,2}-)?(?:PE|PL|FL|FE|SL|SE|GL|TE|HL|CL|RL|BL|EL|AL)0)[Il](\b)",
+    re.IGNORECASE,
 )
 _HYPHEN_SPACE_PAT = re.compile(
-    r"\b([A-Z]{1,3}\d{0,2})\s*-\s*([A-Z]{1,4}\s*0?\d{1,2})\b",
+    r"\b([A-Z]{1,4}\d{0,2})\s*-\s*([A-Z]{0,4}\s*0?\d{1,2})\b",
     re.IGNORECASE,
 )
 _KNOWN_LIFT_CODES = ("PE", "PL", "FL", "FE", "SL", "SE", "GL", "TE", "HL", "CL", "RL", "BL", "EL", "AL")
 _CODE_DIGIT_SPACE_PAT = re.compile(
-    rf"(?<![A-Za-z])({'|'.join(_KNOWN_LIFT_CODES)}) (0?\d{{1,2}})(?![A-Za-z0-9])",
+    rf"(?<![A-Za-z])({'|'.join(_KNOWN_LIFT_CODES)})\s+(0?\d{{1,2}})(?![A-Za-z0-9])",
     re.IGNORECASE,
 )
 _TOWER_CODE_SPACE_PAT = re.compile(
-    rf"\b([A-Z]{{1,3}}\d{{0,2}}) ({'|'.join(_KNOWN_LIFT_CODES)})(0?\d{{1,2}})(?![A-Za-z0-9])"
+    rf"\b([A-Z]{{1,3}}\d{{0,2}})\s+({'|'.join(_KNOWN_LIFT_CODES)})(0?\d{{1,2}})(?![A-Za-z0-9])",
+    re.IGNORECASE,
 )
 _NON_TOWER_SPACE_WORDS = frozenset({
     "OF", "IN", "ON", "TO", "AT", "BY", "AS", "IS", "OR", "NO", "AN", "IF",
     "FOR", "AND", "THE", "SEE", "PER", "REF", "VIA", "ALL", "HAS", "ARE", "NOT",
     "UP", "DO", "GO", "SO", "MY", "ME", "WE", "US", "IT", "BE", "HE",
 })
+_UNHYPH_BARE_THREE_LETTER = frozenset({"SHL"})
 _CANON_FULL_RE = re.compile(
-    r"^([A-Z]{1,3}\d{0,2})-([A-Z]{1,4}?)0*(\d+)$"
+    r"^([A-Z]{1,4}\d{0,2})-([A-Z]{0,4}?)0*(\d+)$"
 )
 _CANON_UNHYPH_RE = re.compile(
     rf"^([A-Z])({'|'.join(_KNOWN_LIFT_CODES)})0*(\d+)$"
@@ -241,7 +244,7 @@ def lift_canonical_key(raw: str) -> Dict[str, Any]:
             core_key = f"{core_type}{number_int}" if core_type else f"{number_int}"
     else:
         m_unhyph = _CANON_UNHYPH_RE.match(no_sep)
-        if m_unhyph:
+        if m_unhyph and (m_unhyph.group(1) + m_unhyph.group(2)) not in _UNHYPH_BARE_THREE_LETTER:
             prefix = m_unhyph.group(1)
             core_type = m_unhyph.group(2)
             number_int = int(m_unhyph.group(3))
@@ -353,7 +356,7 @@ def expand_lift_token_or_range(raw_text: str, from_equipment_field: bool = False
         # Collapse single space inside known 2-letter lift codes without touching "FLOOR 1" / "FLR 1"
         cleaned = _CODE_DIGIT_SPACE_PAT.sub(r"\1\2", cleaned)
         cleaned = _TOWER_CODE_SPACE_PAT.sub(
-            lambda m: m.group(0) if m.group(1) in _NON_TOWER_SPACE_WORDS else f"{m.group(1)}-{m.group(2)}{m.group(3)}",
+            lambda m: m.group(0) if m.group(1).upper() in _NON_TOWER_SPACE_WORDS else f"{m.group(1)}-{m.group(2)}{m.group(3)}",
             cleaned,
         )
     found: List[str] = []
@@ -393,6 +396,8 @@ def expand_lift_token_or_range(raw_text: str, from_equipment_field: bool = False
             continue
         start_n = int(num_left_str)
         end_n = int(num_right_str)
+        if start_n == 0:
+            continue
         if 1 <= (end_n - start_n) <= 24:
             pad_len = max(len(num_left_str), len(num_right_str))
             for n in range(start_n, end_n + 1):
@@ -474,6 +479,9 @@ def extract_slot_lift_ids(raw_text: str) -> List[str]:
         up = tok.strip().upper()
         if not up or up in existing_upper or up in prefixed_suffixes or up in prefixed_towers:
             return
+        m_tail_num = re.search(r"(\d+)$", up.split("-")[-1])
+        if m_tail_num and int(m_tail_num.group(1)) == 0:
+            return
         if "-" not in up and any(
             item.endswith("-" + up) or item.startswith(up + "-") for item in existing_upper
         ):
@@ -487,6 +495,8 @@ def extract_slot_lift_ids(raw_text: str) -> List[str]:
             continue
         start_n = int(m.group(2))
         end_n = int(m.group(3))
+        if start_n == 0:
+            continue
         pad_len = max(len(m.group(2)), len(m.group(3)))
         if 0 < end_n - start_n <= 20:
             for n in range(start_n, end_n + 1):

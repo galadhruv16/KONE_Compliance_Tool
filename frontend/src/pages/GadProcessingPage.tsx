@@ -36,7 +36,28 @@ export const GadProcessingPage: React.FC<GadProcessingPageProps> = ({
   onSwitchMode,
 }) => {
   const autoTriggeredRef = useRef(false);
-  const { progress, elapsedSeconds } = useGadLiveProgress(project.projectId, isAnalyzing);
+  const mountedRef = useRef(true);
+  const redirectTimerRef = useRef<number | null>(null);
+  const { progress, elapsedSeconds } = useGadLiveProgress(
+    project.projectId,
+    isAnalyzing,
+    ['EXTRACT_AND_COMPARE']
+  );
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (redirectTimerRef.current !== null) {
+        window.clearTimeout(redirectTimerRef.current);
+        redirectTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    autoTriggeredRef.current = false;
+  }, [project.projectId, rerunRequested]);
 
   const shouldAutoStart =
     hasLockedMapping && (rerunRequested || !hasResults || project.stage === 'MAPPED' || project.stage === 'EXTRACTED' || project.stage === 'REDLINES_HUNTED');
@@ -47,9 +68,14 @@ export const GadProcessingPage: React.FC<GadProcessingPageProps> = ({
     activeAnalyzeRequests.add(key);
     try {
       const res = await onRunAnalyze();
-      if (res) {
-        window.setTimeout(() => {
-          onNavigateStep('results', { replace: true });
+      if (res && mountedRef.current) {
+        if (redirectTimerRef.current !== null) {
+          window.clearTimeout(redirectTimerRef.current);
+        }
+        redirectTimerRef.current = window.setTimeout(() => {
+          if (mountedRef.current) {
+            onNavigateStep('results', { replace: true });
+          }
         }, 550);
       }
     } finally {
@@ -61,7 +87,7 @@ export const GadProcessingPage: React.FC<GadProcessingPageProps> = ({
     if (!shouldAutoStart || autoTriggeredRef.current || analyzeError) return;
     autoTriggeredRef.current = true;
     void triggerOnce();
-  }, [project.projectId, shouldAutoStart]);
+  }, [project.projectId, rerunRequested, shouldAutoStart, analyzeError]);
 
   const phases = useMemo<GadProgressPhaseItem[]>(() => {
     const pct = progress?.status === 'COMPLETED' ? 100 : (progress?.percent ?? 0);
@@ -148,7 +174,12 @@ export const GadProcessingPage: React.FC<GadProcessingPageProps> = ({
             <div style={styles.btnRow}>
               <button
                 type="button"
-                style={styles.secondaryBtn}
+                disabled={isAnalyzing}
+                style={{
+                  ...styles.secondaryBtn,
+                  opacity: isAnalyzing ? 0.6 : 1,
+                  cursor: isAnalyzing ? 'not-allowed' : 'pointer',
+                }}
                 onClick={() => void triggerOnce()}
               >
                 Re-Run Analysis

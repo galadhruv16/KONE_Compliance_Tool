@@ -1,3 +1,5 @@
+import { sanitizeWorkerText } from '../pythonWorker.js';
+
 export type GadProgressStatus = 'IDLE' | 'RUNNING' | 'COMPLETED' | 'FAILED';
 
 export type GadProgressOperation =
@@ -77,7 +79,8 @@ export class GadProgressTracker {
     }
   ): GadProgressEvent {
     const prev = this.getSnapshot(projectId);
-    const boundedRaw = Math.max(0, Math.min(99, Math.round(patch.percent)));
+    const rawPct = Number.isFinite(patch.percent) ? patch.percent : prev.percent;
+    const boundedRaw = Math.max(0, Math.min(99, Math.round(rawPct)));
     const nextPercent =
       prev.status === 'RUNNING' ? Math.max(prev.percent, boundedRaw) : boundedRaw;
     const evt: GadProgressEvent = {
@@ -117,17 +120,23 @@ export class GadProgressTracker {
 
   fail(projectId: string, code: string, message: string): GadProgressEvent {
     const prev = this.getSnapshot(projectId);
+    const safeMessage = sanitizeWorkerText(message) || 'Operation failed.';
     const evt: GadProgressEvent = {
       ...prev,
       projectId,
       status: 'FAILED',
       phase: 'ERROR',
-      message,
-      error: { code, message },
+      message: safeMessage,
+      error: { code, message: safeMessage },
       updatedAt: new Date().toISOString(),
     };
     this.emit(projectId, evt);
     return evt;
+  }
+
+  delete(projectId: string): void {
+    this.snapshots.delete(projectId);
+    this.listeners.delete(projectId);
   }
 
   getSnapshot(projectId: string): GadProgressEvent {
@@ -170,7 +179,8 @@ export function mapRangePercent(
   startPct: number,
   endPct: number
 ): number {
-  const safeTotal = Math.max(1, total);
-  const ratio = Math.max(0, Math.min(1, current / safeTotal));
+  const safeCurrent = Number.isFinite(current) ? current : 0;
+  const safeTotal = Number.isFinite(total) ? Math.max(1, total) : 1;
+  const ratio = Math.max(0, Math.min(1, safeCurrent / safeTotal));
   return startPct + ratio * (endPct - startPct);
 }

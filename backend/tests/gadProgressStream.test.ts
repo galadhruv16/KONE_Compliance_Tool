@@ -10,9 +10,12 @@ import { createGadWorkspacesRouter } from '../src/routes/gadWorkspaces.routes.js
 import { PageTriageWorker } from '../src/services/gads/pageTriage.service.js';
 import { PdfInventoryInspector } from '../src/services/gads/pdfInventory.service.js';
 import {
+  PythonWorkerError,
   PythonWorkerProgressEvent,
   runPythonWorkerJson,
+  sanitizeWorkerText,
 } from '../src/services/gads/pythonWorker.js';
+import { computeWeightedSpecExtractionTimeoutMs } from '../src/services/gads/specExtraction.service.js';
 import { SheetDiscoveryWorker } from '../src/services/gads/sheetDiscovery.service.js';
 import { SpecExtractionWorker } from '../src/services/gads/specExtraction.service.js';
 import {
@@ -284,6 +287,8 @@ describe('Phase W4 — Real-Time Progress Streaming (stderr IPC + Tracker + SSE 
       // Open SSE stream
       const received: GadProgressEvent[] = [];
       let sseReq: http.ClientRequest | null = null;
+      let analyzeStarted = false;
+      let analyzePromise: Promise<void> | null = null;
       await new Promise<void>((resolve, reject) => {
         sseReq = http.get(
           `http://127.0.0.1:${port}/api/v1/gads/projects/${projectId}/progress/stream`,
@@ -298,6 +303,17 @@ describe('Phase W4 — Real-Time Progress Streaming (stderr IPC + Tracker + SSE 
                 if (p.startsWith('data: ')) {
                   const evt = JSON.parse(p.slice(6)) as GadProgressEvent;
                   received.push(evt);
+                  if (!analyzeStarted) {
+                    analyzeStarted = true;
+                    analyzePromise = request(app)
+                      .post(`/api/v1/gads/projects/${projectId}/analyze`)
+                      .expect(200)
+                      .then((r) => {
+                        assert.ok(r.body.data.extraction);
+                        assert.ok(r.body.data.results);
+                      })
+                      .catch(reject);
+                  }
                   if (evt.operation === 'EXTRACT_AND_COMPARE' && evt.status === 'COMPLETED') {
                     resolve();
                   }
@@ -307,19 +323,10 @@ describe('Phase W4 — Real-Time Progress Streaming (stderr IPC + Tracker + SSE 
           }
         );
         sseReq.on('error', reject);
-
-        // Trigger unified /analyze once stream is attached
-        setTimeout(() => {
-          request(app)
-            .post(`/api/v1/gads/projects/${projectId}/analyze`)
-            .expect(200)
-            .then((r) => {
-              assert.ok(r.body.data.extraction);
-              assert.ok(r.body.data.results);
-            })
-            .catch(reject);
-        }, 50);
       });
+      if (analyzePromise) {
+        await analyzePromise;
+      }
       sseReq?.destroy();
 
       assert.ok(received.some((e) => e.phase === 'EXTRACT_SL_PAGE'));
@@ -335,5 +342,211 @@ describe('Phase W4 — Real-Time Progress Streaming (stderr IPC + Tracker + SSE 
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
+  });
+
+  it('4. ignores malformed __PROGRESS__ lacking numeric current/total and guards NaN percent (H3)', async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'kone-w4-nan-'));
+    tempRoots.push(tmpDir);
+    const scriptPath = path.join(tmpDir, 'bad_progress.py');
+    await fs.writeFile(
+      scriptPath,
+      [
+        'import json, sys',
+        'sys.stderr.write("__PROGRESS__" + json.dumps({"phase":"X","message":"No counts"}) + "\\n")',
+        'sys.stderr.write("__PROGRESS__" + json.dumps({"phase":"Y","current":"1","total":2,"message":"Str count"}) + "\\n")',
+        'sys.stderr.write("__PROGRESS__" + json.dumps({"phase":"Z","current":1,"total":2,"message":"Valid"}) + "\\n")',
+        'sys.stderr.flush()',
+        'print(json.dumps({"ok": True}))',
+      ].join('\n'),
+      'utf8'
+    );
+    const events: PythonWorkerProgressEvent[] = [];
+    await runPythonWorkerJson<{ ok: boolean }>(scriptPath, [], 30_000, (e) => events.push(e));
+    assert.strictEqual(events.length, 1);
+    assert.strictEqual(events[0]!.phase, 'Z');
+
+    const tracker = new GadProgressTracker();
+    tracker.start('p-nan', 'EXTRACT_AND_COMPARE', 2, 'Start');
+    tracker.update('p-nan', { percent: Number.NaN, message: 'NaN tick' });
+    assert.strictEqual(tracker.getSnapshot('p-nan').percent, 2);
+    assert.ok(Number.isFinite(tracker.getSnapshot('p-nan').percent));
+  });
+
+  it('5. redacts forward-slash/backslash paths, handles worker timeout, and deletes progress snapshots on workspace delete (M7, M8)', async () => {
+    assert.strictEqual(
+      sanitizeWorkerText('Failed opening C:/Users/Alice/secret.pdf and C:\\Temp\\x.pdf and /home/bob/a.pdf'),
+      'Failed opening <path> and <path> and <path>'
+    );
+
+    const tracker = new GadProgressTracker();
+    const failEvt = tracker.fail('p-redact', 'ERR', 'Boom at C:/Users/Alice/secret.pdf');
+    assert.ok(!failEvt.message.includes('Alice'));
+    assert.ok(!failEvt.error!.message.includes('Alice'));
+    tracker.delete('p-redact');
+    assert.strictEqual(tracker.getSnapshot('p-redact').status, 'IDLE');
+
+    // Worker timeout rejects with PDF_WORKER_TIMEOUT (504)
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'kone-w4-to-'));
+    tempRoots.push(tmpDir);
+    const sleepScript = path.join(tmpDir, 'sleep_worker.py');
+    await fs.writeFile(sleepScript, 'import time\ntime.sleep(10)\n', 'utf8');
+    await assert.rejects(
+      () => runPythonWorkerJson<{ ok: boolean }>(sleepScript, [], 300),
+      (err: unknown) => err instanceof PythonWorkerError && err.code === 'PDF_WORKER_TIMEOUT' && err.httpStatus === 504
+    );
+
+    // Weighted spec timeout gives heavy 14-page packet > 630s
+    const weighted = computeWeightedSpecExtractionTimeoutMs([
+      ...Array.from({ length: 10 }, (_, i) => ({
+        pageNumber: i + 1,
+        sheetCategory: 'FLOOR_CHART' as const,
+        sheetCode: `F-${i + 1}`,
+        rotationDeg: 0 as const,
+        skewDeg: 0,
+        elevatorIds: ['B-FL01'],
+      })),
+      ...Array.from({ length: 4 }, (_, i) => ({
+        pageNumber: i + 11,
+        sheetCategory: 'G_SHEET' as const,
+        sheetCode: `G-${i + 1}`,
+        rotationDeg: 0 as const,
+        skewDeg: 0,
+        elevatorIds: ['B-FL01'],
+      })),
+    ]);
+    assert.strictEqual(weighted, 1_190_000);
+  });
+
+  it('6. returns 400/404 on /progress endpoints, fails tracker on standalone /extract error, and clears snapshot on DELETE (M4, M7, M8, L3)', async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'kone-w4-err-'));
+    tempRoots.push(tmpDir);
+    const store = new GadWorkspaceStore(tmpDir);
+
+    const inspector: PdfInventoryInspector = {
+      async inspectAndRender(_p, thumbsDir) {
+        await fs.mkdir(thumbsDir, { recursive: true });
+        return {
+          pageCount: 1,
+          producer: 'Mock',
+          creator: 'Mock',
+          documentEncodingSummary: 'AUTOCAD_SHX',
+          pages: [
+            {
+              pageNumber: 1,
+              widthPt: 1190,
+              heightPt: 842,
+              orientation: 'LANDSCAPE',
+              pdfRotationDeg: 0,
+              textCharCount: 10,
+              vectorPathCount: 10,
+              imageCount: 0,
+              annotCount: 5,
+              hasShxAnnotations: true,
+              hasAdobeMarkups: false,
+              encodingKind: 'AUTOCAD_SHX',
+              thumbFilename: 'page_0001.png',
+            },
+          ],
+        };
+      },
+    };
+    const triageWorker: PageTriageWorker = {
+      async triagePdf(_p, dir) {
+        await fs.mkdir(dir, { recursive: true });
+        return [
+          {
+            pageNumber: 1,
+            pageClass: 'CAD_DRAWING',
+            autoSkipped: false,
+            effectiveSkipped: false,
+            manualOverride: null,
+            detectedRotationFixDeg: 0,
+            effectiveRotationDeg: 0,
+            skewDeg: 0,
+            confidence: 0.95,
+            reasons: ['mock'],
+            normThumbFilename: 'page_0001.png',
+          },
+        ];
+      },
+      async renderSingleNormalizedThumb() {
+        return;
+      },
+    };
+    const discoveryWorker: SheetDiscoveryWorker = {
+      async discoverPages() {
+        return [
+          {
+            pageNumber: 1,
+            sheetCategory: 'G_SHEET',
+            sheetCode: 'G-1',
+            drawingNumber: 'T-1-G-1',
+            revisionTag: 'R1',
+            sheetPageLabel: '1(1)',
+            towerOrGroupTags: [],
+            equipmentRaw: 'B-FL01',
+            elevatorIds: ['B-FL01'],
+            subViews: ['TECH_SPEC_TABLE'],
+            similarToRules: [],
+            exceptionNotes: [],
+            sourceMethod: 'NATIVE_AND_SHX',
+            confidence: 0.95,
+            reasons: ['mock'],
+          },
+        ];
+      },
+    };
+    const failingSpecWorker: SpecExtractionWorker = {
+      async extractSpecs() {
+        throw new Error('Crash at C:/Users/Secret/file.pdf');
+      },
+    };
+
+    const app = express();
+    app.use(express.json());
+    app.use(
+      '/api/v1/gads',
+      createGadWorkspacesRouter(store, inspector, triageWorker, discoveryWorker, failingSpecWorker)
+    );
+
+    // Invalid projectId -> 400; nonexistent valid-format projectId -> 404
+    await request(app).get('/api/v1/gads/projects/..%2Fetc/progress').expect(400);
+    await request(app).get('/api/v1/gads/projects/nonexistent-proj-123/progress').expect(404);
+    await request(app).get('/api/v1/gads/projects/nonexistent-proj-123/progress/stream').expect(404);
+
+    // Standalone POST /extract failure transitions progressTracker to FAILED with redacted path
+    const createRes = await request(app)
+      .post('/api/v1/gads/projects')
+      .send({ projectName: 'Extract Fail Test' })
+      .expect(201);
+    const projectId = createRes.body.data.project.projectId as string;
+
+    await request(app)
+      .post(`/api/v1/gads/projects/${projectId}/files`)
+      .attach('slPdf', MINIMAL_PDF, 'sl.pdf')
+      .attach('approvedPdf', MINIMAL_PDF, 'approved.pdf')
+      .expect(200);
+    await request(app).post(`/api/v1/gads/projects/${projectId}/triage`).expect(200);
+    const dpRes = await request(app)
+      .post(`/api/v1/gads/projects/${projectId}/discover-and-propose`)
+      .expect(200);
+    await request(app)
+      .put(`/api/v1/gads/projects/${projectId}/mapping`)
+      .send({
+        elevators: dpRes.body.data.mapping.elevators,
+        sheetPairs: dpRes.body.data.mapping.sheetPairs,
+        lock: true,
+      })
+      .expect(200);
+
+    await request(app).post(`/api/v1/gads/projects/${projectId}/extract`).expect(500);
+    const snap = store.progressTracker.getSnapshot(projectId);
+    assert.strictEqual(snap.status, 'FAILED');
+    assert.ok(!snap.message.includes('Secret'));
+    assert.ok(snap.message.includes('<path>'));
+
+    // DELETE removes progress snapshot
+    await request(app).delete(`/api/v1/gads/projects/${projectId}`).expect(200);
+    assert.strictEqual(store.progressTracker.getSnapshot(projectId).status, 'IDLE');
   });
 });

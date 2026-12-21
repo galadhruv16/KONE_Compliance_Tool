@@ -93,7 +93,7 @@ KONE_Compliance_Tool/
 │   │           ├── comparison/      # MS2 classifier, actionSummaryBuilder, spec/elevator-table/floor-chart/coverage diff modules
 │   │           ├── workspace.store.ts / comparisonEngine.service.ts  # Service facades
 │   │           └── ...              # Mapping proposal, triage, workers & checklist export
-│   └── tests/                       # Node test suite (18 test files / 23 suites / 114 tests, incl. gadAdaptiveLayout.test.ts)
+│   └── tests/                       # Node test suite (21 test files / 26 suites / 139 tests, incl. gadAdaptiveLayout.test.ts)
 └── frontend/
     └── src/
         ├── App.tsx                  # Client routes: /, /gads, /gads/projects/:id, /ktoc-tds, /ktoc-tds/projects/:id
@@ -212,6 +212,6 @@ npm run eval:corpus
 ## Verification Status
 
 - **`npm run build`:** Backend TypeScript (`tsc`) and Frontend (`tsc -b && vite build`, `74` modules) pass cleanly.
-- **`npm test`:** **`131 / 131` tests passing across `26 / 26` suites** in `21` test files (`fail 0`, `skipped 0`), covering Branch A (`TDS ↔ KTOC` stateless + workspaces) and hardened Branch B (`Compare GADs` V2, centralized rule pack `v1.1.0`, adaptive view-bag pipeline `gadAdaptiveLayout.test.ts`, `DEC-019` roster reconciliation/API & SSE progress streaming, 4-way triage, tiled OCR, MS2 safety checks & generalization stress suite).
+- **`npm test`:** **`139 / 139` tests passing across `26 / 26` suites** in `21` test files (`fail 0`, `skipped 0`), covering Branch A (`TDS ↔ KTOC` stateless + workspaces) and hardened Branch B (`Compare GADs` V2, centralized rule pack `v1.1.0`, adaptive view-bag pipeline `gadAdaptiveLayout.test.ts`, `DEC-019` roster reconciliation/API & SSE progress streaming with `b160be7` review hardening, 4-way triage, tiled OCR, MS2 safety checks & generalization stress suite).
 - **`npm run eval:corpus`:** Local corpus evaluation harness (`backend/scripts/evalCorpus.ts`) computes `FMR`, `Discrepancy Recall`, `Missing Rate`, `Verification Burden`, `Sheet Class Accuracy`, and runtime (exits `0` gracefully when no local `eval_corpus/` folder is present).
 - **Development Log:** See [`CHANGELOG.md`](CHANGELOG.md) for the complete chronological change history.

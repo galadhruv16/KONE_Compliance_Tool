@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { parseLiftCanonicalParts } from '../../services/gads/rosterReconciliation.js';
 
 export const DeclaredRosterSchema = z
   .object({
@@ -10,7 +11,21 @@ export const DeclaredRosterSchema = z
   })
   .refine((d) => d.declaredNames.length === d.expectedCount, {
     message: 'Number of entered elevator names must match the selected elevator count.',
-  });
+  })
+  .refine(
+    (d) => {
+      const seen = new Set<string>();
+      for (const name of d.declaredNames) {
+        const key = parseLiftCanonicalParts(name).compactKey || name.trim().toUpperCase();
+        if (seen.has(key)) return false;
+        seen.add(key);
+      }
+      return true;
+    },
+    {
+      message: 'Duplicate elevator names are not allowed in the declared roster.',
+    }
+  );
 
 export const ConfirmRosterDecisionSchema = z.object({
   itemId: z.string().trim().min(1).max(64),
@@ -26,7 +41,7 @@ export const ConfirmRosterDecisionSchema = z.object({
 });
 
 export const ConfirmRosterSchema = z.object({
-  decisions: z.array(ConfirmRosterDecisionSchema).min(1).max(100),
+  decisions: z.array(ConfirmRosterDecisionSchema).min(0).max(200),
 });
 
 export const CreateProjectSchema = z.object({

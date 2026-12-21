@@ -34,6 +34,7 @@ import {
   runPageTriageStage,
   saveSlotPdfStage,
   updatePageTriageOverrideStage,
+  UploadProgressRange,
 } from './workspace/ingestStage.js';
 import {
   proposeProjectMappingStage,
@@ -158,7 +159,8 @@ export class GadWorkspaceStore {
     projectId: string,
     slot: GadPdfSlot,
     file: { originalName: string; buffer?: Buffer; filePath?: string; sizeBytes?: number },
-    inspector: PdfInventoryInspector
+    inspector: PdfInventoryInspector,
+    progressRange?: UploadProgressRange
   ): Promise<GadProjectWorkspace> {
     return this.fsOps.withProjectLock(projectId, () =>
       saveSlotPdfStage(
@@ -168,7 +170,8 @@ export class GadWorkspaceStore {
         slot,
         file,
         inspector,
-        this.progressTracker
+        this.progressTracker,
+        progressRange
       )
     );
   }
@@ -587,6 +590,7 @@ export class GadWorkspaceStore {
       }
 
       await fs.rm(projectDir, { recursive: true, force: false });
+      this.progressTracker.delete(projectId);
       return true;
     });
   }

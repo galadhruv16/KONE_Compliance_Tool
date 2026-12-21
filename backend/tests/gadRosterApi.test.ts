@@ -272,4 +272,109 @@ describe('Phase W3 — Backend Roster REST APIs, Stage Transitions & Mapping Int
     assert.strictEqual(res.body.data.project.declaredRoster, undefined);
     assert.strictEqual(res.body.data.project.stage, 'CREATED');
   });
+
+  it('rejects duplicate declaredNames, allows empty decisions when all EXACT_MATCH, and resets downstream state on triage/roster edits (M5, M9, L6)', async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'kone-w3-val-'));
+    tempRoots.push(tmpDir);
+    const { app } = setupTestApp(tmpDir);
+
+    // Duplicate declaredNames rejected on POST /projects
+    const dupCreate = await request(app)
+      .post('/api/v1/gads/projects')
+      .send({
+        projectName: 'Dup Roster Test',
+        declaredRoster: { expectedCount: 2, declaredNames: ['FL 01', 'FL01'] },
+      })
+      .expect(400);
+    assert.strictEqual(dupCreate.body.error.code, 'INVALID_PROJECT_INPUT');
+
+    // Exact-match project allows { decisions: [] } on confirm
+    const exactCreate = await request(app)
+      .post('/api/v1/gads/projects')
+      .send({
+        projectName: 'Exact Match Confirm',
+        declaredRoster: { expectedCount: 1, declaredNames: ['B-FL01'] },
+      })
+      .expect(201);
+    const projectId = exactCreate.body.data.project.projectId as string;
+
+    // Duplicate declaredNames rejected on PATCH /roster
+    const dupPatch = await request(app)
+      .patch(`/api/v1/gads/projects/${projectId}/roster`)
+      .send({ expectedCount: 2, declaredNames: ['B-FL01', 'BFL01'] })
+      .expect(400);
+    assert.strictEqual(dupPatch.body.error.code, 'INVALID_ROSTER_INPUT');
+
+    await request(app)
+      .post(`/api/v1/gads/projects/${projectId}/files`)
+      .attach('slPdf', MINIMAL_PDF, 'sl.pdf')
+      .attach('approvedPdf', MINIMAL_PDF, 'approved.pdf')
+      .expect(200);
+    await request(app).post(`/api/v1/gads/projects/${projectId}/roster/scan-gsheets`).expect(200);
+
+    // { decisions: [] } succeeds when all items are already EXACT_MATCH
+    const confirmExact = await request(app)
+      .post(`/api/v1/gads/projects/${projectId}/roster/confirm`)
+      .send({ decisions: [] })
+      .expect(200);
+    assert.strictEqual(confirmExact.body.data.project.stage, 'ROSTER_CONFIRMED');
+
+    // Duplicate canonical IDs rejected with 400 INVALID_ROSTER_DECISION
+    await request(app).post(`/api/v1/gads/projects/${projectId}/discover-and-propose`).expect(200);
+
+    // PATCH /triage clears rosterVerification and resets findingCounts
+    const triagePatch = await request(app)
+      .patch(`/api/v1/gads/projects/${projectId}/triage`)
+      .send({ slot: 'slPdf', pageNumber: 2, manualOverride: 'SKIP' })
+      .expect(200);
+    assert.strictEqual(triagePatch.body.data.project.rosterVerification, undefined);
+    assert.deepStrictEqual(triagePatch.body.data.project.findingCounts, {
+      supplyLineImpact: 0,
+      localConstructionOnly: 0,
+      requiresReview: 0,
+    });
+
+    // PATCH /roster on later-stage project clears rosterVerification, mappingSummary, findingCounts
+    await request(app).post(`/api/v1/gads/projects/${projectId}/roster/scan-gsheets`).expect(200);
+    const patchRoster = await request(app)
+      .patch(`/api/v1/gads/projects/${projectId}/roster`)
+      .send({ expectedCount: 1, declaredNames: ['PE01'] })
+      .expect(200);
+    assert.strictEqual(patchRoster.body.data.project.rosterVerification, undefined);
+    assert.strictEqual(patchRoster.body.data.project.mappingSummary, undefined);
+    assert.deepStrictEqual(patchRoster.body.data.project.findingCounts, {
+      supplyLineImpact: 0,
+      localConstructionOnly: 0,
+      requiresReview: 0,
+    });
+
+    // Duplicate canonical ID rejection via confirm API on 2-lift conflict
+    const twoLiftCreate = await request(app)
+      .post('/api/v1/gads/projects')
+      .send({
+        projectName: 'Dup Confirm API',
+        declaredRoster: { expectedCount: 2, declaredNames: ['A-FL01', 'B-FL01'] },
+      })
+      .expect(201);
+    const p2 = twoLiftCreate.body.data.project.projectId as string;
+    await request(app)
+      .post(`/api/v1/gads/projects/${p2}/files`)
+      .attach('slPdf', MINIMAL_PDF, 'sl.pdf')
+      .attach('approvedPdf', MINIMAL_PDF, 'approved.pdf')
+      .expect(200);
+    const s2 = await request(app)
+      .post(`/api/v1/gads/projects/${p2}/roster/scan-gsheets`)
+      .expect(200);
+    const items = s2.body.data.project.rosterVerification.items;
+    const dupConfirm = await request(app)
+      .post(`/api/v1/gads/projects/${p2}/roster/confirm`)
+      .send({
+        decisions: [
+          { itemId: items[0].itemId, decision: 'CUSTOM_NAME', customName: 'B-FL01' },
+          { itemId: items[1].itemId, decision: 'CUSTOM_NAME', customName: 'BFL01' },
+        ],
+      })
+      .expect(400);
+    assert.strictEqual(dupConfirm.body.error.code, 'INVALID_ROSTER_DECISION');
+  });
 });

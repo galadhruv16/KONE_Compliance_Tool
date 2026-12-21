@@ -65,7 +65,7 @@ npm start            # Auto-provisions setup if needed, builds, and launches bac
 npm run dev          # Starts backend + Vite dev frontend concurrently
 npm run setup        # Installs npm dependencies + provisions backend/python/.venv + caches English RapidOCR ONNX model
 npm run build        # Type-checks and builds backend (tsc) and frontend (tsc -b && vite build)
-npm test             # Runs backend automated tests (21 test files / 26 suites / 131 tests)
+npm test             # Runs backend automated tests (21 test files / 26 suites / 139 tests)
 npm run eval:corpus  # Benchmarks offline accuracy/metrics against eval_corpus/ (or --corpus <dir>)
 ```
 

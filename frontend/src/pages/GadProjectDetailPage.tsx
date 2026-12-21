@@ -51,7 +51,7 @@ export const GadProjectDetailPage: React.FC<GadProjectDetailPageProps> = ({
 }) => {
   const {
     project,
-    setProject,
+    handleProjectRosterUpdated,
     isLoading,
     pageError,
     uploadingSlot,
@@ -197,7 +197,7 @@ export const GadProjectDetailPage: React.FC<GadProjectDetailPageProps> = ({
             onSwitchMode={onSwitchMode}
             onNavigateStep={navigateStep}
             onCreatedOrSaved={(updated) => {
-              setProject(updated);
+              handleProjectRosterUpdated(updated);
               navigateStep('upload');
             }}
           />

@@ -206,13 +206,23 @@ function buildElevatorInventory(
       const elevatorId = entry.canonicalId;
       const inSl = slSet.has(elevatorId) || entry.inSlGSheet;
       const inApproved = appSet.has(elevatorId) || entry.inApprovedGSheet;
+      const baseNote = similarNotesMap.get(elevatorId) ?? '';
+      const notes =
+        !inSl && !inApproved
+          ? [
+              baseNote,
+              'Confirmed elevator not detected on Supply-Line or Customer-Approved sheets; assign sheets manually or verify PDFs.',
+            ]
+              .filter(Boolean)
+              .join(' ')
+          : baseNote;
       return {
         elevatorId,
         inSl,
         inApproved,
         status: inSl && inApproved ? 'MATCHED' : inSl ? 'SL_ONLY' : 'APPROVED_ONLY',
         similarToElevatorId: similarTargetMap.get(elevatorId) ?? null,
-        notes: similarNotesMap.get(elevatorId) ?? '',
+        notes,
       };
     });
   }

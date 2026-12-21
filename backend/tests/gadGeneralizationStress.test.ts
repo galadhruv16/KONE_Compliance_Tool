@@ -11,6 +11,7 @@ import { proposeProjectMapping } from '../src/services/gads/mappingProposal.serv
 import { PythonPageTriageWorker } from '../src/services/gads/pageTriage.service.js';
 import { resolvePythonExecutable } from '../src/services/gads/pythonWorker.js';
 import { getRulePack } from '../src/services/gads/rulePack.js';
+import { parseLiftCanonicalParts } from '../src/services/gads/rosterReconciliation.js';
 import { PythonSheetDiscoveryWorker } from '../src/services/gads/sheetDiscovery.service.js';
 import { PythonSpecExtractionWorker } from '../src/services/gads/specExtraction.service.js';
 import {
@@ -1340,6 +1341,70 @@ print(json.dumps(disc))
       if (pg.pageNumber >= 2) {
         assert.ok(!pg.subViews.includes('TECH_SPEC_TABLE'), `Page ${pg.pageNumber} should not have TECH_SPEC_TABLE`);
       }
+    }
+  });
+
+  it('12. verifies H2/M1/M2 fixes and TS <-> Python canonicalization parity', async () => {
+    const pyExe = await resolvePythonExecutable();
+    const pythonDir = path.resolve(__dirname, '../python');
+    const parityInputs = [
+      'B - FL 01',
+      'BFL01',
+      'B-FLO1',
+      'T1-PE0I',
+      't1-pe0i',
+      'LIFT-1',
+      'LIFT - 1',
+      'T1-01',
+      'SHL01',
+      'FL 01',
+      'FLOOR 1',
+      'FLR 01',
+    ];
+    const script = `
+import json, sys
+sys.path.insert(0, ${JSON.stringify(pythonDir)})
+from pdf_utils import extract_slot_lift_ids, lift_canonical_key
+from discovery.classifiers import sanitize_legend_text
+from discovery.equipment import extract_equipment_and_towers, extract_inline_lift_sap_pairs
+
+assert extract_slot_lift_ids("t1-pe0i") == ["T1-PE01"]
+assert extract_slot_lift_ids("b fl 01") == ["B-FL01"]
+assert extract_slot_lift_ids("B - FL  01") == ["B-FL01"]
+assert extract_slot_lift_ids("FL  01") == ["FL01"]
+assert extract_slot_lift_ids("LIFT 0") == []
+assert extract_slot_lift_ids("LIFT D0") == []
+assert extract_slot_lift_ids("D0-D2") == []
+
+# M2: preserve COP heading outside legend block, strip inside legend block
+assert "COP - CAR OPERATING PANEL" in sanitize_legend_text("COP - CAR OPERATING PANEL")
+stripped_block = sanitize_legend_text("ABBREVIATIONS USED\\nCOP - CAR OPERATING PANEL\\nD0 CAR DEPTH")
+assert "CAR OPERATING" not in stripped_block and "D0" not in stripped_block
+
+# M2: spaced equipment lines & inline SAP pairing
+assert extract_inline_lift_sap_pairs(["B FL 01 (46296785)"]) == {"46296785": "B-FL01"}
+eq_raw, _, lifts, _ = extract_equipment_and_towers(
+    ["Equipment Number: B - FL 01"],
+    ["Equipment Number: B - FL 01"],
+    [],
+    sheet_category="G_SHEET",
+)
+assert lifts == ["B-FL01"], f"Expected ['B-FL01'], got {lifts!r} (eq_raw={eq_raw!r})"
+
+inputs = ${JSON.stringify(parityInputs)}
+print(json.dumps({s: lift_canonical_key(s) for s in inputs}))
+`;
+    const { stdout } = await execFileAsync(pyExe, ['-c', script], {
+      timeout: 60000,
+      windowsHide: true,
+    });
+    const pyResults = JSON.parse(stdout.trim()) as Record<string, Record<string, unknown>>;
+    for (const raw of parityInputs) {
+      assert.deepStrictEqual(
+        parseLiftCanonicalParts(raw),
+        pyResults[raw],
+        `TS/Python canonicalization mismatch for "${raw}"`
+      );
     }
   });
 });

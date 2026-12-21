@@ -51,9 +51,11 @@ export const GadMappingPage: React.FC<GadMappingPageProps> = ({
   onBackToWorkspaces,
   onSwitchMode,
 }) => {
+  const isBusy = isDiscoveringAndProposing || isProposing || isSaving;
   const { progress, elapsedSeconds } = useGadLiveProgress(
     project.projectId,
-    isDiscoveringAndProposing
+    isDiscoveringAndProposing,
+    ['DISCOVERY_AND_PROPOSE']
   );
   const confirmed = project.rosterVerification?.confirmedRoster ?? [];
 
@@ -76,6 +78,7 @@ export const GadMappingPage: React.FC<GadMappingPageProps> = ({
           </span>
           <button
             type="button"
+            disabled={isBusy}
             style={styles.smallLinkBtn}
             onClick={() => onNavigateStep('roster')}
           >
@@ -93,6 +96,7 @@ export const GadMappingPage: React.FC<GadMappingPageProps> = ({
             {hasResults && (
               <button
                 type="button"
+                disabled={isBusy}
                 style={styles.primaryBtn}
                 onClick={() => onNavigateStep('results')}
               >
@@ -101,6 +105,7 @@ export const GadMappingPage: React.FC<GadMappingPageProps> = ({
             )}
             <button
               type="button"
+              disabled={isBusy}
               style={styles.secondaryBtn}
               onClick={() => onNavigateStep('processing', { search: '?rerun=1' })}
             >
@@ -141,16 +146,30 @@ export const GadMappingPage: React.FC<GadMappingPageProps> = ({
         <div style={styles.emptyCard}>
           <h2 style={styles.emptyTitle}>No Sheet Mapping Generated Yet</h2>
           <p style={styles.emptyText}>
-            Run full sheet discovery and generate proposed Supply-Line ↔ Customer-Approved sheet pairs.
+            {project.triageSummary
+              ? 'Run full sheet discovery and generate proposed Supply-Line ↔ Customer-Approved sheet pairs.'
+              : 'Upload and clean up both compiled PDFs on Step 2 before running full sheet discovery.'}
           </p>
-          <button
-            type="button"
-            disabled={isDiscoveringAndProposing}
-            style={styles.primaryBtn}
-            onClick={onDiscoverAndPropose}
-          >
-            {isDiscoveringAndProposing ? 'Discovering Sheets...' : 'Discover & Propose Sheet Mapping'}
-          </button>
+          {project.triageSummary ? (
+            <button
+              type="button"
+              disabled={isBusy}
+              style={styles.primaryBtn}
+              onClick={onDiscoverAndPropose}
+            >
+              {isDiscoveringAndProposing
+                ? 'Discovering Sheets...'
+                : 'Discover & Propose Sheet Mapping'}
+            </button>
+          ) : (
+            <button
+              type="button"
+              style={styles.primaryBtn}
+              onClick={() => onNavigateStep('upload')}
+            >
+              ← Go to Upload &amp; Cleanup
+            </button>
+          )}
         </div>
       )}
     </GadWizardLayout>

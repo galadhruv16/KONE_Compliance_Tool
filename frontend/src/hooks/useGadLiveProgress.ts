@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { getGadProgress, getGadProgressStreamUrl } from '../services/gadApi.js';
-import type { GadProgressEvent } from '../types/gad.js';
+import type { GadProgressEvent, GadProgressOperation } from '../types/gad.js';
 
 export interface UseGadLiveProgressResult {
   progress: GadProgressEvent | null;
@@ -10,15 +10,18 @@ export interface UseGadLiveProgressResult {
 
 export function useGadLiveProgress(
   projectId: string | null,
-  isActive: boolean
+  isActive: boolean,
+  expectedOperations?: GadProgressOperation[]
 ): UseGadLiveProgressResult {
   const [progress, setProgress] = useState<GadProgressEvent | null>(null);
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const [connectionMode, setConnectionMode] = useState<'IDLE' | 'SSE' | 'POLL'>('IDLE');
   const startMsRef = useRef<number | null>(null);
+  const opsKey = expectedOperations?.join(',') ?? '';
 
   useEffect(() => {
     if (!isActive || !projectId) {
+      setProgress(null);
       setConnectionMode('IDLE');
       startMsRef.current = null;
       return;
@@ -27,8 +30,27 @@ export function useGadLiveProgress(
     let disposed = false;
     let pollTimer: number | null = null;
     let eventSource: EventSource | null = null;
-    startMsRef.current = Date.now();
+    let sawRunning = false;
+    const allowedOps = opsKey ? new Set(opsKey.split(',') as GadProgressOperation[]) : null;
+    const startMs = Date.now();
+    startMsRef.current = startMs;
+    setProgress(null);
     setElapsedSeconds(0);
+
+    const acceptEvent = (evt: GadProgressEvent): boolean => {
+      if (allowedOps && !allowedOps.has(evt.operation)) return false;
+      if (evt.status === 'RUNNING') {
+        sawRunning = true;
+        return true;
+      }
+      if (evt.status === 'COMPLETED' && !sawRunning) {
+        const ts = Date.parse(evt.updatedAt);
+        if (Number.isFinite(ts) && ts < startMs - 500) {
+          return false;
+        }
+      }
+      return true;
+    };
 
     const timerHandle = window.setInterval(() => {
       if (disposed || startMsRef.current === null) return;
@@ -49,7 +71,7 @@ export function useGadLiveProgress(
         if (disposed) return;
         try {
           const snap = await getGadProgress(projectId);
-          if (!disposed) {
+          if (!disposed && acceptEvent(snap)) {
             setProgress(snap);
           }
         } catch {
@@ -70,7 +92,9 @@ export function useGadLiveProgress(
           if (disposed) return;
           try {
             const parsed = JSON.parse(evt.data) as GadProgressEvent;
-            setProgress(parsed);
+            if (acceptEvent(parsed)) {
+              setProgress(parsed);
+            }
           } catch {
             // Ignore malformed SSE frame
           }
@@ -99,7 +123,7 @@ export function useGadLiveProgress(
         eventSource = null;
       }
     };
-  }, [projectId, isActive]);
+  }, [projectId, isActive, opsKey]);
 
   return { progress, elapsedSeconds, connectionMode };
 }
