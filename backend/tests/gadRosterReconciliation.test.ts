@@ -499,6 +499,17 @@ print(json.dumps(discover_pages(disc_spec)))
     assert.strictEqual(pass3Sap.items[1]!.matchStatus, 'EXTRA_IN_GSHEET');
     assert.strictEqual(pass3Sap.items[1]!.suggestedCanonicalId, 'BFL01');
 
+    // N3: ambiguous MANUAL_LINK compactKey shared by >=2 candidates must throw instead of silently picking one
+    assert.throws(
+      () =>
+        buildConfirmedRosterFromDecisions(pass3Sap, [
+          { itemId: pass3Sap.items[0]!.itemId, decision: 'MANUAL_LINK', linkedScannedName: 'BFL1' },
+          { itemId: pass3Sap.items[1]!.itemId, decision: 'EXCLUDED' },
+        ]),
+      (err: unknown) =>
+        err instanceof RosterReconciliationError && err.code === 'INVALID_ROSTER_DECISION'
+    );
+
     // N3: MANUAL_LINK resolves cleanly via unambiguous alias/display variant
     const aliasLinkState = reconcileDeclaredRoster(
       { expectedCount: 1, declaredNames: ['T9-PE09'], updatedAt: now },

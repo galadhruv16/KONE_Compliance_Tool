@@ -387,6 +387,36 @@ describe('Phase W4 — Real-Time Progress Streaming (stderr IPC + Tracker + SSE 
       sanitizeWorkerText('Failed opening C:/Users/Alice/secret.pdf and C:\\Temp\\x.pdf and /home/bob/a.pdf'),
       'Failed opening <path> and <path> and <path>'
     );
+    assert.strictEqual(
+      sanitizeWorkerText(
+        'Failed opening C:\\Users\\Dhruv Gala\\Desktop\\KONE_Compliance_Tool\\backend\\src\\services\\gads\\pythonWorker.ts:19 and C:/Program Files/KONE/My Tool/crash.log while processing'
+      ),
+      'Failed opening <path> and <path> while processing'
+    );
+    assert.strictEqual(
+      sanitizeWorkerText('Working in C:\\Users\\Dhruv Gala\\Desktop\\KONE_Compliance_Tool\\package.json'),
+      'Working in <path>'
+    );
+    assert.strictEqual(
+      sanitizeWorkerText('Cannot read C:\\Users\\Alice\\file.pdf (page 1/5)'),
+      'Cannot read <path> (page 1/5)'
+    );
+    assert.strictEqual(
+      sanitizeWorkerText('Failed opening C:\\Users\\Alice\\a.pdf on 2026/12/21'),
+      'Failed opening <path> on 2026/12/21'
+    );
+    assert.strictEqual(
+      sanitizeWorkerText('Cannot read C:\\Users\\Alice\\file.pdf and/or retry'),
+      'Cannot read <path> and/or retry'
+    );
+    assert.strictEqual(
+      sanitizeWorkerText('Dir is C:\\Users\\Dhruv Gala\\'),
+      'Dir is <path>'
+    );
+    assert.strictEqual(
+      sanitizeWorkerText('Root file C:\\file.txt ok'),
+      'Root file <path> ok'
+    );
 
     const tracker = new GadProgressTracker();
     const failEvt = tracker.fail('p-redact', 'ERR', 'Boom at C:/Users/Alice/secret.pdf');

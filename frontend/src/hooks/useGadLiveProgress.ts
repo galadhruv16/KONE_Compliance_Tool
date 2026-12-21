@@ -1,6 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import { getGadProgress, getGadProgressStreamUrl } from '../services/gadApi.js';
 import type { GadProgressEvent, GadProgressOperation } from '../types/gad.js';
+import { shouldAcceptProgressEvent } from './gadProgressEventFilter.js';
+
+export { shouldAcceptProgressEvent };
 
 export interface UseGadLiveProgressResult {
   progress: GadProgressEvent | null;
@@ -38,18 +41,11 @@ export function useGadLiveProgress(
     setElapsedSeconds(0);
 
     const acceptEvent = (evt: GadProgressEvent): boolean => {
-      if (allowedOps && !allowedOps.has(evt.operation)) return false;
-      if (evt.status === 'RUNNING') {
+      const accepted = shouldAcceptProgressEvent(evt, { allowedOps, sawRunning, startMs });
+      if (accepted && evt.status === 'RUNNING') {
         sawRunning = true;
-        return true;
       }
-      if ((evt.status === 'COMPLETED' || evt.status === 'FAILED') && !sawRunning) {
-        const ts = Date.parse(evt.updatedAt);
-        if (Number.isFinite(ts) && ts < startMs - 50) {
-          return false;
-        }
-      }
-      return true;
+      return accepted;
     };
 
     const timerHandle = window.setInterval(() => {

@@ -18,7 +18,14 @@ export interface PythonWorkerProgressEvent {
 
 export function sanitizeWorkerText(raw: string): string {
   return raw
-    .replace(/[A-Za-z]:[\\/][^\s"'|]+/g, '<path>')
+    // Windows paths with optional spaces in directory segments (e.g. C:\Users\Dhruv Gala\...\file.ts
+    // or trailing-slash C:\Users\Dhruv Gala\). Uses backreference \1 for consistent path separators
+    // and excludes prose delimiters ()[]{},; so trailing fractions/dates like (page 1/5) or 2026/12/21
+    // are never swallowed into <path>.
+    .replace(
+      /[A-Za-z]:([\\/])(?:[^\s\\/:*?"<>|'()[\]{},;]+(?: [^\s\\/:*?"<>|'()[\]{},;]+)*\1)+[^\\/\s"'|]*|[A-Za-z]:[\\/][^\\/\s"'|]+/g,
+      '<path>'
+    )
     .replace(/\/(?:Users|home|tmp|var|opt|app|workspace)[^\s"'|]+/g, '<path>')
     .trim();
 }
