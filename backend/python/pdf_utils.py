@@ -1,12 +1,42 @@
+import json
 import logging
 import os
 import re
+import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 import cv2
 import fitz  # PyMuPDF
 import numpy as np
+
+
+PROGRESS_PREFIX = "__PROGRESS__"
+
+
+def emit_progress(
+    phase: str,
+    current: int,
+    total: int,
+    message: str,
+    page_number: Optional[int] = None,
+    sheet_code: Optional[str] = None,
+) -> None:
+    payload: Dict[str, Any] = {
+        "phase": phase,
+        "current": int(current),
+        "total": max(1, int(total)),
+        "message": str(message),
+    }
+    if page_number is not None:
+        payload["pageNumber"] = int(page_number)
+    if sheet_code:
+        payload["sheetCode"] = str(sheet_code)
+    try:
+        sys.stderr.write(f"{PROGRESS_PREFIX}{json.dumps(payload)}\n")
+        sys.stderr.flush()
+    except Exception:
+        pass
 
 
 NON_LIFT_TOKENS = {
@@ -105,6 +135,11 @@ ALWAYS_NON_LIFT_PREFIXES = (
     "WD",
     "LL",
     "HH",
+    "CM",
+    "MM",
+    "KG",
+    "KN",
+    "HZ",
 )
 
 _NON_LIFT_PREFIX_PAT = re.compile(
@@ -112,6 +147,120 @@ _NON_LIFT_PREFIX_PAT = re.compile(
 )
 _OCR_SLIP_PE_BRACKET_PAT = re.compile(r"(?<=[A-Z]\d-)P\[(?=\d)", re.IGNORECASE)
 _OCR_SLIP_PE_ZERO_PAT = re.compile(r"(?<=[A-Z]\d-PE)[OD](?=\d)", re.IGNORECASE)
+_OCR_SLIP_GENERAL_ZERO_PAT = re.compile(
+    r"(\b(?:[A-Z]{1,3}\d{0,2}-)?(?:PE|PL|FL|FE|SL|SE|GL|TE|HL|CL|RL|BL|EL|AL))[OD](\d\b)",
+    re.IGNORECASE,
+)
+_OCR_SLIP_ZERO_I_PAT = re.compile(
+    r"(\b(?:[A-Z]{1,3}\d{0,2}-)?(?:PE|PL|FL|FE|SL|SE|GL|TE|HL|CL|RL|BL|EL|AL)0)[Il](\b)"
+)
+_HYPHEN_SPACE_PAT = re.compile(
+    r"\b([A-Z]{1,3}\d{0,2})\s*-\s*([A-Z]{1,4}\s*0?\d{1,2})\b",
+    re.IGNORECASE,
+)
+_KNOWN_LIFT_CODES = ("PE", "PL", "FL", "FE", "SL", "SE", "GL", "TE", "HL", "CL", "RL", "BL", "EL", "AL")
+_CODE_DIGIT_SPACE_PAT = re.compile(
+    rf"(?<![A-Za-z])({'|'.join(_KNOWN_LIFT_CODES)}) (0?\d{{1,2}})(?![A-Za-z0-9])",
+    re.IGNORECASE,
+)
+_TOWER_CODE_SPACE_PAT = re.compile(
+    rf"\b([A-Z]{{1,3}}\d{{0,2}}) ({'|'.join(_KNOWN_LIFT_CODES)})(0?\d{{1,2}})(?![A-Za-z0-9])"
+)
+_NON_TOWER_SPACE_WORDS = frozenset({
+    "OF", "IN", "ON", "TO", "AT", "BY", "AS", "IS", "OR", "NO", "AN", "IF",
+    "FOR", "AND", "THE", "SEE", "PER", "REF", "VIA", "ALL", "HAS", "ARE", "NOT",
+    "UP", "DO", "GO", "SO", "MY", "ME", "WE", "US", "IT", "BE", "HE",
+})
+_CANON_FULL_RE = re.compile(
+    r"^([A-Z]{1,3}\d{0,2})-([A-Z]{1,4}?)0*(\d+)$"
+)
+_CANON_UNHYPH_RE = re.compile(
+    rf"^([A-Z])({'|'.join(_KNOWN_LIFT_CODES)})0*(\d+)$"
+)
+_CANON_BARE_RE = re.compile(
+    r"^([A-Z]{1,4}?)0*(\d+)$"
+)
+
+
+def canonicalize_lift_display(raw: str) -> str:
+    """
+    Normalize a single lift identifier string: trim, uppercase, unify dashes,
+    collapse spaces around '-', repair O/D->0 and 0I->01 slips, and collapse
+    'FL 01' -> 'FL01' / 'B FL 1' -> 'B-FL1' without rewriting 'FLOOR 1' / 'FLR 1'.
+    """
+    if not raw:
+        return ""
+    s = raw.strip().upper().replace("–", "-").replace("—", "-").replace("−", "-")
+    s = re.sub(r"\s+", " ", s)
+    s = _OCR_SLIP_PE_BRACKET_PAT.sub("PE", s)
+    s = _OCR_SLIP_PE_ZERO_PAT.sub("0", s)
+    s = _OCR_SLIP_GENERAL_ZERO_PAT.sub(r"\g<1>0\g<2>", s)
+    s = _OCR_SLIP_ZERO_I_PAT.sub(r"\g<1>1\g<2>", s)
+    s = _HYPHEN_SPACE_PAT.sub(r"\1-\2", s)
+    s = _CODE_DIGIT_SPACE_PAT.sub(r"\1\2", s)
+    m_tc = re.match(
+        rf"^([A-Z]{{1,3}}\d{{0,2}}) ({'|'.join(_KNOWN_LIFT_CODES)})(0?\d{{1,2}})$",
+        s,
+    )
+    if m_tc and m_tc.group(1) not in _NON_TOWER_SPACE_WORDS:
+        s = f"{m_tc.group(1)}-{m_tc.group(2)}{m_tc.group(3)}"
+    return s
+
+
+def lift_canonical_key(raw: str) -> Dict[str, Any]:
+    """
+    Compute canonical identity parts for a lift identifier:
+    - display: cleaned display string (e.g. 'B-FL01')
+    - compactKey: hyphen/space stripped & trailing leading-zero stripped (e.g. 'BFL1')
+    - coreKey: core type + integer number without tower prefix (e.g. 'FL1')
+    - prefix: tower/group prefix (e.g. 'B', 'T1', or '')
+    - coreType: lift type code (e.g. 'FL', 'PE', 'L', 'LIFT')
+    - numberInt: parsed integer lift number or None
+    """
+    display = canonicalize_lift_display(raw)
+    no_sep = re.sub(r"[\s-]+", "", display)
+    compact_key = re.sub(r"(\D)0+(\d+)$", r"\1\2", no_sep)
+
+    prefix = ""
+    core_type = ""
+    number_int: Optional[int] = None
+    core_key = compact_key
+
+    m_full = _CANON_FULL_RE.match(display)
+    if m_full:
+        left, right_alpha, num_str = m_full.group(1), m_full.group(2), m_full.group(3)
+        if left in ("LIFT", "ELEV"):
+            prefix = ""
+            core_type = left
+            number_int = int(num_str)
+            core_key = f"{core_type}{number_int}"
+        else:
+            prefix = left
+            core_type = right_alpha
+            number_int = int(num_str)
+            core_key = f"{core_type}{number_int}" if core_type else f"{number_int}"
+    else:
+        m_unhyph = _CANON_UNHYPH_RE.match(no_sep)
+        if m_unhyph:
+            prefix = m_unhyph.group(1)
+            core_type = m_unhyph.group(2)
+            number_int = int(m_unhyph.group(3))
+            core_key = f"{core_type}{number_int}"
+        else:
+            m_bare = _CANON_BARE_RE.match(no_sep)
+            if m_bare:
+                core_type = m_bare.group(1)
+                number_int = int(m_bare.group(2))
+                core_key = f"{core_type}{number_int}"
+
+    return {
+        "display": display,
+        "compactKey": compact_key,
+        "coreKey": core_key,
+        "prefix": prefix,
+        "coreType": core_type,
+        "numberInt": number_int,
+    }
 _LONG_MP_TOKEN_PAT = re.compile(r"^(?:M|P)\d{5,}$")
 _LONG_T_TOKEN_PAT = re.compile(r"^T\d{6,}$")
 _ALPHA_DASH_NUM_PAT = re.compile(r"^[A-Z]-\d+$")
@@ -192,10 +341,21 @@ def expand_lift_token_or_range(raw_text: str, from_equipment_field: bool = False
     if not raw_text:
         return []
 
-    cleaned = raw_text.replace("–", "-").replace("—", "-")
-    # Repair common OCR character slips in prefixed lift tags (e.g. "T1-P[01" -> "T1-PE01", "T1-PEO6"/"T1-PED3" -> "T1-PE06"/"T1-PE03")
+    cleaned = raw_text.replace("–", "-").replace("—", "-").replace("−", "-")
+    # Repair common OCR character slips in lift tags (e.g. "T1-P[01" -> "T1-PE01", "B-FLO1" -> "B-FL01", "FL0I" -> "FL01")
     cleaned = _OCR_SLIP_PE_BRACKET_PAT.sub("PE", cleaned)
     cleaned = _OCR_SLIP_PE_ZERO_PAT.sub("0", cleaned)
+    cleaned = _OCR_SLIP_GENERAL_ZERO_PAT.sub(r"\g<1>0\g<2>", cleaned)
+    cleaned = _OCR_SLIP_ZERO_I_PAT.sub(r"\g<1>1\g<2>", cleaned)
+    # Normalize spaces around hyphens between tower prefix and lift tag (e.g. "B - FL01" -> "B-FL01")
+    cleaned = _HYPHEN_SPACE_PAT.sub(r"\1-\2", cleaned)
+    if from_equipment_field:
+        # Collapse single space inside known 2-letter lift codes without touching "FLOOR 1" / "FLR 1"
+        cleaned = _CODE_DIGIT_SPACE_PAT.sub(r"\1\2", cleaned)
+        cleaned = _TOWER_CODE_SPACE_PAT.sub(
+            lambda m: m.group(0) if m.group(1) in _NON_TOWER_SPACE_WORDS else f"{m.group(1)}-{m.group(2)}{m.group(3)}",
+            cleaned,
+        )
     found: List[str] = []
 
     def add_unique(val: str) -> None:
@@ -204,6 +364,9 @@ def expand_lift_token_or_range(raw_text: str, from_equipment_field: bool = False
             return
         compact = v.replace("-", "")
         tail = v.split("-")[-1]
+        m_num = re.search(r"(\d+)$", tail)
+        if m_num and int(m_num.group(1)) == 0:
+            return
         if _NON_LIFT_PREFIX_PAT.match(tail):
             return
         if not from_equipment_field and (compact in NON_LIFT_TOKENS or v in NON_LIFT_TOKENS):
@@ -340,6 +503,8 @@ def extract_slot_lift_ids(raw_text: str) -> List[str]:
     for m in _SLOT_SHORT_RE.finditer(raw_text.upper()):
         tok = m.group(1).upper()
         if tok[0] in _SLOT_SHEET_PREFIXES or tok == "E81":
+            continue
+        if int(tok[1:]) == 0:
             continue
         _add(tok)
 

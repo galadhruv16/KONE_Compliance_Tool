@@ -1,7 +1,14 @@
 import re
 from typing import Any, Dict, List, Optional, Set, Tuple
 
-from pdf_utils import _NON_LIFT_PREFIX_PAT, expand_lift_token_or_range, extract_slot_lift_ids
+from discovery.classifiers import sanitize_legend_text
+from pdf_utils import (
+    _NON_LIFT_PREFIX_PAT,
+    canonicalize_lift_display,
+    expand_lift_token_or_range,
+    extract_slot_lift_ids,
+    lift_canonical_key,
+)
 
 
 _EQUIP_NUM_LABEL_RE = re.compile(
@@ -52,7 +59,7 @@ _VIEW_CAPTION_SAP_RE = re.compile(
     re.IGNORECASE,
 )
 _INLINE_LIFT_SAP_RE = re.compile(
-    r"\b((?:[A-Z]{1,3}\d{0,2}-)?[A-Z]{1,4}0?\d{1,2})\s*\(\s*(\d{7,10})\s*\)",
+    r"\b((?:[A-Z]{1,3}\d{0,2}\s*-\s*)?[A-Z]{1,4}\s*0?\d{1,2})\s*\(\s*(\d{7,10})\s*\)",
     re.IGNORECASE,
 )
 _DRG_NUMBER_LINE_RE = re.compile(r"T[-−]\d|-\d{2}-", re.IGNORECASE)
@@ -68,7 +75,7 @@ def extract_inline_lift_sap_pairs(lines_src: List[str]) -> Dict[str, str]:
         if not line or _DRG_NUMBER_LINE_RE.search(line):
             continue
         for m in _INLINE_LIFT_SAP_RE.finditer(line):
-            raw_lift = m.group(1).strip()
+            raw_lift = canonicalize_lift_display(m.group(1))
             sap_id = m.group(2).strip()
             valid = extract_slot_lift_ids(raw_lift)
             if len(valid) == 1 and sap_id not in pairs:
@@ -88,11 +95,24 @@ def _slice_until_slot_stop(lines: List[str], start_idx: int, max_len: int = 6) -
 
 
 def _dedupe_prefixed_lifts(items: List[str]) -> List[str]:
-    prefixed_tails = {lid.split("-", 1)[1] for lid in items if "-" in lid}
-    prefixed_towers = {lid.split("-", 1)[0] for lid in items if "-" in lid}
+    # First collapse items sharing the same compactKey, preferring hyphenated canonical forms (e.g. B-FL01 over BFL01)
+    by_compact: Dict[str, str] = {}
+    for lid in items:
+        up = canonicalize_lift_display(lid)
+        if not up:
+            continue
+        ck = lift_canonical_key(up)["compactKey"]
+        prev = by_compact.get(ck)
+        if prev is None:
+            by_compact[ck] = up
+        elif ("-" in up and "-" not in prev) or (("-" in up) == ("-" in prev) and len(up) > len(prev)):
+            by_compact[ck] = up
+    collapsed = list(by_compact.values())
+    prefixed_tails = {lid.split("-", 1)[1] for lid in collapsed if "-" in lid}
+    prefixed_towers = {lid.split("-", 1)[0] for lid in collapsed if "-" in lid}
     return [
         lid
-        for lid in items
+        for lid in collapsed
         if "-" in lid or (lid not in prefixed_tails and lid not in prefixed_towers)
     ]
 
@@ -295,9 +315,13 @@ def _extract_scoped_lift_candidates(
             ):
                 scoped_texts.append(line.strip())
 
+    top_lines = sanitize_legend_text("\n".join(top_lines)).splitlines()
+    mid_lines = sanitize_legend_text("\n".join(mid_lines)).splitlines()
+    panel_lines = sanitize_legend_text("\n".join(panel_lines)).splitlines()
+
     if has_tech_spec:
         spec_hdr_line_re = re.compile(
-            r"equipment\s*numb|technical\s*spec|^(?:[A-Z]\d-)?(?:[A-Z]{2,4}0?\d|[A-Z]\d{1,2})\b|\b(?:[A-Z]{1,3}\d{0,2}-)?[A-Z]{1,4}0?\d{1,2}\s*\(\s*\d{7,10}\s*\)",
+            r"equipment\s*numb|technical\s*spec|^(?:[A-Z]\d-)?(?:[A-Z]{2,4}0?\d|[A-Z]\d{1,2})\b|\b(?:[A-Z]{1,3}\d{0,2}\s*-\s*)?[A-Z]{1,4}\s*0?\d{1,2}\s*\(\s*\d{7,10}\s*\)",
             re.I,
         )
         for line in top_lines:
@@ -362,13 +386,18 @@ def collect_trusted_slot_lift_vocab(
     )
 
     if has_tech_spec and spec_hdr_lines:
-        slot_chunks.append(" ".join(spec_hdr_lines))
+        clean_hdr = sanitize_legend_text("\n".join(spec_hdr_lines)).splitlines()
+        if clean_hdr:
+            slot_chunks.append(" ".join(clean_hdr))
 
     slot_trigger_re = re.compile(
         rf"(?:for\s*elevator|{_EQUIP_NUM_LABEL_RE.pattern}|technical\s+specification(?:\s+for\s+elevator)?|headroom\s*&\s*pit|floor\s*chart\s*(?:for|:)|similar\s+(?:of|to)|same\s+as)",
         re.I,
     )
-    for src in (title_block_lines, panel_lines, top_lines, mid_lines):
+    clean_top = sanitize_legend_text("\n".join(top_lines)).splitlines()
+    clean_mid = sanitize_legend_text("\n".join(mid_lines)).splitlines()
+    clean_panel = sanitize_legend_text("\n".join(panel_lines)).splitlines()
+    for src in (title_block_lines, clean_panel, clean_top, clean_mid):
         for idx, line in enumerate(src):
             if slot_trigger_re.search(line) and not re.search(
                 r"(?:see|refer)\s+technical\s+spec", line, re.I

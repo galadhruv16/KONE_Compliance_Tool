@@ -1,10 +1,20 @@
-import { execFile } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { promisify } from 'node:util';
 import { logger } from '../../logging/logger.js';
 
-const execFileAsync = promisify(execFile);
+const PROGRESS_PREFIX = '__PROGRESS__';
+const MAX_STDOUT_BYTES = 25 * 1024 * 1024;
+const MAX_STDERR_TAIL_CHARS = 4096;
+
+export interface PythonWorkerProgressEvent {
+  phase: string;
+  current: number;
+  total: number;
+  message: string;
+  pageNumber?: number;
+  sheetCode?: string;
+}
 
 function sanitizeWorkerText(raw: string): string {
   return raw
@@ -53,7 +63,8 @@ export async function resolvePythonExecutable(): Promise<string> {
 export async function runPythonWorkerJson<T extends { ok: boolean; code?: string; message?: string }>(
   scriptPath: string,
   args: string[],
-  timeoutMs = 120_000
+  timeoutMs = 120_000,
+  onProgress?: (event: PythonWorkerProgressEvent) => void
 ): Promise<T> {
   const pythonExe = await resolvePythonExecutable();
 
@@ -67,37 +78,185 @@ export async function runPythonWorkerJson<T extends { ok: boolean; code?: string
     );
   }
 
-  let stdout = '';
-  try {
-    const result = await execFileAsync(pythonExe, [scriptPath, ...args], {
-      timeout: timeoutMs,
-      maxBuffer: 25 * 1024 * 1024,
+  const scriptName = path.basename(scriptPath);
+
+  const stdout = await new Promise<string>((resolve, reject) => {
+    const child = spawn(pythonExe, [scriptPath, ...args], {
       windowsHide: true,
+      env: { ...process.env, PYTHONUNBUFFERED: '1' },
+      stdio: ['ignore', 'pipe', 'pipe'],
     });
-    stdout = result.stdout;
-  } catch (err) {
-    const execErr = err as { message?: string; killed?: boolean; signal?: string; stderr?: string };
-    const isTimeout = Boolean(
-      execErr?.killed && (execErr?.signal === 'SIGTERM' || !execErr?.signal)
-    );
-    const stderrTail = typeof execErr?.stderr === 'string' ? execErr.stderr.trim().slice(-300) : '';
-    const scriptName = path.basename(scriptPath);
-    logger.error('Python worker execution failed', {
-      event: 'gad.python_worker.failed',
-      script: scriptName,
-      isTimeout,
-      signal: execErr?.signal ?? null,
-      stderrTail: sanitizeWorkerText(stderrTail),
+
+    const stdoutChunks: Buffer[] = [];
+    let stdoutBytes = 0;
+    let stderrLineBuffer = '';
+    let stderrErrorTail = '';
+    let settled = false;
+    let timedOut = false;
+    let tooLarge = false;
+    let sigkillTimer: NodeJS.Timeout | null = null;
+
+    const cleanupTimers = () => {
+      clearTimeout(timeoutHandle);
+      if (sigkillTimer) {
+        clearTimeout(sigkillTimer);
+        sigkillTimer = null;
+      }
+    };
+
+    const fail = (err: PythonWorkerError) => {
+      if (settled) return;
+      settled = true;
+      cleanupTimers();
+      reject(err);
+    };
+
+    const appendStderrError = (line: string) => {
+      if (!line) return;
+      stderrErrorTail = (stderrErrorTail ? `${stderrErrorTail}\n${line}` : line).slice(
+        -MAX_STDERR_TAIL_CHARS
+      );
+    };
+
+    const processStderrLine = (rawLine: string) => {
+      const line = rawLine.trim();
+      if (!line) return;
+      if (line.startsWith(PROGRESS_PREFIX)) {
+        const jsonPart = line.slice(PROGRESS_PREFIX.length);
+        try {
+          const parsed = JSON.parse(jsonPart) as PythonWorkerProgressEvent;
+          if (parsed && typeof parsed.phase === 'string' && typeof parsed.message === 'string') {
+            onProgress?.(parsed);
+          }
+        } catch {
+          // Silently ignore malformed progress lines; never leak into stderrErrorTail
+        }
+        return;
+      }
+      appendStderrError(line);
+    };
+
+    const timeoutHandle = setTimeout(() => {
+      if (settled) return;
+      timedOut = true;
+      try {
+        child.kill('SIGTERM');
+      } catch {
+        // Ignore if already exited
+      }
+      sigkillTimer = setTimeout(() => {
+        try {
+          if (child.exitCode === null && child.signalCode === null) {
+            child.kill('SIGKILL');
+          }
+        } catch {
+          // Ignore if already exited
+        }
+      }, 1500);
+      sigkillTimer.unref();
+    }, timeoutMs);
+
+    child.stdout.on('data', (chunk: Buffer) => {
+      stdoutBytes += chunk.length;
+      if (stdoutBytes > MAX_STDOUT_BYTES) {
+        if (!tooLarge) {
+          tooLarge = true;
+          try {
+            child.kill('SIGTERM');
+          } catch {
+            // Ignore
+          }
+        }
+        return;
+      }
+      stdoutChunks.push(chunk);
     });
-    const detail = isTimeout
-      ? `Local Python worker (${scriptName}) timed out after ${Math.round(timeoutMs / 1000)}s.`
-      : `Local Python worker (${scriptName}) failed to complete.`;
-    throw new PythonWorkerError(
-      isTimeout ? 'PDF_WORKER_TIMEOUT' : 'PDF_WORKER_EXECUTION_FAILED',
-      detail,
-      isTimeout ? 504 : 500
-    );
-  }
+
+    child.stderr.setEncoding('utf8');
+    child.stderr.on('data', (chunk: string) => {
+      stderrLineBuffer += chunk;
+      const lines = stderrLineBuffer.split(/\r?\n/);
+      stderrLineBuffer = lines.pop() ?? '';
+      for (const line of lines) {
+        processStderrLine(line);
+      }
+    });
+
+    child.on('error', (spawnErr) => {
+      logger.error('Failed to spawn Python worker', {
+        event: 'gad.python_worker.spawn_error',
+        script: scriptName,
+        reason: sanitizeWorkerText(spawnErr.message),
+      });
+      fail(
+        new PythonWorkerError(
+          'PDF_WORKER_EXECUTION_FAILED',
+          `Local Python worker (${scriptName}) failed to start.`,
+          500
+        )
+      );
+    });
+
+    child.on('close', (code, signal) => {
+      if (stderrLineBuffer) {
+        processStderrLine(stderrLineBuffer);
+        stderrLineBuffer = '';
+      }
+      cleanupTimers();
+
+      if (tooLarge) {
+        fail(
+          new PythonWorkerError(
+            'PDF_WORKER_OUTPUT_TOO_LARGE',
+            `Local Python worker (${scriptName}) output exceeded 25 MB limit.`,
+            500
+          )
+        );
+        return;
+      }
+
+      if (timedOut) {
+        logger.error('Python worker execution timed out', {
+          event: 'gad.python_worker.failed',
+          script: scriptName,
+          isTimeout: true,
+          signal: signal ?? null,
+          stderrTail: sanitizeWorkerText(stderrErrorTail.slice(-300)),
+        });
+        fail(
+          new PythonWorkerError(
+            'PDF_WORKER_TIMEOUT',
+            `Local Python worker (${scriptName}) timed out after ${Math.round(timeoutMs / 1000)}s.`,
+            504
+          )
+        );
+        return;
+      }
+
+      if (code !== 0 || signal) {
+        logger.error('Python worker execution failed', {
+          event: 'gad.python_worker.failed',
+          script: scriptName,
+          isTimeout: false,
+          exitCode: code,
+          signal: signal ?? null,
+          stderrTail: sanitizeWorkerText(stderrErrorTail.slice(-300)),
+        });
+        fail(
+          new PythonWorkerError(
+            'PDF_WORKER_EXECUTION_FAILED',
+            `Local Python worker (${scriptName}) failed to complete.`,
+            500
+          )
+        );
+        return;
+      }
+
+      if (settled) return;
+      settled = true;
+      resolve(Buffer.concat(stdoutChunks).toString('utf8'));
+    });
+  });
 
   let parsed: T;
   try {

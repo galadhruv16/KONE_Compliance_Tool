@@ -1,10 +1,14 @@
 import path from 'node:path';
 import { GadPageTriageState } from '../../types/gad.js';
 import { PdfValidationError } from './pdfInventory.service.js';
-import { PythonWorkerError, runPythonWorkerJson } from './pythonWorker.js';
+import { PythonWorkerError, PythonWorkerProgressEvent, runPythonWorkerJson } from './pythonWorker.js';
 
 export interface PageTriageWorker {
-  triagePdf(pdfPath: string, normThumbsDir: string): Promise<GadPageTriageState[]>;
+  triagePdf(
+    pdfPath: string,
+    normThumbsDir: string,
+    onProgress?: (event: PythonWorkerProgressEvent) => void
+  ): Promise<GadPageTriageState[]>;
   renderSingleNormalizedThumb(
     pdfPath: string,
     pageNumber: number,
@@ -36,13 +40,18 @@ export class PythonPageTriageWorker implements PageTriageWorker {
     this.scriptPath = scriptPath;
   }
 
-  async triagePdf(pdfPath: string, normThumbsDir: string): Promise<GadPageTriageState[]> {
+  async triagePdf(
+    pdfPath: string,
+    normThumbsDir: string,
+    onProgress?: (event: PythonWorkerProgressEvent) => void
+  ): Promise<GadPageTriageState[]> {
     let parsed: TriageRawOutput;
     try {
       parsed = await runPythonWorkerJson<TriageRawOutput>(
         this.scriptPath,
         [pdfPath, normThumbsDir],
-        180_000
+        180_000,
+        onProgress
       );
     } catch (err) {
       if (err instanceof PythonWorkerError) {

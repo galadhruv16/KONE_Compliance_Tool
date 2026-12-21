@@ -1,0 +1,243 @@
+import React from 'react';
+import { GadMappingWorkbench } from '../components/gads/mapping/GadMappingWorkbench.js';
+import { GadLiveProgressPanel } from '../components/gads/wizard/GadLiveProgressPanel.js';
+import { GadWizardLayout } from '../components/gads/wizard/GadWizardLayout.js';
+import { useGadLiveProgress } from '../hooks/useGadLiveProgress.js';
+import type {
+  GadElevatorMappingEntry,
+  GadPdfSlotKey,
+  GadProjectMapping,
+  GadProjectStep,
+  GadProjectWorkspace,
+  GadSheetPairMapping,
+} from '../types/gad.js';
+
+interface GadMappingPageProps {
+  project: GadProjectWorkspace;
+  mapping: GadProjectMapping | null;
+  cacheVersion: string;
+  hasResults: boolean;
+  isProposing: boolean;
+  isSaving: boolean;
+  isDiscoveringAndProposing: boolean;
+  actionError: string | null;
+  onPreviewPage: (slotKey: GadPdfSlotKey, pageNumber: number) => void;
+  onPropose: () => void;
+  onDiscoverAndPropose: () => void;
+  onSaveMapping: (
+    elevators: GadElevatorMappingEntry[],
+    sheetPairs: GadSheetPairMapping[],
+    lock: boolean
+  ) => Promise<unknown>;
+  onNavigateStep: (step: GadProjectStep, opts?: { search?: string }) => void;
+  onBackToWorkspaces: () => void;
+  onSwitchMode: () => void;
+}
+
+export const GadMappingPage: React.FC<GadMappingPageProps> = ({
+  project,
+  mapping,
+  cacheVersion,
+  hasResults,
+  isProposing,
+  isSaving,
+  isDiscoveringAndProposing,
+  actionError,
+  onPreviewPage,
+  onPropose,
+  onDiscoverAndPropose,
+  onSaveMapping,
+  onNavigateStep,
+  onBackToWorkspaces,
+  onSwitchMode,
+}) => {
+  const { progress, elapsedSeconds } = useGadLiveProgress(
+    project.projectId,
+    isDiscoveringAndProposing
+  );
+  const confirmed = project.rosterVerification?.confirmedRoster ?? [];
+
+  return (
+    <GadWizardLayout
+      project={project}
+      activeStep="mapping"
+      hasLockedMapping={Boolean(mapping?.locked)}
+      hasResults={hasResults}
+      actionError={actionError}
+      onNavigateStep={onNavigateStep}
+      onBackToWorkspaces={onBackToWorkspaces}
+      onSwitchMode={onSwitchMode}
+    >
+      {confirmed.length > 0 && (
+        <div style={styles.rosterBar}>
+          <span>
+            <strong style={{ color: '#065F46' }}>Confirmed Elevators ({confirmed.length}):</strong>{' '}
+            {confirmed.map((c) => c.canonicalId).join(', ')}
+          </span>
+          <button
+            type="button"
+            style={styles.smallLinkBtn}
+            onClick={() => onNavigateStep('roster')}
+          >
+            ← Review Roster
+          </button>
+        </div>
+      )}
+
+      {mapping?.locked && (
+        <div style={styles.lockedBanner}>
+          <span>
+            <strong>Mapping is Locked</strong> — ready for CAD extraction and MS2 comparison.
+          </span>
+          <div style={styles.lockedBtns}>
+            {hasResults && (
+              <button
+                type="button"
+                style={styles.primaryBtn}
+                onClick={() => onNavigateStep('results')}
+              >
+                View Results →
+              </button>
+            )}
+            <button
+              type="button"
+              style={styles.secondaryBtn}
+              onClick={() => onNavigateStep('processing', { search: '?rerun=1' })}
+            >
+              {hasResults ? 'Re-Run Analysis' : 'Start Analysis →'}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {isDiscoveringAndProposing && (
+        <div style={{ marginBottom: '16px' }}>
+          <GadLiveProgressPanel
+            compact
+            title="Discovering All Sheets & Proposing Mapping..."
+            progress={progress}
+            elapsedSeconds={elapsedSeconds}
+          />
+        </div>
+      )}
+
+      {mapping ? (
+        <GadMappingWorkbench
+          project={project}
+          mapping={mapping}
+          cacheVersion={cacheVersion}
+          isSaving={isSaving}
+          isProposing={isProposing}
+          onPreviewPage={onPreviewPage}
+          onPropose={onPropose}
+          onSave={async (elevators, sheetPairs, lock) => {
+            const saved = await onSaveMapping(elevators, sheetPairs, lock);
+            if (saved && lock) {
+              onNavigateStep('processing');
+            }
+          }}
+        />
+      ) : (
+        <div style={styles.emptyCard}>
+          <h2 style={styles.emptyTitle}>No Sheet Mapping Generated Yet</h2>
+          <p style={styles.emptyText}>
+            Run full sheet discovery and generate proposed Supply-Line ↔ Customer-Approved sheet pairs.
+          </p>
+          <button
+            type="button"
+            disabled={isDiscoveringAndProposing}
+            style={styles.primaryBtn}
+            onClick={onDiscoverAndPropose}
+          >
+            {isDiscoveringAndProposing ? 'Discovering Sheets...' : 'Discover & Propose Sheet Mapping'}
+          </button>
+        </div>
+      )}
+    </GadWizardLayout>
+  );
+};
+
+const styles: Record<string, React.CSSProperties> = {
+  rosterBar: {
+    display: 'flex',
+    flexWrap: 'wrap',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    gap: '10px',
+    backgroundColor: '#ECFDF5',
+    border: '1px solid #A7F3D0',
+    borderRadius: '10px',
+    padding: '10px 16px',
+    marginBottom: '14px',
+    fontSize: '13px',
+    color: '#0F172A',
+  },
+  smallLinkBtn: {
+    backgroundColor: '#FFFFFF',
+    border: '1px solid #6EE7B7',
+    color: '#065F46',
+    fontSize: '12px',
+    fontWeight: 600,
+    padding: '4px 10px',
+    borderRadius: '6px',
+    cursor: 'pointer',
+  },
+  lockedBanner: {
+    display: 'flex',
+    flexWrap: 'wrap',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    gap: '12px',
+    backgroundColor: '#EFF6FF',
+    border: '1px solid #BFDBFE',
+    borderRadius: '10px',
+    padding: '12px 16px',
+    marginBottom: '16px',
+    fontSize: '13px',
+    color: '#1E3A8A',
+  },
+  lockedBtns: {
+    display: 'flex',
+    gap: '8px',
+    flexWrap: 'wrap',
+  },
+  primaryBtn: {
+    backgroundColor: '#0055D4',
+    border: 'none',
+    color: '#FFFFFF',
+    fontSize: '12.5px',
+    fontWeight: 700,
+    padding: '8px 14px',
+    borderRadius: '7px',
+    cursor: 'pointer',
+  },
+  secondaryBtn: {
+    backgroundColor: '#FFFFFF',
+    border: '1px solid #93C5FD',
+    color: '#0055D4',
+    fontSize: '12.5px',
+    fontWeight: 600,
+    padding: '7px 14px',
+    borderRadius: '7px',
+    cursor: 'pointer',
+  },
+  emptyCard: {
+    backgroundColor: '#FFFFFF',
+    border: '1px solid #E2E8F0',
+    borderRadius: '14px',
+    padding: '38px 28px',
+    textAlign: 'center',
+  },
+  emptyTitle: {
+    margin: '0 0 8px 0',
+    fontSize: '18px',
+    fontWeight: 700,
+    color: '#0F172A',
+  },
+  emptyText: {
+    margin: '0 auto 18px auto',
+    maxWidth: '480px',
+    fontSize: '13.5px',
+    color: '#64748B',
+  },
+};

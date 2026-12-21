@@ -10,6 +10,8 @@ export const STAGE_LABELS: Record<GadProjectStage, string> = {
   CREATED: 'New Project',
   FILES_UPLOADED: 'PDFs Uploaded',
   TRIAGED: 'Pages Ready',
+  ROSTER_PENDING: 'Verify Elevators',
+  ROSTER_CONFIRMED: 'Elevators Confirmed',
   DISCOVERED: 'Sheets Discovered',
   MAPPED: 'Mapped',
   EXTRACTED: 'Specs Extracted',

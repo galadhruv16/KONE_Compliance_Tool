@@ -25,7 +25,7 @@ from discovery.ocr_regions import (  # noqa: E402, F401
     render_normalized_page_bgr,
     run_rapidocr_regions,
 )
-from discovery.pipeline import discover_pages  # noqa: E402, F401
+from discovery.pipeline import discover_pages, scan_gsheets_only  # noqa: E402, F401
 
 
 def main() -> int:
@@ -34,7 +34,11 @@ def main() -> int:
         return 0
     spec_path = Path(os.path.abspath(sys.argv[1]))
     try:
-        print(json.dumps(discover_pages(spec_path)))
+        spec = json.loads(spec_path.read_text(encoding="utf-8"))
+        if spec.get("mode") == "G_SHEETS_ONLY":
+            print(json.dumps(scan_gsheets_only(spec_path)))
+        else:
+            print(json.dumps(discover_pages(spec_path)))
     except Exception as exc:
         print(json.dumps({"ok": False, "code": "SHEET_DISCOVERY_FAILED", "message": f"Sheet discovery worker error: {exc}"}))
     return 0

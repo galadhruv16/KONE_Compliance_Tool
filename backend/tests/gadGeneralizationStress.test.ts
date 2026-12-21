@@ -1233,4 +1233,113 @@ print(json.dumps(disc))
     assert.ok(disc.pages[0].subViews.includes('CAR_SHAFT_PLAN'));
     assert.deepStrictEqual(disc.pages[0].elevatorIds, ['FL1']);
   });
+
+  it('11. strips ABBREVIATIONS USED legend blocks, rejects 0-numbered lifts (D0), repairs O/D/space OCR slips, and consolidates SAP+compactKey variants', async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'kone-w1-canon-'));
+    tempRoots.push(tmpDir);
+    const pyExe = await resolvePythonExecutable();
+    const pythonDir = path.resolve(__dirname, '../python');
+
+    const script = `
+import json, sys
+from pathlib import Path
+import fitz
+
+sys.path.insert(0, ${JSON.stringify(pythonDir)})
+from pdf_utils import canonicalize_lift_display, extract_slot_lift_ids, lift_canonical_key
+from discovery.classifiers import detect_sub_views, sanitize_legend_text
+from discovery.pipeline import discover_pages
+
+# 1. ABBREVIATIONS USED (no colon) and standalone CAD definition lines stripped
+legend_sample = "ABBREVIATIONS USED\\nWW - SHAFT WIDTH\\nDD - CAR DEPTH\\nCH - CAR INTERNAL HEIGHT\\nD0 CAR DEPTH"
+cleaned = sanitize_legend_text(legend_sample)
+assert cleaned.strip() == "", f"Expected empty after legend strip, got: {cleaned!r}"
+views = detect_sub_views("INSTALLATION LAYOUT", "", "", legend_sample, legend_sample)
+assert "TECH_SPEC_TABLE" not in views, f"Legend falsely triggered TECH_SPEC_TABLE: {views}"
+
+# Standalone OCR-broken legend line without header
+standalone_cleaned = sanitize_legend_text("D0  CAR DEPTH\\nCH - CAR INTERNAL HEIGHT\\n2750 WW")
+assert "D0" not in standalone_cleaned and "CH -" not in standalone_cleaned and "2750 WW" in standalone_cleaned
+
+# 2. 0-numbered lift guard rejects D0, C0, L0, etc. and SI unit tokens CM2/MM2/KG1/KN5
+assert extract_slot_lift_ids("D0 CAR DEPTH") == []
+assert extract_slot_lift_ids("C0 L0 P0 F0 E0 M0 S0") == []
+assert extract_slot_lift_ids("5 cm2 area 10 MM2 20 KG1 30 KN5 50 HZ1") == []
+
+# 3. OCR O/D->0 and 0I->01 repair + spacing normalization without rewriting FLOOR 1 / FLR 01
+assert extract_slot_lift_ids("MACHINE ROOM PLAN: B-FLO1(46296785)") == ["B-FL01"]
+assert extract_slot_lift_ids("T1-PEO6 FLD2 FL0I") == ["T1-PE06", "FL02", "FL01"]
+assert extract_slot_lift_ids("B - FL 01") == ["B-FL01"]
+assert extract_slot_lift_ids("FL 01") == ["FL01"]
+assert extract_slot_lift_ids("FLOOR 1") == []
+assert extract_slot_lift_ids("FLR 01") == []
+assert extract_slot_lift_ids("FLOORS 1") == []
+
+# 4. Canonical key parity checks
+assert canonicalize_lift_display("B - FL 01") == "B-FL01"
+assert canonicalize_lift_display("B FL 1") == "B-FL1"
+assert lift_canonical_key("B-FL01")["compactKey"] == "BFL1"
+assert lift_canonical_key("BFL01")["compactKey"] == "BFL1"
+assert lift_canonical_key("B - FL 01")["compactKey"] == "BFL1"
+assert lift_canonical_key("B-FLO1")["compactKey"] == "BFL1"
+assert lift_canonical_key("B-FL1")["compactKey"] == "BFL1"
+assert lift_canonical_key("FL 01")["coreKey"] == "FL1"
+assert lift_canonical_key("FL 01")["prefix"] == ""
+
+# 5. SAP + compactKey consolidation across 7-page SHX packet (BFL01 on p1, B-FL01/B-FLO1 on p2-7)
+pdf_path = Path(${JSON.stringify(path.join(tmpDir, 'sap_compact_consolidate.pdf'))})
+doc = fitz.open()
+def add_shx(pg, x, y, txt):
+    a = pg.add_freetext_annot(fitz.Rect(x, y, x + 220, y + 18), txt)
+    a.set_info(title="AutoCAD SHX Text", content=txt)
+    a.update()
+
+p1 = doc.new_page(width=1190, height=842)
+add_shx(p1, 50, 40, "TECHNICAL SPECIFICATION FOR ELEVATOR")
+add_shx(p1, 50, 62, "Equipment Number BFL01(46296785)")
+add_shx(p1, 700, 720, "GENERAL DRAWING")
+add_shx(p1, 700, 750, "T-000123456-01-01-G-1")
+for k in range(18):
+    add_shx(p1, 50, 120 + k * 25, f"Param {k}")
+
+for idx in range(2, 8):
+    pg = doc.new_page(width=1190, height=842)
+    tag = "B-FLO1(46296785)" if idx in (4, 6) else "B-FL01(46296785)"
+    add_shx(pg, 50, 40, f"CAR AND SHAFT PLAN FOR ELEVATOR(S): {tag}")
+    add_shx(pg, 50, 70, "ABBREVIATIONS USED")
+    add_shx(pg, 50, 90, "DD - CAR DEPTH")
+    add_shx(pg, 50, 110, "D0 CAR DEPTH")
+    add_shx(pg, 50, 130, "CH - CAR INTERNAL HEIGHT")
+    add_shx(pg, 700, 720, "INSTALLATION LAYOUT")
+    add_shx(pg, 700, 750, f"T-000123456-01-01-I-{idx-1}")
+    for k in range(18):
+        add_shx(pg, 50, 160 + k * 25, f"Dim {k}")
+
+doc.save(str(pdf_path))
+doc.close()
+
+spec_path = Path(${JSON.stringify(path.join(tmpDir, 'consolidate_spec.json'))})
+spec_path.write_text(json.dumps({
+    "pdfPath": str(pdf_path),
+    "originalName": "consolidate.pdf",
+    "pages": [{"pageNumber": i, "rotationDeg": 0, "skewDeg": 0.0} for i in range(1, 8)]
+}), encoding="utf-8")
+disc = discover_pages(spec_path)
+print(json.dumps(disc))
+`;
+    const { stdout } = await execFileAsync(pyExe, ['-c', script], { timeout: 60000, windowsHide: true });
+    const disc = JSON.parse(stdout.trim()) as {
+      ok: boolean;
+      pages: Array<{ pageNumber: number; elevatorIds: string[]; contractElevatorIds: string[]; subViews: string[] }>;
+    };
+    assert.strictEqual(disc.ok, true);
+    assert.strictEqual(disc.pages.length, 7);
+    for (const pg of disc.pages) {
+      assert.deepStrictEqual(pg.elevatorIds, ['B-FL01']);
+      assert.deepStrictEqual(pg.contractElevatorIds, ['B-FL01']);
+      if (pg.pageNumber >= 2) {
+        assert.ok(!pg.subViews.includes('TECH_SPEC_TABLE'), `Page ${pg.pageNumber} should not have TECH_SPEC_TABLE`);
+      }
+    }
+  });
 });

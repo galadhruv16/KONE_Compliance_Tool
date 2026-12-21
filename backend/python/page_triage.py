@@ -20,6 +20,7 @@ from pdf_utils import (
     create_rapidocr,
     deskew_bgr,
     detect_cad_frame_and_title_block,
+    emit_progress,
     render_page_bgr as _shared_render_page_bgr,
     rotate_bgr_clockwise,
     save_bgr_png,
@@ -508,6 +509,13 @@ def triage_pdf(pdf_path: Path, norm_thumbs_dir: Path) -> Dict[str, Any]:
         pages_out: List[Dict[str, Any]] = []
 
         for idx in range(doc.page_count):
+            emit_progress(
+                "TRIAGE_PAGE",
+                idx + 1,
+                doc.page_count,
+                f"Checking orientation & layout on page {idx + 1} of {doc.page_count}...",
+                page_number=idx + 1,
+            )
             page = doc.load_page(idx)
             pdf_rot = int(page.rotation or 0)
             extracted_text = (page.get_text("text") or "").strip()

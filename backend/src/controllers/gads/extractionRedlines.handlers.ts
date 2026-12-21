@@ -2,6 +2,7 @@ import { NextFunction, Request, Response } from 'express';
 import { logger } from '../../logging/logger.js';
 import { ApiResponse } from '../../types/api.js';
 import { RedlineHunterWorker } from '../../services/gads/redlineHunt.service.js';
+import { SheetDiscoveryWorker } from '../../services/gads/sheetDiscovery.service.js';
 import { SpecExtractionWorker } from '../../services/gads/specExtraction.service.js';
 import { VisionReader } from '../../services/gads/visionReader.service.js';
 import { GadWorkspaceStore } from '../../services/gads/workspace.store.js';
@@ -11,9 +12,130 @@ export function createExtractionRedlineHandlers(
   store: GadWorkspaceStore,
   specWorker: SpecExtractionWorker,
   huntWorker: RedlineHunterWorker,
-  visionReader: VisionReader
+  visionReader: VisionReader,
+  discoveryWorker?: SheetDiscoveryWorker
 ) {
   return {
+    getProgress: async (
+      req: Request,
+      res: Response,
+      next: NextFunction
+    ): Promise<void> => {
+      try {
+        store.resolveProjectDir(req.params.projectId);
+        const progress = store.progressTracker.getSnapshot(req.params.projectId);
+        res.status(200).json({
+          success: true,
+          data: { progress },
+        });
+      } catch (err) {
+        if (handleKnownWorkspaceError(err, req, res)) return;
+        next(err);
+      }
+    },
+
+    streamProgress: async (
+      req: Request,
+      res: Response,
+      next: NextFunction
+    ): Promise<void> => {
+      try {
+        const projectId = req.params.projectId;
+        store.resolveProjectDir(projectId);
+
+        res.setHeader('Content-Type', 'text/event-stream');
+        res.setHeader('Cache-Control', 'no-cache, no-transform');
+        res.setHeader('Connection', 'keep-alive');
+        res.setHeader('X-Accel-Buffering', 'no');
+        res.flushHeaders();
+
+        const sendEvent = (evt: unknown) => {
+          if (res.writableEnded || res.destroyed) return;
+          res.write(`data: ${JSON.stringify(evt)}\n\n`);
+        };
+
+        // Emit immediate snapshot
+        sendEvent(store.progressTracker.getSnapshot(projectId));
+
+        const unsubscribe = store.progressTracker.subscribe(projectId, sendEvent);
+        const heartbeat = setInterval(() => {
+          if (res.writableEnded || res.destroyed) return;
+          res.write(': ping\n\n');
+        }, 15_000);
+        heartbeat.unref();
+
+        req.on('close', () => {
+          clearInterval(heartbeat);
+          unsubscribe();
+        });
+      } catch (err) {
+        if (handleKnownWorkspaceError(err, req, res)) return;
+        next(err);
+      }
+    },
+
+    discoverAndPropose: async (
+      req: Request,
+      res: Response,
+      next: NextFunction
+    ): Promise<void> => {
+      const startedAt = Date.now();
+      try {
+        if (!discoveryWorker) {
+          throw new Error('Sheet discovery worker is not configured.');
+        }
+        const { project, mapping } = await store.runDiscoverAndPropose(
+          req.params.projectId,
+          discoveryWorker
+        );
+        logger.info('Completed combined discovery and mapping proposal', {
+          event: 'gad.workspace.discover_and_propose',
+          correlationId: req.correlationId,
+          projectId: project.projectId,
+          pairedCount: project.mappingSummary?.pairedCount ?? 0,
+          totalElevators: project.mappingSummary?.totalElevators ?? 0,
+          durationMs: Date.now() - startedAt,
+        });
+        res.status(200).json({
+          success: true,
+          data: { project, mapping },
+        });
+      } catch (err) {
+        if (handleKnownWorkspaceError(err, req, res)) return;
+        next(err);
+      }
+    },
+
+    analyzeProject: async (
+      req: Request,
+      res: Response,
+      next: NextFunction
+    ): Promise<void> => {
+      const startedAt = Date.now();
+      try {
+        const { project, extraction, results } = await store.runExtractAndCompare(
+          req.params.projectId,
+          specWorker
+        );
+        logger.info('Completed unified GAD extraction & MS2 comparison', {
+          event: 'gad.workspace.analyzed',
+          correlationId: req.correlationId,
+          projectId: project.projectId,
+          slPagesExtracted: extraction.summary.slPagesExtracted,
+          approvedPagesExtracted: extraction.summary.approvedPagesExtracted,
+          ms2Verdict: results.ms2Verdict,
+          durationMs: Date.now() - startedAt,
+        });
+        res.status(200).json({
+          success: true,
+          data: { project, extraction, results },
+        });
+      } catch (err) {
+        if (handleKnownWorkspaceError(err, req, res)) return;
+        next(err);
+      }
+    },
+
     extractSpecs: async (
       req: Request,
       res: Response,

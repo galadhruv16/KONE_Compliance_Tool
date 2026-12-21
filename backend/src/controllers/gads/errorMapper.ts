@@ -2,6 +2,7 @@ import { NextFunction, Request, Response } from 'express';
 import { logger } from '../../logging/logger.js';
 import { ApiResponse } from '../../types/api.js';
 import { PdfValidationError } from '../../services/gads/pdfInventory.service.js';
+import { RosterReconciliationError } from '../../services/gads/rosterReconciliation.js';
 import {
   InvalidWorkspaceIdError,
   ProjectNotFoundError,
@@ -50,6 +51,25 @@ export function handleKnownWorkspaceError(
   if (err instanceof PdfValidationError) {
     logger.warn('GAD workspace domain or PDF error', {
       event: 'gad.workspace.pdf_validation_failed',
+      correlationId: req.correlationId,
+      projectId: req.params.projectId,
+      code: err.code,
+    });
+    const payload: ApiResponse = {
+      success: false,
+      error: {
+        code: err.code,
+        message: err.message,
+        correlationId: req.correlationId,
+      },
+    };
+    res.status(err.httpStatus).json(payload);
+    return true;
+  }
+
+  if (err instanceof RosterReconciliationError) {
+    logger.warn('GAD roster reconciliation rejected invalid or incomplete decisions', {
+      event: 'gad.workspace.roster_error',
       correlationId: req.correlationId,
       projectId: req.params.projectId,
       code: err.code,

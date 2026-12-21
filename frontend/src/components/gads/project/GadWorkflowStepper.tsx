@@ -1,63 +1,97 @@
 import React from 'react';
-import { gadProjectDetailStyles as styles } from './GadProjectDetail.styles.js';
+import type { GadProjectStep } from '../../../types/gad.js';
 
-const WORKFLOW_STEPS = [
-  { id: 1, title: '1. Upload Compiled PDFs', desc: 'Supply-Line VariPDM + Customer-Approved' },
-  { id: 2, title: '2. Clean & Skip Admin Pages', desc: 'Fix scan rotation, separate SDS/emails' },
-  { id: 3, title: '3. Discover & Map Elevators', desc: 'Sheet types, lifts & Similar To rules' },
-  {
-    id: 4,
-    title: '4. Dimension Table & MS2',
-    desc: 'Elevator-wise verification, floor charts & MS2 verdict',
-  },
+const WIZARD_STEPS: Array<{ step: GadProjectStep; num: number; title: string; desc: string }> = [
+  { step: 'setup', num: 1, title: 'Project & Roster', desc: 'Count & G-sheet names' },
+  { step: 'upload', num: 2, title: 'Upload & Cleanup', desc: 'SL + Approved PDFs' },
+  { step: 'roster', num: 3, title: 'Verify Elevators', desc: 'G-sheet conflict check' },
+  { step: 'mapping', num: 4, title: 'Map Sheets', desc: 'Pair drawings & lock' },
+  { step: 'processing', num: 5, title: 'Live Analysis', desc: 'OCR & comparison' },
+  { step: 'results', num: 6, title: 'MS2 Results', desc: 'Action summary & export' },
 ];
 
 interface GadWorkflowStepperProps {
+  activeStep: GadProjectStep;
+  hasRosterSetup?: boolean;
   bothUploaded: boolean;
-  isTriaged: boolean;
+  isRosterConfirmed?: boolean;
+  isDiscovered?: boolean;
   isMapped: boolean;
   isCompared: boolean;
+  onSelectStep?: (step: GadProjectStep) => void;
 }
 
 export const GadWorkflowStepper: React.FC<GadWorkflowStepperProps> = ({
+  activeStep,
+  hasRosterSetup = false,
   bothUploaded,
-  isTriaged,
+  isRosterConfirmed = false,
+  isDiscovered = false,
   isMapped,
   isCompared,
+  onSelectStep,
 }) => (
-  <div style={styles.stepperGrid}>
-    {WORKFLOW_STEPS.map((step, idx) => {
+  <nav aria-label="GAD Workflow Steps" style={stepperGridStyle}>
+    {WIZARD_STEPS.map((item) => {
+      const isActive = activeStep === item.step;
       const isCompleted =
-        (idx === 0 && bothUploaded) ||
-        (idx === 1 && isTriaged) ||
-        (idx === 2 && isMapped) ||
-        (idx === 3 && isCompared);
-      const isActive =
-        (idx === 0 && !bothUploaded) ||
-        (idx === 1 && bothUploaded && !isTriaged) ||
-        (idx === 2 && isTriaged && !isMapped) ||
-        (idx === 3 && isMapped && !isCompared);
+        (item.step === 'setup' && hasRosterSetup) ||
+        (item.step === 'upload' && bothUploaded) ||
+        (item.step === 'roster' && isRosterConfirmed) ||
+        (item.step === 'mapping' && isMapped) ||
+        (item.step === 'processing' && isCompared) ||
+        (item.step === 'results' && isCompared);
+      const isReachable =
+        item.step === 'setup' ||
+        item.step === 'upload' ||
+        (item.step === 'roster' && bothUploaded) ||
+        (item.step === 'mapping' && (isDiscovered || isRosterConfirmed || isMapped)) ||
+        (item.step === 'processing' && (isMapped || isCompared)) ||
+        (item.step === 'results' && isCompared);
 
       return (
-        <div
-          key={step.id}
+        <button
+          key={item.step}
+          type="button"
+          disabled={!onSelectStep || !isReachable}
+          onClick={() => onSelectStep?.(item.step)}
           style={{
-            ...styles.stepCard,
-            borderColor: isCompleted ? '#059669' : isActive ? '#0055D4' : '#E2E8F0',
-            backgroundColor: isActive || isCompleted ? '#FFFFFF' : '#F8FAFC',
+            textAlign: 'left',
+            borderRadius: '10px',
+            border: `1.5px solid ${
+              isActive ? '#0055D4' : isCompleted ? '#059669' : '#E2E8F0'
+            }`,
+            backgroundColor: isActive ? '#EFF6FF' : isCompleted ? '#FFFFFF' : '#F8FAFC',
+            padding: '10px 12px',
+            cursor: onSelectStep && isReachable ? 'pointer' : 'default',
+            opacity: isReachable || isActive ? 1 : 0.55,
+            transition: 'border-color 140ms ease, background-color 140ms ease',
           }}
         >
           <div
             style={{
-              ...styles.stepTitle,
-              color: isCompleted ? '#059669' : isActive ? '#0055D4' : '#334155',
+              fontSize: '12px',
+              fontWeight: 700,
+              color: isActive ? '#0055D4' : isCompleted ? '#059669' : '#334155',
+              marginBottom: '2px',
+              whiteSpace: 'nowrap',
             }}
           >
-            {step.title}
+            {isCompleted && !isActive ? '✓ ' : ''}
+            {item.num}. {item.title}
           </div>
-          <div style={styles.stepDesc}>{step.desc}</div>
-        </div>
+          <div style={{ fontSize: '11px', color: '#64748B', lineHeight: 1.3 }}>
+            {item.desc}
+          </div>
+        </button>
       );
     })}
-  </div>
+  </nav>
 );
+
+const stepperGridStyle: React.CSSProperties = {
+  display: 'grid',
+  gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))',
+  gap: '10px',
+  marginBottom: '20px',
+};

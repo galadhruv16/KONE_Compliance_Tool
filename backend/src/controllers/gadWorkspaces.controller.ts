@@ -19,6 +19,7 @@ import { createDiscoveryMappingHandlers } from './gads/discoveryMapping.handlers
 import { createExtractionRedlineHandlers } from './gads/extractionRedlines.handlers.js';
 import { createIngestTriageHandlers } from './gads/ingestTriage.handlers.js';
 import { createProjectHandlers } from './gads/projects.handlers.js';
+import { createRosterHandlers } from './gads/roster.handlers.js';
 
 export function createGadWorkspacesController(
   store: GadWorkspaceStore,
@@ -32,8 +33,9 @@ export function createGadWorkspacesController(
   return {
     ...createProjectHandlers(store),
     ...createIngestTriageHandlers(store, inspector, triageWorker),
+    ...createRosterHandlers(store, discoveryWorker, triageWorker),
     ...createDiscoveryMappingHandlers(store, discoveryWorker),
-    ...createExtractionRedlineHandlers(store, specWorker, huntWorker, visionReader),
+    ...createExtractionRedlineHandlers(store, specWorker, huntWorker, visionReader, discoveryWorker),
     ...createComparisonExportHandlers(store),
   };
 }

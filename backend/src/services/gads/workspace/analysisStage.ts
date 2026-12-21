@@ -30,6 +30,7 @@ import {
 import { VisionReader } from '../visionReader.service.js';
 import { ProjectNotFoundError } from './errors.js';
 import { WorkspaceFilesystem } from './filesystem.js';
+import { GadProgressTracker, mapRangePercent } from './progressTracker.js';
 import { buildRedlineHuntPairs, deduplicateRedlineCandidates } from './redlineDedup.js';
 import { countExtractionStats } from './summaries.js';
 
@@ -65,11 +66,21 @@ export async function runSpecExtractionStage(
   getProjectMapping: (projectId: string) => Promise<GadProjectMapping | null>,
   getProjectExtraction: (projectId: string) => Promise<GadProjectExtractionData | null>,
   projectId: string,
-  specWorker: SpecExtractionWorker
+  specWorker: SpecExtractionWorker,
+  progressOpts?: {
+    tracker: GadProgressTracker;
+    startPct?: number;
+    endPct?: number;
+    manageLifecycle?: boolean;
+  }
 ): Promise<{
   project: GadProjectWorkspace;
   extraction: GadProjectExtractionData;
 }> {
+  const tracker = progressOpts?.tracker;
+  const startPct = progressOpts?.startPct ?? 5;
+  const endPct = progressOpts?.endPct ?? 85;
+  const manageLifecycle = progressOpts?.manageLifecycle ?? true;
   const projectDir = fsOps.resolveProjectDir(projectId);
   const workspace = await getProject(projectId);
   if (!workspace) {
@@ -124,12 +135,34 @@ export async function runSpecExtractionStage(
   const appNumbers = Array.from(appPageSet).sort((a, b) => a - b);
 
   const filesDir = path.join(projectDir, 'files');
-  const extracted = await specWorker.extractSpecs({
-    slPdfPath: path.join(filesDir, slFile.storedFilename),
-    approvedPdfPath: path.join(filesDir, appFile.storedFilename),
-    slPages: buildExtractionPageInputs(slFile, slNumbers, slLiftMap),
-    approvedPages: buildExtractionPageInputs(appFile, appNumbers, appLiftMap),
-  });
+  if (tracker && manageLifecycle) {
+    tracker.start(
+      projectId,
+      'EXTRACT_AND_COMPARE',
+      Math.max(1, slNumbers.length + appNumbers.length),
+      'Starting structured CAD spec & dimension extraction...',
+      'EXTRACT_SL_PAGE'
+    );
+  }
+  const extracted = await specWorker.extractSpecs(
+    {
+      slPdfPath: path.join(filesDir, slFile.storedFilename),
+      approvedPdfPath: path.join(filesDir, appFile.storedFilename),
+      slPages: buildExtractionPageInputs(slFile, slNumbers, slLiftMap),
+      approvedPages: buildExtractionPageInputs(appFile, appNumbers, appLiftMap),
+    },
+    (evt) => {
+      tracker?.update(projectId, {
+        phase: evt.phase,
+        percent: mapRangePercent(evt.current, evt.total, startPct, endPct),
+        current: evt.current,
+        total: evt.total,
+        message: evt.message,
+        pageNumber: evt.pageNumber,
+        sheetCode: evt.sheetCode,
+      });
+    }
+  );
 
   const existing = await getProjectExtraction(projectId);
   const now = new Date().toISOString();
@@ -176,6 +209,9 @@ export async function runSpecExtractionStage(
   workspace.updatedAt = now;
 
   await fsOps.writeJsonAtomic(fsOps.getMetadataPath(projectDir), workspace);
+  if (tracker && manageLifecycle) {
+    tracker.complete(projectId, 'Structured CAD extraction complete.');
+  }
   return { project: workspace, extraction: extractionData };
 }
 

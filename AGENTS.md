@@ -16,7 +16,8 @@ Before inspecting, modifying, or designing any feature, you **MUST** read the wo
    - `Docs/SYSTEM_DESIGN.md` — Modular monolith architecture, Node + Python worker topology, and data models.
    - `Docs/API_DESIGN.md` — REST `/api/v1` endpoint contracts, error schemas, and query variants.
    - `Docs/DOMAIN_RULES.md` — Parameter normalization, unit conversions, drawing hierarchy (`G`/`I`/`A`/`B`/`M`/`S`/`L`/Floor-Chart), and MS2 gate semantics.
-   - `Docs/DECISIONS.md` — Architecture Decision Records (`DEC-001` through `DEC-018`).
+   - `Docs/DECISIONS.md` — Architecture Decision Records (`DEC-001` through `DEC-019`).
+   - `Docs/GUIDED_WIZARD_ROSTER_PROGRESS_PLAN.md` — Completed step-by-step plan (`Phase W1`–`Phase W7`, `DEC-019`) for the 6-page guided GAD wizard, declared elevator roster verification, and real-time progress streaming.
    - `Docs/IMPLEMENTATION_PLAN.md` — Completed phases (`1`–`8` & Dynamic V2 `8B` -> `Docs/DYNAMIC_GAD_V2_PLAN.md`), and deferred Branch C (`Phase 9`).
    - `Docs/DYNAMIC_GAD_V2_PLAN.md` — Completed step-by-step plan (`Phase V2.1`–`Phase V2.6`, `DEC-014`) for zero-hardcoding dynamic GAD extraction, position-independent equipment counts, and visual comment previews.
    - `Docs/SECURITY.md`, `Docs/LOGGING.md`, `Docs/TESTING.md`, `Docs/TASK_TEMPLATE.md` — Privacy, redacted logging, and testing contracts.
@@ -64,7 +65,7 @@ npm start            # Auto-provisions setup if needed, builds, and launches bac
 npm run dev          # Starts backend + Vite dev frontend concurrently
 npm run setup        # Installs npm dependencies + provisions backend/python/.venv + caches English RapidOCR ONNX model
 npm run build        # Type-checks and builds backend (tsc) and frontend (tsc -b && vite build)
-npm test             # Runs backend automated tests (18 test files / 23 suites / 114 tests)
+npm test             # Runs backend automated tests (21 test files / 26 suites / 131 tests)
 npm run eval:corpus  # Benchmarks offline accuracy/metrics against eval_corpus/ (or --corpus <dir>)
 ```
 

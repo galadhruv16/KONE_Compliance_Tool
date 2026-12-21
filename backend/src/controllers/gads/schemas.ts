@@ -1,5 +1,34 @@
 import { z } from 'zod';
 
+export const DeclaredRosterSchema = z
+  .object({
+    expectedCount: z.number().int().min(1).max(50),
+    declaredNames: z
+      .array(z.string().trim().min(1, 'Elevator name cannot be empty.').max(32))
+      .min(1)
+      .max(50),
+  })
+  .refine((d) => d.declaredNames.length === d.expectedCount, {
+    message: 'Number of entered elevator names must match the selected elevator count.',
+  });
+
+export const ConfirmRosterDecisionSchema = z.object({
+  itemId: z.string().trim().min(1).max(64),
+  decision: z.enum([
+    'APPROVED_SCANNED',
+    'KEEP_DECLARED',
+    'CUSTOM_NAME',
+    'MANUAL_LINK',
+    'EXCLUDED',
+  ]),
+  customName: z.string().trim().min(1).max(32).optional(),
+  linkedScannedName: z.string().trim().min(1).max(32).optional(),
+});
+
+export const ConfirmRosterSchema = z.object({
+  decisions: z.array(ConfirmRosterDecisionSchema).min(1).max(100),
+});
+
 export const CreateProjectSchema = z.object({
   projectName: z
     .string()
@@ -18,6 +47,7 @@ export const CreateProjectSchema = z.object({
     .max(80, 'Reference number must be at most 80 characters.')
     .optional()
     .default(''),
+  declaredRoster: DeclaredRosterSchema.optional(),
 });
 
 export const TriageOverrideSchema = z

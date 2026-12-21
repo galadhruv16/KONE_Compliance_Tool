@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { GadPageExtractionResult, GadSheetCategory, GadSubViewTag } from '../../types/gad.js';
 import { PdfValidationError } from './pdfInventory.service.js';
-import { PythonWorkerError, runPythonWorkerJson } from './pythonWorker.js';
+import { PythonWorkerError, PythonWorkerProgressEvent, runPythonWorkerJson } from './pythonWorker.js';
 
 export interface SpecExtractionPageInput {
   pageNumber: number;
@@ -29,7 +29,10 @@ export interface SpecExtractionOutput {
 }
 
 export interface SpecExtractionWorker {
-  extractSpecs(input: SpecExtractionInput): Promise<SpecExtractionOutput>;
+  extractSpecs(
+    input: SpecExtractionInput,
+    onProgress?: (event: PythonWorkerProgressEvent) => void
+  ): Promise<SpecExtractionOutput>;
 }
 
 interface SpecExtractRawOutput {
@@ -63,7 +66,10 @@ export class PythonSpecExtractionWorker implements SpecExtractionWorker {
     this.scriptPath = scriptPath;
   }
 
-  async extractSpecs(input: SpecExtractionInput): Promise<SpecExtractionOutput> {
+  async extractSpecs(
+    input: SpecExtractionInput,
+    onProgress?: (event: PythonWorkerProgressEvent) => void
+  ): Promise<SpecExtractionOutput> {
     const tmpInputPath = path.join(
       os.tmpdir(),
       `kone_spec_ext_${crypto.randomBytes(6).toString('hex')}.json`
@@ -76,7 +82,8 @@ export class PythonSpecExtractionWorker implements SpecExtractionWorker {
       const parsed = await runPythonWorkerJson<SpecExtractRawOutput>(
         this.scriptPath,
         ['--input', tmpInputPath],
-        timeoutMs
+        timeoutMs,
+        onProgress
       );
 
       if (!parsed.ok || !Array.isArray(parsed.slPages) || !Array.isArray(parsed.approvedPages)) {

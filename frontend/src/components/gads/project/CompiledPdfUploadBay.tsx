@@ -27,6 +27,7 @@ interface CompiledPdfUploadBayProps {
   isUploading: boolean;
   isBusy: boolean;
   errorText: string | null;
+  uploadPercent?: number | null;
   onSelectFile: (slot: GadPdfSlot, file: File) => void;
   onPreviewPage: (slotKey: GadPdfSlotKey, pageNumber: number) => void;
   onToggleSkip: (slot: GadPdfSlot, pageNumber: number, skip: boolean) => void;
@@ -45,6 +46,7 @@ export const CompiledPdfUploadBay: React.FC<CompiledPdfUploadBayProps> = ({
   isUploading,
   isBusy,
   errorText,
+  uploadPercent,
   onSelectFile,
   onPreviewPage,
   onToggleSkip,
@@ -337,6 +339,43 @@ export const CompiledPdfUploadBay: React.FC<CompiledPdfUploadBayProps> = ({
           </div>
           <div style={styles.dropZoneSub}>Single compiled PDF file (.pdf, max 100 MB)</div>
         </button>
+      )}
+
+      {isUploading && typeof uploadPercent === 'number' && (
+        <div style={{ marginTop: '12px' }}>
+          <div
+            style={{
+              display: 'flex',
+              justifyContent: 'space-between',
+              fontSize: '12px',
+              color: '#0055D4',
+              fontWeight: 600,
+              marginBottom: '4px',
+            }}
+          >
+            <span>{uploadPercent < 100 ? 'Uploading PDF...' : 'Inspecting pages...'}</span>
+            <span>{Math.round(uploadPercent)}%</span>
+          </div>
+          <div
+            style={{
+              height: '7px',
+              width: '100%',
+              backgroundColor: '#E2E8F0',
+              borderRadius: '999px',
+              overflow: 'hidden',
+            }}
+          >
+            <div
+              style={{
+                height: '100%',
+                width: `${Math.min(100, Math.max(2, uploadPercent))}%`,
+                backgroundColor: '#0055D4',
+                borderRadius: '999px',
+                transition: 'width 180ms ease-out',
+              }}
+            />
+          </div>
+        </div>
       )}
 
       {errorText && <div style={styles.slotError}>{errorText}</div>}

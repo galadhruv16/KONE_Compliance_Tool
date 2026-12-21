@@ -1,23 +1,58 @@
 import React, { useEffect, useState } from 'react';
 import { GadProjectDetailPage } from './pages/GadProjectDetailPage.js';
+import { GadProjectSetupPage } from './pages/GadProjectSetupPage.js';
 import { GadWorkspacesPage } from './pages/GadWorkspacesPage.js';
 import { KtocTdsProjectDetailPage } from './pages/KtocTdsProjectDetailPage.js';
 import { KtocTdsWorkspacesPage } from './pages/KtocTdsWorkspacesPage.js';
 import { ModeSelectorPage } from './pages/ModeSelectorPage.js';
+import type { GadProjectStep } from './types/gad.js';
+
+const VALID_STEPS = new Set<GadProjectStep>([
+  'setup',
+  'upload',
+  'roster',
+  'mapping',
+  'processing',
+  'results',
+]);
 
 type AppRouteState =
   | { view: 'HOME' }
   | { view: 'GAD_HUB' }
-  | { view: 'GAD_PROJECT'; projectId: string }
+  | { view: 'GAD_NEW_PROJECT' }
+  | { view: 'GAD_PROJECT_STEP'; projectId: string; step: GadProjectStep | null; search: string }
   | { view: 'KTOC_TDS_HUB' }
   | { view: 'KTOC_TDS_PROJECT'; projectId: string };
 
-function resolveRouteFromPath(pathname: string): AppRouteState {
+function resolveRouteFromLocation(pathname: string, search: string): AppRouteState {
   const cleaned = pathname.replace(/\/+$/, '') || '/';
+  if (cleaned === '/gads/new') {
+    return { view: 'GAD_NEW_PROJECT' };
+  }
+  const gadStepMatch = cleaned.match(/^\/gads\/projects\/([^/]+)\/([^/]+)$/);
+  if (gadStepMatch?.[1] && gadStepMatch?.[2]) {
+    try {
+      const projectId = decodeURIComponent(gadStepMatch[1]);
+      const rawStep = decodeURIComponent(gadStepMatch[2]) as GadProjectStep;
+      return {
+        view: 'GAD_PROJECT_STEP',
+        projectId,
+        step: VALID_STEPS.has(rawStep) ? rawStep : null,
+        search,
+      };
+    } catch {
+      return { view: 'GAD_HUB' };
+    }
+  }
   const gadProjectMatch = cleaned.match(/^\/gads\/projects\/([^/]+)$/);
   if (gadProjectMatch?.[1]) {
     try {
-      return { view: 'GAD_PROJECT', projectId: decodeURIComponent(gadProjectMatch[1]) };
+      return {
+        view: 'GAD_PROJECT_STEP',
+        projectId: decodeURIComponent(gadProjectMatch[1]),
+        step: null,
+        search,
+      };
     } catch {
       return { view: 'GAD_HUB' };
     }
@@ -45,8 +80,12 @@ function buildPathFromRoute(route: AppRouteState): string {
   switch (route.view) {
     case 'GAD_HUB':
       return '/gads';
-    case 'GAD_PROJECT':
-      return `/gads/projects/${encodeURIComponent(route.projectId)}`;
+    case 'GAD_NEW_PROJECT':
+      return '/gads/new';
+    case 'GAD_PROJECT_STEP':
+      return route.step
+        ? `/gads/projects/${encodeURIComponent(route.projectId)}/${route.step}${route.search || ''}`
+        : `/gads/projects/${encodeURIComponent(route.projectId)}${route.search || ''}`;
     case 'KTOC_TDS_HUB':
       return '/ktoc-tds';
     case 'KTOC_TDS_PROJECT':
@@ -58,12 +97,12 @@ function buildPathFromRoute(route: AppRouteState): string {
 
 export const App: React.FC = () => {
   const [routeState, setRouteState] = useState<AppRouteState>(() =>
-    resolveRouteFromPath(window.location.pathname)
+    resolveRouteFromLocation(window.location.pathname, window.location.search)
   );
 
   useEffect(() => {
     const handlePopState = () => {
-      setRouteState(resolveRouteFromPath(window.location.pathname));
+      setRouteState(resolveRouteFromLocation(window.location.pathname, window.location.search));
     };
     window.addEventListener('popstate', handlePopState);
     return () => {
@@ -71,10 +110,15 @@ export const App: React.FC = () => {
     };
   }, []);
 
-  const navigateTo = (nextRoute: AppRouteState) => {
+  const navigateTo = (nextRoute: AppRouteState, replace = false) => {
     const targetPath = buildPathFromRoute(nextRoute);
-    if (window.location.pathname !== targetPath) {
-      window.history.pushState({}, '', targetPath);
+    const currentFull = `${window.location.pathname}${window.location.search}`;
+    if (currentFull !== targetPath) {
+      if (replace) {
+        window.history.replaceState({}, '', targetPath);
+      } else {
+        window.history.pushState({}, '', targetPath);
+      }
     }
     setRouteState(nextRoute);
   };
@@ -92,15 +136,49 @@ export const App: React.FC = () => {
     return (
       <GadWorkspacesPage
         onSwitchMode={() => navigateTo({ view: 'HOME' })}
-        onOpenProject={(projectId) => navigateTo({ view: 'GAD_PROJECT', projectId })}
+        onNewProject={() => navigateTo({ view: 'GAD_NEW_PROJECT' })}
+        onOpenProject={(projectId) =>
+          navigateTo({ view: 'GAD_PROJECT_STEP', projectId, step: null, search: '' })
+        }
       />
     );
   }
 
-  if (routeState.view === 'GAD_PROJECT') {
+  if (routeState.view === 'GAD_NEW_PROJECT') {
+    return (
+      <GadProjectSetupPage
+        mode="create"
+        onBackToWorkspaces={() => navigateTo({ view: 'GAD_HUB' })}
+        onSwitchMode={() => navigateTo({ view: 'HOME' })}
+        onCreatedOrSaved={(created) =>
+          navigateTo({
+            view: 'GAD_PROJECT_STEP',
+            projectId: created.projectId,
+            step: 'upload',
+            search: '',
+          })
+        }
+      />
+    );
+  }
+
+  if (routeState.view === 'GAD_PROJECT_STEP') {
     return (
       <GadProjectDetailPage
         projectId={routeState.projectId}
+        step={routeState.step}
+        search={routeState.search}
+        onNavigateStep={(nextStep, opts) =>
+          navigateTo(
+            {
+              view: 'GAD_PROJECT_STEP',
+              projectId: routeState.projectId,
+              step: nextStep,
+              search: opts?.search ?? '',
+            },
+            Boolean(opts?.replace)
+          )
+        }
         onBackToWorkspaces={() => navigateTo({ view: 'GAD_HUB' })}
         onSwitchMode={() => navigateTo({ view: 'HOME' })}
       />

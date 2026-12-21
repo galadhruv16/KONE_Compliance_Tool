@@ -1,5 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import {
+  analyzeGadProject,
+  confirmGadRoster,
+  discoverAndProposeGadMapping,
   discoverGadSheets,
   extractGadProjectSpecs,
   GadElevatorMappingEntry,
@@ -11,6 +14,7 @@ import {
   GadProjectMapping,
   GadProjectRedlineData,
   GadProjectWorkspace,
+  GadRosterDecisionInput,
   GadRowVerifyDecision,
   GadSheetPairMapping,
   getGadMapping,
@@ -23,9 +27,10 @@ import {
   runGadPageTriage,
   runGadProjectComparison,
   saveGadMapping,
+  scanGadGSheetsForRoster,
   signOffGadFinding,
   updateGadPageTriageOverride,
-  uploadGadProjectFiles,
+  uploadGadProjectFilesWithProgress,
   verifyGadTableRow,
 } from '../services/gadApi.js';
 
@@ -40,8 +45,12 @@ export function useGadProjectWorkspace(projectId: string) {
   const [pageError, setPageError] = useState<string | null>(null);
 
   const [uploadingSlot, setUploadingSlot] = useState<GadPdfSlot | null>(null);
+  const [uploadPercent, setUploadPercent] = useState<number | null>(null);
   const [isTriaging, setIsTriaging] = useState(false);
+  const [isScanningGSheets, setIsScanningGSheets] = useState(false);
+  const [isConfirmingRoster, setIsConfirmingRoster] = useState(false);
   const [isDiscovering, setIsDiscovering] = useState(false);
+  const [isDiscoveringAndProposing, setIsDiscoveringAndProposing] = useState(false);
   const [isUpdatingPage, setIsUpdatingPage] = useState(false);
   const [mapping, setMapping] = useState<GadProjectMapping | null>(null);
   const [isProposingMapping, setIsProposingMapping] = useState(false);
@@ -52,6 +61,8 @@ export function useGadProjectWorkspace(projectId: string) {
   const [isHuntingRedlines, setIsHuntingRedlines] = useState(false);
   const [results, setResults] = useState<GadProjectComparisonResult | null>(null);
   const [isComparing, setIsComparing] = useState(false);
+  const [isAnalyzing, setIsAnalyzing] = useState(false);
+  const [analyzeError, setAnalyzeError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [showSkippedTray, setShowSkippedTray] = useState(true);
 
@@ -68,13 +79,17 @@ export function useGadProjectWorkspace(projectId: string) {
   const isAnyActionRunning = Boolean(
     uploadingSlot ||
       isTriaging ||
+      isScanningGSheets ||
+      isConfirmingRoster ||
       isDiscovering ||
+      isDiscoveringAndProposing ||
       isUpdatingPage ||
       isProposingMapping ||
       isSavingMapping ||
       isExtractingSpecs ||
       isHuntingRedlines ||
-      isComparing
+      isComparing ||
+      isAnalyzing
   );
 
   useEffect(() => {
@@ -82,12 +97,14 @@ export function useGadProjectWorkspace(projectId: string) {
     setIsLoading(true);
     setPageError(null);
     setActionError(null);
+    setAnalyzeError(null);
     setProject(null);
     setMapping(null);
     setExtraction(null);
     setRedlines(null);
     setResults(null);
     setPreviewModal(null);
+    setUploadPercent(null);
     setSlotErrors({ slPdf: null, approvedPdf: null });
 
     const load = async () => {
@@ -95,7 +112,9 @@ export function useGadProjectWorkspace(projectId: string) {
         const fetched = await getGadProject(projectId);
         const [fetchedMapping, fetchedExtraction, fetchedRedlines, fetchedResults] =
           await Promise.all([
-            fetched.discoverySummary ? getGadMapping(projectId) : Promise.resolve(null),
+            fetched.discoverySummary || fetched.mappingSummary
+              ? getGadMapping(projectId)
+              : Promise.resolve(null),
             fetched.extractionSummary ? getGadProjectExtraction(projectId) : Promise.resolve(null),
             fetched.redlineSummary ? getGadProjectRedlines(projectId) : Promise.resolve(null),
             fetched.stage === 'COMPARED' ? getGadProjectResults(projectId) : Promise.resolve(null),
@@ -137,13 +156,17 @@ export function useGadProjectWorkspace(projectId: string) {
 
     const targetId = projectId;
     setUploadingSlot(slot);
+    setUploadPercent(0);
     setSlotErrors((prev) => ({ ...prev, [slot]: null }));
     setActionError(null);
 
     try {
-      const updated = await uploadGadProjectFiles(
+      const updated = await uploadGadProjectFilesWithProgress(
         targetId,
-        slot === 'slPdf' ? { slPdf: file } : { approvedPdf: file }
+        slot === 'slPdf' ? { slPdf: file } : { approvedPdf: file },
+        (pct) => {
+          if (isCurrent(targetId)) setUploadPercent(pct);
+        }
       );
       if (!isCurrent(targetId)) return;
       setProject(updated);
@@ -158,7 +181,10 @@ export function useGadProjectWorkspace(projectId: string) {
         [slot]: err instanceof Error ? err.message : 'Failed to upload PDF file.',
       }));
     } finally {
-      if (isCurrent(targetId)) setUploadingSlot(null);
+      if (isCurrent(targetId)) {
+        setUploadingSlot(null);
+        setUploadPercent(null);
+      }
     }
   };
 
@@ -181,6 +207,96 @@ export function useGadProjectWorkspace(projectId: string) {
       setActionError(err instanceof Error ? err.message : 'Page cleanup and triage failed.');
     } finally {
       if (isCurrent(targetId)) setIsTriaging(false);
+    }
+  };
+
+  const handleScanGSheets = async (): Promise<GadProjectWorkspace | null> => {
+    if (isAnyActionRunning) return null;
+    const targetId = projectId;
+    setIsScanningGSheets(true);
+    setActionError(null);
+    try {
+      const updated = await scanGadGSheetsForRoster(targetId);
+      if (!isCurrent(targetId)) return null;
+      setProject(updated);
+      setMapping(null);
+      setExtraction(null);
+      setRedlines(null);
+      setResults(null);
+      return updated;
+    } catch (err) {
+      if (!isCurrent(targetId)) return null;
+      setActionError(
+        err instanceof Error ? err.message : 'G-Sheet elevator pre-scan failed.'
+      );
+      return null;
+    } finally {
+      if (isCurrent(targetId)) setIsScanningGSheets(false);
+    }
+  };
+
+  const handleConfirmRoster = async (
+    decisions: GadRosterDecisionInput[]
+  ): Promise<{ project: GadProjectWorkspace; mapping: GadProjectMapping } | null> => {
+    if (isAnyActionRunning) return null;
+    const targetId = projectId;
+    setIsConfirmingRoster(true);
+    setActionError(null);
+    try {
+      const confirmed = await confirmGadRoster(targetId, decisions);
+      if (!isCurrent(targetId)) return null;
+      setProject(confirmed);
+      setIsConfirmingRoster(false);
+      setIsDiscoveringAndProposing(true);
+      const res = await discoverAndProposeGadMapping(targetId);
+      if (!isCurrent(targetId)) return null;
+      setProject(res.project);
+      setMapping(res.mapping);
+      setExtraction(null);
+      setRedlines(null);
+      setResults(null);
+      return res;
+    } catch (err) {
+      if (!isCurrent(targetId)) return null;
+      setActionError(
+        err instanceof Error
+          ? err.message
+          : 'Failed to confirm elevator roster and map sheets.'
+      );
+      return null;
+    } finally {
+      if (isCurrent(targetId)) {
+        setIsConfirmingRoster(false);
+        setIsDiscoveringAndProposing(false);
+      }
+    }
+  };
+
+  const handleDiscoverAndPropose = async (): Promise<{
+    project: GadProjectWorkspace;
+    mapping: GadProjectMapping;
+  } | null> => {
+    if (isAnyActionRunning) return null;
+    const targetId = projectId;
+    setIsDiscoveringAndProposing(true);
+    setActionError(null);
+    try {
+      const res = await discoverAndProposeGadMapping(targetId);
+      if (!isCurrent(targetId)) return null;
+      setProject(res.project);
+      setMapping(res.mapping);
+      setExtraction(null);
+      setRedlines(null);
+      setResults(null);
+      return res;
+    } catch (err) {
+      if (!isCurrent(targetId)) return null;
+      setActionError(
+        err instanceof Error ? err.message : 'Sheet discovery & mapping proposal failed.'
+      );
+      return null;
+    } finally {
+      if (isCurrent(targetId)) setIsDiscoveringAndProposing(false);
     }
   };
 
@@ -234,24 +350,54 @@ export function useGadProjectWorkspace(projectId: string) {
     elevators: GadElevatorMappingEntry[],
     sheetPairs: GadSheetPairMapping[],
     lock: boolean
-  ) => {
-    if (isAnyActionRunning) return;
+  ): Promise<{ project: GadProjectWorkspace; mapping: GadProjectMapping } | null> => {
+    if (isAnyActionRunning) return null;
     const targetId = projectId;
     setIsSavingMapping(true);
     setActionError(null);
     try {
       const res = await saveGadMapping(targetId, { elevators, sheetPairs, lock });
-      if (!isCurrent(targetId)) return;
+      if (!isCurrent(targetId)) return null;
       setProject(res.project);
       setMapping(res.mapping);
       if (!res.project.extractionSummary) setExtraction(null);
       if (!res.project.redlineSummary) setRedlines(null);
       if (res.project.stage !== 'COMPARED') setResults(null);
+      return res;
     } catch (err) {
-      if (!isCurrent(targetId)) return;
+      if (!isCurrent(targetId)) return null;
       setActionError(err instanceof Error ? err.message : 'Failed to save mapping edits.');
+      return null;
     } finally {
       if (isCurrent(targetId)) setIsSavingMapping(false);
+    }
+  };
+
+  const handleAnalyzeProject = async (): Promise<GadProjectComparisonResult | null> => {
+    const targetId = projectId;
+    setIsAnalyzing(true);
+    setAnalyzeError(null);
+    setActionError(null);
+    try {
+      const res = await analyzeGadProject(targetId);
+      if (!isCurrent(targetId)) return null;
+      setProject(res.project);
+      setExtraction(res.extraction);
+      setResults(res.results);
+      setRedlines(null);
+      return res.results;
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Structured extraction and MS2 comparison failed.';
+      if (isCurrent(targetId)) {
+        setAnalyzeError(msg);
+        setActionError(msg);
+      }
+      return null;
+    } finally {
+      if (isCurrent(targetId)) setIsAnalyzing(false);
     }
   };
 
@@ -424,11 +570,16 @@ export function useGadProjectWorkspace(projectId: string) {
 
   return {
     project,
+    setProject,
     isLoading,
     pageError,
     uploadingSlot,
+    uploadPercent,
     isTriaging,
+    isScanningGSheets,
+    isConfirmingRoster,
     isDiscovering,
+    isDiscoveringAndProposing,
     isUpdatingPage,
     mapping,
     isProposingMapping,
@@ -439,6 +590,8 @@ export function useGadProjectWorkspace(projectId: string) {
     isHuntingRedlines,
     results,
     isComparing,
+    isAnalyzing,
+    analyzeError,
     isAnyActionRunning,
     actionError,
     showSkippedTray,
@@ -448,9 +601,13 @@ export function useGadProjectWorkspace(projectId: string) {
     setPreviewModal,
     handleUploadSlotFile,
     handleRunTriage,
+    handleScanGSheets,
+    handleConfirmRoster,
+    handleDiscoverAndPropose,
     handleRunDiscovery,
     handleProposeMapping,
     handleSaveMapping,
+    handleAnalyzeProject,
     handleRunSpecExtraction,
     handleRunRedlineHunt,
     handleRunComparison,

@@ -15,6 +15,7 @@ import {
 } from '../pdfInventory.service.js';
 import { ProjectNotFoundError } from './errors.js';
 import { WorkspaceFilesystem } from './filesystem.js';
+import { GadProgressTracker, mapRangePercent } from './progressTracker.js';
 import { computeTriageSummary } from './summaries.js';
 
 const HIRES_PREVIEW_DIM_PX = 2600;
@@ -25,7 +26,8 @@ export async function saveSlotPdfStage(
   projectId: string,
   slot: GadPdfSlot,
   file: { originalName: string; buffer?: Buffer; filePath?: string; sizeBytes?: number },
-  inspector: PdfInventoryInspector
+  inspector: PdfInventoryInspector,
+  progressTracker?: GadProgressTracker
 ): Promise<GadProjectWorkspace> {
   const projectDir = fsOps.resolveProjectDir(projectId);
   const workspace = await getProject(projectId);
@@ -65,7 +67,24 @@ export async function saveSlotPdfStage(
     } else if (file.buffer) {
       await fs.writeFile(tmpPdfPath, file.buffer);
     }
-    const inspection = await inspector.inspectAndRender(tmpPdfPath, tmpThumbsDir);
+    const slotLabel = slot === 'slPdf' ? 'Supply-Line PDF' : 'Customer-Approved PDF';
+    progressTracker?.start(
+      projectId,
+      'UPLOAD_INSPECT',
+      1,
+      `Inspecting ${slotLabel}...`,
+      'INSPECT_PAGE'
+    );
+    const inspection = await inspector.inspectAndRender(tmpPdfPath, tmpThumbsDir, (evt) => {
+      progressTracker?.update(projectId, {
+        phase: evt.phase,
+        percent: mapRangePercent(evt.current, evt.total, 5, 95),
+        current: evt.current,
+        total: evt.total,
+        message: `${slotLabel}: ${evt.message}`,
+        pageNumber: evt.pageNumber,
+      });
+    });
 
     await fsOps.renameWithRetry(tmpPdfPath, targetPdfPath);
     await fs.rm(targetThumbsDir, { recursive: true, force: true });
@@ -101,6 +120,7 @@ export async function saveSlotPdfStage(
       delete workspace.files.slPdf.discovery;
     }
     delete workspace.triageSummary;
+    delete workspace.rosterVerification;
     delete workspace.discoverySummary;
     delete workspace.mappingSummary;
     delete workspace.extractionSummary;
@@ -117,7 +137,18 @@ export async function saveSlotPdfStage(
     workspace.updatedAt = now;
 
     await fsOps.writeJsonAtomic(fsOps.getMetadataPath(projectDir), workspace);
+    progressTracker?.complete(
+      projectId,
+      `Uploaded ${slotLabel} (${inspection.pageCount} page${inspection.pageCount === 1 ? '' : 's'}).`
+    );
     return workspace;
+  } catch (err) {
+    progressTracker?.fail(
+      projectId,
+      err instanceof PdfValidationError ? err.code : 'UPLOAD_INSPECT_FAILED',
+      err instanceof Error ? err.message : 'PDF inspection failed.'
+    );
+    throw err;
   } finally {
     await Promise.all([
       fs.rm(tmpPdfPath, { force: true }).catch(() => undefined),
@@ -130,8 +161,20 @@ export async function runPageTriageStage(
   fsOps: WorkspaceFilesystem,
   getProject: (projectId: string) => Promise<GadProjectWorkspace | null>,
   projectId: string,
-  triageWorker: PageTriageWorker
+  triageWorker: PageTriageWorker,
+  progressOpts?: {
+    tracker: GadProgressTracker;
+    startPct?: number;
+    endPct?: number;
+    manageLifecycle?: boolean;
+  }
 ): Promise<GadProjectWorkspace> {
+  const tracker = progressOpts?.tracker;
+  const startPct = progressOpts?.startPct ?? 5;
+  const endPct = progressOpts?.endPct ?? 96;
+  const midPct = Math.round(startPct + (endPct - startPct) * 0.5);
+  const manageLifecycle = progressOpts?.manageLifecycle ?? true;
+
   const projectDir = fsOps.resolveProjectDir(projectId);
   const workspace = await getProject(projectId);
   if (!workspace) {
@@ -156,9 +199,39 @@ export async function runPageTriageStage(
   const slTargetDir = path.join(pagesDir, 'sl_norm');
   const approvedTargetDir = path.join(pagesDir, 'approved_norm');
 
+  if (tracker && manageLifecycle) {
+    tracker.start(projectId, 'TRIAGE', 2, 'Checking page orientation & layout...', 'TRIAGE_PAGE');
+  }
+
   try {
-    const slTriage = await triageWorker.triagePdf(slPdfPath, slTmpDir);
-    const approvedTriage = await triageWorker.triagePdf(approvedPdfPath, approvedTmpDir);
+    const slTriage = await triageWorker.triagePdf(slPdfPath, slTmpDir, (evt) => {
+      tracker?.update(projectId, {
+        phase: evt.phase,
+        percent: mapRangePercent(evt.current, evt.total, startPct, midPct),
+        current: evt.current,
+        total: evt.total,
+        message: `Supply-Line: ${evt.message}`,
+        pageNumber: evt.pageNumber,
+      });
+    });
+    const approvedTriage = await triageWorker.triagePdf(approvedPdfPath, approvedTmpDir, (evt) => {
+      tracker?.update(projectId, {
+        phase: evt.phase,
+        percent: mapRangePercent(evt.current, evt.total, midPct, endPct),
+        current: evt.current,
+        total: evt.total,
+        message: `Customer-Approved: ${evt.message}`,
+        pageNumber: evt.pageNumber,
+      });
+    });
+
+    if (tracker && manageLifecycle) {
+      tracker.update(projectId, {
+        phase: 'SAVING',
+        percent: 98,
+        message: 'Saving triage metadata...',
+      });
+    }
 
     await fs.rm(slTargetDir, { recursive: true, force: true });
     await fsOps.renameWithRetry(slTmpDir, slTargetDir);
@@ -176,6 +249,7 @@ export async function runPageTriageStage(
     workspace.files.approvedPdf.triage = approvedTriage;
     delete workspace.files.slPdf.discovery;
     delete workspace.files.approvedPdf.discovery;
+    delete workspace.rosterVerification;
     delete workspace.discoverySummary;
     delete workspace.mappingSummary;
     delete workspace.extractionSummary;
@@ -191,7 +265,19 @@ export async function runPageTriageStage(
     workspace.updatedAt = now;
 
     await fsOps.writeJsonAtomic(fsOps.getMetadataPath(projectDir), workspace);
+    if (tracker && manageLifecycle) {
+      tracker.complete(projectId, 'Page orientation & admin-page cleanup complete.');
+    }
     return workspace;
+  } catch (err) {
+    if (tracker && manageLifecycle) {
+      tracker.fail(
+        projectId,
+        err instanceof PdfValidationError ? err.code : 'TRIAGE_FAILED',
+        err instanceof Error ? err.message : 'Page triage failed.'
+      );
+    }
+    throw err;
   } finally {
     await Promise.all([
       fs.rm(slTmpDir, { recursive: true, force: true }).catch(() => undefined),
@@ -285,6 +371,8 @@ export async function updatePageTriageOverrideStage(
   );
 
   if (
+    workspace.stage === 'ROSTER_PENDING' ||
+    workspace.stage === 'ROSTER_CONFIRMED' ||
     workspace.stage === 'DISCOVERED' ||
     workspace.stage === 'MAPPED' ||
     workspace.stage === 'EXTRACTED' ||
@@ -294,6 +382,7 @@ export async function updatePageTriageOverrideStage(
     await fsOps.clearDownstreamMappingAndResults(projectDir);
     if (workspace.files.slPdf) delete workspace.files.slPdf.discovery;
     if (workspace.files.approvedPdf) delete workspace.files.approvedPdf.discovery;
+    delete workspace.rosterVerification;
     delete workspace.discoverySummary;
     delete workspace.mappingSummary;
     delete workspace.extractionSummary;

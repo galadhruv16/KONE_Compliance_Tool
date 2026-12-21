@@ -77,10 +77,17 @@ export function createGadWorkspacesRouter(
   );
   router.post('/projects/:projectId/triage', controller.runTriage);
   router.patch('/projects/:projectId/triage', controller.updateTriageOverride);
+  router.patch('/projects/:projectId/roster', controller.updateDeclaredRoster);
+  router.post('/projects/:projectId/roster/scan-gsheets', controller.scanGSheetsForRoster);
+  router.post('/projects/:projectId/roster/confirm', controller.confirmRoster);
+  router.get('/projects/:projectId/progress', controller.getProgress);
+  router.get('/projects/:projectId/progress/stream', controller.streamProgress);
   router.post('/projects/:projectId/discover', controller.discoverSheets);
+  router.post('/projects/:projectId/discover-and-propose', controller.discoverAndPropose);
   router.post('/projects/:projectId/mapping/propose', controller.proposeMapping);
   router.get('/projects/:projectId/mapping', controller.getMapping);
   router.put('/projects/:projectId/mapping', controller.saveMapping);
+  router.post('/projects/:projectId/analyze', controller.analyzeProject);
   router.post('/projects/:projectId/extract', controller.extractSpecs);
   router.get('/projects/:projectId/extraction', controller.getExtraction);
   router.post('/projects/:projectId/redlines/hunt', controller.huntRedlines);

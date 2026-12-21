@@ -6,6 +6,12 @@ from typing import Any, Dict, List
 
 import fitz  # PyMuPDF
 
+SCRIPT_DIR = str(Path(__file__).resolve().parent)
+if SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, SCRIPT_DIR)
+
+from pdf_utils import emit_progress  # noqa: E402
+
 
 MAX_THUMB_DIMENSION_PX = 340
 
@@ -86,6 +92,13 @@ def inspect_and_render(pdf_path: Path, thumbs_dir: Path) -> Dict[str, Any]:
         pages_meta: List[Dict[str, Any]] = []
 
         for page_index in range(doc.page_count):
+            emit_progress(
+                "INSPECT_PAGE",
+                page_index + 1,
+                doc.page_count,
+                f"Rendering page {page_index + 1} of {doc.page_count}...",
+                page_number=page_index + 1,
+            )
             page = doc.load_page(page_index)
             rect = page.rect
             width_pt = round(float(rect.width), 1)

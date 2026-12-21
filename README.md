@@ -176,11 +176,17 @@ npm run eval:corpus
 | `POST /api/v1/compliance/projects/:id/compare` | **Branch A:** Upload/reuse `tdsFile` & `ktocFile`, run comparison, and persist `report.json` |
 | `GET/POST/DELETE /api/v1/gads/projects` | **Branch B:** Create, list, fetch, or delete isolated GAD workspaces |
 | `POST /api/v1/gads/projects/:id/files` | Upload `slPdf` & `approvedPdf` compiled PDFs and run PyMuPDF inventory |
+| `PATCH /api/v1/gads/projects/:id/roster` | Update optional declared elevator count & G-sheet names (preserves PDFs/triage) |
+| `POST /api/v1/gads/projects/:id/roster/scan-gsheets` | Auto-triage if needed, run fast G-sheet-only scan, and reconcile declared roster |
+| `POST /api/v1/gads/projects/:id/roster/confirm` | Persist explicit engineer decisions and lock canonical `confirmedRoster` |
 | `POST /api/v1/gads/projects/:id/triage` | Auto-rotate/deskew scans and classify admin pages vs. CAD sheets |
 | `PATCH /api/v1/gads/projects/:id/triage` | Override triage skip state or manual rotation angle per page |
 | `POST /api/v1/gads/projects/:id/discover` | Classify sheets, `subViews`, lifts, exceptions, and `"Similar To"` rules |
+| `POST /api/v1/gads/projects/:id/discover-and-propose` | Run roster-anchored discovery + mapping proposal in one lock with live progress |
 | `POST /api/v1/gads/projects/:id/mapping/propose` | Auto-propose elevator & sheet pairs (`mapping.json` draft) |
 | `GET/PUT /api/v1/gads/projects/:id/mapping` | Inspect, edit, and lock the `mapping.json` Mapping Gate |
+| `POST /api/v1/gads/projects/:id/analyze` | Unified extraction + deterministic MS2 comparison with live `0–100%` progress |
+| `GET /api/v1/gads/projects/:id/progress` / `progress/stream` | Fetch snapshot or subscribe to real-time SSE (`text/event-stream`) progress |
 | `POST/GET /api/v1/gads/projects/:id/extract` / `extraction` | Run or read 15-field G-sheet, I>A>B dim, B-sheet inventory & 4-field Floor-Chart extraction |
 | `POST /api/v1/gads/projects/:id/redlines/hunt` | Run OpenCV/RapidOCR redline hunting & aligned crop generation |
 | `GET /api/v1/gads/projects/:id/redlines` | Fetch deduplicated redline candidates & filtered noise summary |
@@ -205,7 +211,7 @@ npm run eval:corpus
 
 ## Verification Status
 
-- **`npm run build`:** Backend TypeScript (`tsc`) and Frontend (`tsc -b && vite build`) pass cleanly.
-- **`npm test`:** **`114 / 114` tests passing across `23 / 23` suites** in `18` test files (`fail 0`, `skipped 0`), covering Branch A (`TDS ↔ KTOC` stateless + workspaces) and hardened Branch B (`Compare GADs` V2, centralized rule pack `v1.1.0`, adaptive view-bag pipeline `gadAdaptiveLayout.test.ts`, 4-way triage, tiled OCR, MS2 safety checks & generalization stress suite).
+- **`npm run build`:** Backend TypeScript (`tsc`) and Frontend (`tsc -b && vite build`, `74` modules) pass cleanly.
+- **`npm test`:** **`131 / 131` tests passing across `26 / 26` suites** in `21` test files (`fail 0`, `skipped 0`), covering Branch A (`TDS ↔ KTOC` stateless + workspaces) and hardened Branch B (`Compare GADs` V2, centralized rule pack `v1.1.0`, adaptive view-bag pipeline `gadAdaptiveLayout.test.ts`, `DEC-019` roster reconciliation/API & SSE progress streaming, 4-way triage, tiled OCR, MS2 safety checks & generalization stress suite).
 - **`npm run eval:corpus`:** Local corpus evaluation harness (`backend/scripts/evalCorpus.ts`) computes `FMR`, `Discrepancy Recall`, `Missing Rate`, `Verification Burden`, `Sheet Class Accuracy`, and runtime (exits `0` gracefully when no local `eval_corpus/` folder is present).
 - **Development Log:** See [`CHANGELOG.md`](CHANGELOG.md) for the complete chronological change history.

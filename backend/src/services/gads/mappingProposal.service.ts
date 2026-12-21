@@ -1,4 +1,5 @@
 import {
+  GadConfirmedElevatorEntry,
   GadElevatorMappingEntry,
   GadMappingSummary,
   GadPageDiscovery,
@@ -164,7 +165,8 @@ function truncateLabel(label: string): string {
 
 function buildElevatorInventory(
   slSheets: GadPageDiscovery[],
-  approvedSheets: GadPageDiscovery[]
+  approvedSheets: GadPageDiscovery[],
+  confirmedRoster?: GadConfirmedElevatorEntry[]
 ): GadElevatorMappingEntry[] {
   const slSet = new Set<string>();
   const appSet = new Set<string>();
@@ -197,6 +199,22 @@ function buildElevatorInventory(
         }
       }
     }
+  }
+
+  if (confirmedRoster && confirmedRoster.length > 0) {
+    return confirmedRoster.map((entry) => {
+      const elevatorId = entry.canonicalId;
+      const inSl = slSet.has(elevatorId) || entry.inSlGSheet;
+      const inApproved = appSet.has(elevatorId) || entry.inApprovedGSheet;
+      return {
+        elevatorId,
+        inSl,
+        inApproved,
+        status: inSl && inApproved ? 'MATCHED' : inSl ? 'SL_ONLY' : 'APPROVED_ONLY',
+        similarToElevatorId: similarTargetMap.get(elevatorId) ?? null,
+        notes: similarNotesMap.get(elevatorId) ?? '',
+      };
+    });
   }
 
   const allLifts = Array.from(new Set([...slSet, ...appSet])).sort();
@@ -724,9 +742,10 @@ function runTier2CrossCategoryMapping(params: {
 
 export function proposeProjectMapping(
   slSheets: GadPageDiscovery[],
-  approvedSheets: GadPageDiscovery[]
+  approvedSheets: GadPageDiscovery[],
+  confirmedRoster?: GadConfirmedElevatorEntry[]
 ): GadProjectMapping {
-  const elevators = buildElevatorInventory(slSheets, approvedSheets);
+  const elevators = buildElevatorInventory(slSheets, approvedSheets, confirmedRoster);
   const sheetPairs: GadSheetPairMapping[] = [];
   const usedSl = new Set<number>();
   const usedApproved = new Set<number>();

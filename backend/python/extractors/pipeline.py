@@ -8,7 +8,7 @@ os.environ.setdefault("OMP_NUM_THREADS", "2")
 
 import fitz  # PyMuPDF  # noqa: E402
 
-from pdf_utils import create_rapidocr  # noqa: E402
+from pdf_utils import create_rapidocr, emit_progress  # noqa: E402
 
 from extractors.callouts_and_msl import (
     extract_b_sheet_shaft_specs,
@@ -563,10 +563,15 @@ def extract_page_structured(
 def extract_project_specs(payload: Dict[str, Any]) -> Dict[str, Any]:
     ocr_engine = _LazyRapidOCR()
 
+    sl_pages_cfg = payload.get("slPages") or []
+    app_pages_cfg = payload.get("approvedPages") or []
+    total_pages = max(1, len(sl_pages_cfg) + len(app_pages_cfg))
+    done_pages = 0
+
     results: Dict[str, List[Dict[str, Any]]] = {"slPages": [], "approvedPages": []}
-    for slot_key, pdf_key, out_key in [
-        ("slPdf", "slPdfPath", "slPages"),
-        ("approvedPdf", "approvedPdfPath", "approvedPages"),
+    for slot_key, pdf_key, out_key, label, phase in [
+        ("slPdf", "slPdfPath", "slPages", "Supply-Line", "EXTRACT_SL_PAGE"),
+        ("approvedPdf", "approvedPdfPath", "approvedPages", "Customer-Approved", "EXTRACT_APPROVED_PAGE"),
     ]:
         pdf_path = str(payload.get(pdf_key) or "")
         pages_cfg = payload.get(out_key) or []
@@ -574,12 +579,32 @@ def extract_project_specs(payload: Dict[str, Any]) -> Dict[str, Any]:
             continue
         doc = fitz.open(pdf_path)
         try:
-            for p_cfg in pages_cfg:
+            slot_total = len(pages_cfg)
+            for idx, p_cfg in enumerate(pages_cfg):
                 pno = int(p_cfg["pageNumber"])
                 if pno < 1 or pno > len(doc):
                     continue
+                sheet_code = p_cfg.get("sheetCode")
+                code_suffix = f" ({sheet_code})" if sheet_code else ""
+                emit_progress(
+                    phase,
+                    done_pages,
+                    total_pages,
+                    f"Extracting {label} page {idx + 1} of {slot_total}{code_suffix}...",
+                    page_number=pno,
+                    sheet_code=sheet_code,
+                )
                 results[out_key].append(
                     extract_page_structured(doc[pno - 1], p_cfg, slot_key, ocr_engine)
+                )
+                done_pages += 1
+                emit_progress(
+                    phase,
+                    done_pages,
+                    total_pages,
+                    f"Completed {label} page {idx + 1} of {slot_total}{code_suffix}.",
+                    page_number=pno,
+                    sheet_code=sheet_code,
                 )
         finally:
             doc.close()

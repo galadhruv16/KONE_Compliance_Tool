@@ -1,0 +1,301 @@
+import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { describe, it } from 'node:test';
+import { promisify } from 'node:util';
+import { resolvePythonExecutable } from '../src/services/gads/pythonWorker.js';
+import {
+  buildConfirmedRosterFromDecisions,
+  mergeSlAndApprovedGSheetCandidates,
+  parseLiftCanonicalParts,
+  reconcileDeclaredRoster,
+  RosterReconciliationError,
+} from '../src/services/gads/rosterReconciliation.js';
+import { GadGSheetScanSlotResult } from '../src/types/gad.js';
+
+const execFileAsync = promisify(execFile);
+
+function makeScan(
+  elevators: string[],
+  sapByElevator: Record<string, string> = {},
+  pageNumber = 1
+): GadGSheetScanSlotResult {
+  return {
+    totalActivePagesChecked: 7,
+    gSheetPages: elevators.length
+      ? [
+          {
+            pageNumber,
+            sheetCode: 'G-1',
+            drawingNumber: null,
+            equipmentRaw: elevators.join(', '),
+            detectedElevators: elevators,
+            sapByElevator,
+            similarToCoveredElevators: [],
+            sourceMethod: 'NATIVE_AND_SHX',
+            confidence: 0.94,
+          },
+        ]
+      : [],
+    detectedElevators: elevators,
+    sapByElevator,
+    warnings: [],
+  };
+}
+
+describe('Phase W2 — Declared Roster Reconciliation & G-Sheet Pre-Scan', () => {
+  const now = '2026-12-21T10:00:00.000Z';
+
+  it('1. matches exact elevator names on both SL and Approved G-Sheets cleanly', () => {
+    const state = reconcileDeclaredRoster(
+      { expectedCount: 1, declaredNames: ['B-FL01'], updatedAt: now },
+      makeScan(['B-FL01'], { 'B-FL01': '46296785' }),
+      makeScan(['B-FL01'], { 'B-FL01': '46296785' }),
+      now
+    );
+    assert.strictEqual(state.hasConflicts, false);
+    assert.strictEqual(state.countMismatch, false);
+    assert.strictEqual(state.items.length, 1);
+    assert.strictEqual(state.items[0]!.matchStatus, 'EXACT_MATCH');
+    assert.strictEqual(state.items[0]!.userDecision, 'APPROVED_SCANNED');
+    assert.strictEqual(state.items[0]!.resolvedCanonicalId, 'B-FL01');
+  });
+
+  it('2. flags FL 01 vs B-FL01 as MINOR_DIFF_MATCH requiring explicit approval', () => {
+    const state = reconcileDeclaredRoster(
+      { expectedCount: 1, declaredNames: ['FL 01'], updatedAt: now },
+      makeScan(['B-FL01'], { 'B-FL01': '46296785' }),
+      makeScan(['B-FL01'], { 'B-FL01': '46296785' }),
+      now
+    );
+    assert.strictEqual(state.hasConflicts, true);
+    assert.strictEqual(state.countMismatch, false);
+    assert.strictEqual(state.items[0]!.matchStatus, 'MINOR_DIFF_MATCH');
+    assert.strictEqual(state.items[0]!.suggestedCanonicalId, 'B-FL01');
+    assert.strictEqual(state.items[0]!.userDecision, 'PENDING');
+    assert.ok(state.items[0]!.diffReason.includes('FL 01'));
+    assert.ok(state.items[0]!.diffReason.includes('B-FL01'));
+  });
+
+  it('3. matches FL 1 vs B FL 1 as MINOR_DIFF_MATCH with canonical key parity', () => {
+    assert.deepStrictEqual(parseLiftCanonicalParts('FL 1'), {
+      display: 'FL1',
+      compactKey: 'FL1',
+      coreKey: 'FL1',
+      prefix: '',
+      coreType: 'FL',
+      numberInt: 1,
+    });
+    assert.deepStrictEqual(parseLiftCanonicalParts('B FL 1'), {
+      display: 'B-FL1',
+      compactKey: 'BFL1',
+      coreKey: 'FL1',
+      prefix: 'B',
+      coreType: 'FL',
+      numberInt: 1,
+    });
+    const state = reconcileDeclaredRoster(
+      { expectedCount: 1, declaredNames: ['FL 1'], updatedAt: now },
+      makeScan(['B FL 1']),
+      makeScan(['B FL 1']),
+      now
+    );
+    assert.strictEqual(state.items[0]!.matchStatus, 'MINOR_DIFF_MATCH');
+    assert.strictEqual(state.items[0]!.suggestedCanonicalId, 'B-FL1');
+  });
+
+  it('4. merges BFL01 and B-FL01 via compactKey/hyphen preference and flags MINOR_DIFF_MATCH', () => {
+    const state = reconcileDeclaredRoster(
+      { expectedCount: 1, declaredNames: ['BFL01'], updatedAt: now },
+      makeScan(['B-FL01'], { 'B-FL01': '46296785' }),
+      makeScan(['BFL01'], { BFL01: '46296785' }),
+      now
+    );
+    assert.strictEqual(state.detectedUniqueCount, 1);
+    assert.strictEqual(state.items[0]!.matchStatus, 'MINOR_DIFF_MATCH');
+    assert.strictEqual(state.items[0]!.suggestedCanonicalId, 'B-FL01');
+  });
+
+  it('5. merges SL and Approved G-Sheet candidates via shared 7-10 digit SAP ID', () => {
+    const merged = mergeSlAndApprovedGSheetCandidates(
+      makeScan(['T1-PE01'], { 'T1-PE01': '46296785' }),
+      makeScan(['B-PE01'], { 'B-PE01': '46296785' })
+    );
+    assert.strictEqual(merged.length, 1);
+    assert.deepStrictEqual(merged[0]!.sapNumbers, ['46296785']);
+    assert.strictEqual(merged[0]!.slDetectedName, 'T1-PE01');
+    assert.strictEqual(merged[0]!.approvedDetectedName, 'B-PE01');
+  });
+
+  it('6. never auto-resolves ambiguous FL 1 vs A-FL01 and B-FL01 (AMBIGUOUS_CONFLICT)', () => {
+    const state = reconcileDeclaredRoster(
+      { expectedCount: 1, declaredNames: ['FL 1'], updatedAt: now },
+      makeScan(['A-FL01', 'B-FL01']),
+      makeScan(['A-FL01', 'B-FL01']),
+      now
+    );
+    assert.strictEqual(state.hasConflicts, true);
+    assert.strictEqual(state.countMismatch, true);
+    assert.strictEqual(state.items[0]!.matchStatus, 'AMBIGUOUS_CONFLICT');
+    assert.strictEqual(state.items[0]!.userDecision, 'PENDING');
+    assert.deepStrictEqual(state.items[0]!.candidateOptions, ['A-FL01', 'B-FL01']);
+    assert.strictEqual(state.items[0]!.suggestedCanonicalId, null);
+  });
+
+  it('7. flags missing Approved G-Sheet lift as PARTIAL_PDF_MATCH', () => {
+    const state = reconcileDeclaredRoster(
+      { expectedCount: 1, declaredNames: ['B-FL01'], updatedAt: now },
+      makeScan(['B-FL01'], { 'B-FL01': '46296785' }),
+      makeScan([]),
+      now
+    );
+    assert.strictEqual(state.hasConflicts, true);
+    assert.strictEqual(state.items[0]!.matchStatus, 'PARTIAL_PDF_MATCH');
+    assert.strictEqual(state.items[0]!.slDetectedName, 'B-FL01');
+    assert.strictEqual(state.items[0]!.approvedDetectedName, null);
+    assert.strictEqual(state.items[0]!.userDecision, 'PENDING');
+  });
+
+  it('8. surfaces extra G-Sheet elevator and count mismatch', () => {
+    const state = reconcileDeclaredRoster(
+      { expectedCount: 1, declaredNames: ['PE01'], updatedAt: now },
+      makeScan(['PE01', 'PE02']),
+      makeScan(['PE01', 'PE02']),
+      now
+    );
+    assert.strictEqual(state.countMismatch, true);
+    assert.strictEqual(state.detectedUniqueCount, 2);
+    assert.strictEqual(state.items[0]!.matchStatus, 'EXACT_MATCH');
+    assert.strictEqual(state.items[1]!.matchStatus, 'EXTRA_IN_GSHEET');
+    assert.strictEqual(state.items[1]!.declaredName, null);
+    assert.strictEqual(state.items[1]!.suggestedCanonicalId, 'PE02');
+  });
+
+  it('9. flags declared elevator absent from both G-Sheets as MISSING_IN_GSHEET with remaining options', () => {
+    const state = reconcileDeclaredRoster(
+      { expectedCount: 1, declaredNames: ['SE99'], updatedAt: now },
+      makeScan(['PE01']),
+      makeScan(['PE01']),
+      now
+    );
+    assert.strictEqual(state.items[0]!.matchStatus, 'MISSING_IN_GSHEET');
+    assert.deepStrictEqual(state.items[0]!.candidateOptions, ['PE01']);
+    assert.strictEqual(state.items[1]!.matchStatus, 'EXTRA_IN_GSHEET');
+  });
+
+  it('10. fails loudly when confirming with unresolved PENDING conflict or duplicate canonical ID', () => {
+    const state = reconcileDeclaredRoster(
+      { expectedCount: 1, declaredNames: ['FL 01'], updatedAt: now },
+      makeScan(['B-FL01'], { 'B-FL01': '46296785' }),
+      makeScan(['B-FL01'], { 'B-FL01': '46296785' }),
+      now
+    );
+    assert.throws(
+      () => buildConfirmedRosterFromDecisions(state, []),
+      (err: unknown) =>
+        err instanceof RosterReconciliationError && err.code === 'ROSTER_CONFLICT_UNRESOLVED'
+    );
+
+    const confirmed = buildConfirmedRosterFromDecisions(state, [
+      { itemId: state.items[0]!.itemId, decision: 'APPROVED_SCANNED' },
+    ]);
+    assert.strictEqual(confirmed.confirmedRoster.length, 1);
+    assert.strictEqual(confirmed.confirmedRoster[0]!.canonicalId, 'B-FL01');
+    assert.deepStrictEqual(confirmed.confirmedRoster[0]!.sapNumbers, ['46296785']);
+    assert.ok(confirmed.confirmedRoster[0]!.aliases.includes('FL 01'));
+    assert.ok(confirmed.confirmedRoster[0]!.aliases.includes('BFL01'));
+
+    assert.throws(
+      () =>
+        buildConfirmedRosterFromDecisions(state, [
+          { itemId: state.items[0]!.itemId, decision: 'EXCLUDED' },
+        ]),
+      (err: unknown) =>
+        err instanceof RosterReconciliationError && err.code === 'INVALID_ROSTER_DECISION'
+    );
+  });
+
+  it('11. runs Python scan_gsheets_only (SHX) and enforces confirmedRoster anti-phantom lock', async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'kone-w2-gscan-'));
+    try {
+      const pyExe = await resolvePythonExecutable();
+      const pythonDir = path.resolve(__dirname, '../python');
+      const script = `
+import json, sys
+from pathlib import Path
+import fitz
+
+sys.path.insert(0, ${JSON.stringify(pythonDir)})
+from discovery.pipeline import scan_gsheets_only, discover_pages
+
+pdf_path = Path(${JSON.stringify(path.join(tmpDir, 'multi_g.pdf'))})
+doc = fitz.open()
+def add_shx(pg, x, y, txt):
+    a = pg.add_freetext_annot(fitz.Rect(x, y, x + 240, y + 18), txt)
+    a.set_info(title="AutoCAD SHX Text", content=txt)
+    a.update()
+
+p1 = doc.new_page(width=1190, height=842)
+add_shx(p1, 50, 40, "TECHNICAL SPECIFICATION FOR ELEVATOR")
+add_shx(p1, 50, 62, "Equipment Number B-FL01(46296785)")
+add_shx(p1, 700, 720, "GENERAL DRAWING")
+add_shx(p1, 700, 750, "T-000111222-01-01-G-1")
+for k in range(18):
+    add_shx(p1, 50, 120 + k * 25, f"Row {k}")
+
+p2 = doc.new_page(width=1190, height=842)
+add_shx(p2, 50, 40, "CAR AND SHAFT PLAN FOR ELEVATOR(S): B-FL01(46296785)")
+add_shx(p2, 50, 65, "NOISE PHANTOM: Z9")
+add_shx(p2, 700, 720, "INSTALLATION LAYOUT")
+add_shx(p2, 700, 750, "T-000111222-01-01-I-1")
+for k in range(18):
+    add_shx(p2, 50, 120 + k * 25, f"Dim {k}")
+
+doc.save(str(pdf_path))
+doc.close()
+
+gscan_spec = Path(${JSON.stringify(path.join(tmpDir, 'gscan_spec.json'))})
+gscan_spec.write_text(json.dumps({
+    "pdfPath": str(pdf_path),
+    "originalName": "multi_g.pdf",
+    "mode": "G_SHEETS_ONLY",
+    "pages": [{"pageNumber": 1, "rotationDeg": 0, "skewDeg": 0.0}, {"pageNumber": 2, "rotationDeg": 0, "skewDeg": 0.0}]
+}), encoding="utf-8")
+gscan = scan_gsheets_only(gscan_spec)
+
+disc_spec = Path(${JSON.stringify(path.join(tmpDir, 'disc_spec.json'))})
+disc_spec.write_text(json.dumps({
+    "pdfPath": str(pdf_path),
+    "originalName": "multi_g.pdf",
+    "pages": [{"pageNumber": 1, "rotationDeg": 0, "skewDeg": 0.0}, {"pageNumber": 2, "rotationDeg": 0, "skewDeg": 0.0}],
+    "confirmedRoster": [{
+        "canonicalId": "B-FL01",
+        "declaredName": "FL 01",
+        "aliases": ["B-FL01", "BFL01", "FL 01"],
+        "sapNumbers": ["46296785"],
+        "inSlGSheet": True,
+        "inApprovedGSheet": True
+    }]
+}), encoding="utf-8")
+disc = discover_pages(disc_spec)
+print(json.dumps({"gscan": gscan, "disc": disc}))
+`;
+      const { stdout } = await execFileAsync(pyExe, ['-c', script], {
+        timeout: 60000,
+        windowsHide: true,
+      });
+      const out = JSON.parse(stdout.trim());
+      assert.strictEqual(out.gscan.ok, true);
+      assert.strictEqual(out.gscan.gSheetPages.length, 1);
+      assert.deepStrictEqual(out.gscan.detectedElevators, ['B-FL01']);
+      assert.strictEqual(out.gscan.sapByElevator['B-FL01'], '46296785');
+      assert.strictEqual(out.disc.ok, true);
+      assert.deepStrictEqual(out.disc.pages[0].elevatorIds, ['B-FL01']);
+      assert.deepStrictEqual(out.disc.pages[1].elevatorIds, ['B-FL01']);
+    } finally {
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+});

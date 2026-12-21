@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { GadPageEncodingKind, GadPageInventoryItem } from '../../types/gad.js';
-import { PythonWorkerError, runPythonWorkerJson } from './pythonWorker.js';
+import { PythonWorkerError, PythonWorkerProgressEvent, runPythonWorkerJson } from './pythonWorker.js';
 
 export interface PdfInspectionResult {
   pageCount: number;
@@ -12,7 +12,11 @@ export interface PdfInspectionResult {
 }
 
 export interface PdfInventoryInspector {
-  inspectAndRender(pdfPath: string, thumbsDir: string): Promise<PdfInspectionResult>;
+  inspectAndRender(
+    pdfPath: string,
+    thumbsDir: string,
+    onProgress?: (event: PythonWorkerProgressEvent) => void
+  ): Promise<PdfInspectionResult>;
 }
 
 export class PdfValidationError extends Error {
@@ -83,10 +87,19 @@ export class PythonPdfInventoryInspector implements PdfInventoryInspector {
     this.scriptPath = scriptPath;
   }
 
-  async inspectAndRender(pdfPath: string, thumbsDir: string): Promise<PdfInspectionResult> {
+  async inspectAndRender(
+    pdfPath: string,
+    thumbsDir: string,
+    onProgress?: (event: PythonWorkerProgressEvent) => void
+  ): Promise<PdfInspectionResult> {
     let parsed: WorkerRawOutput;
     try {
-      parsed = await runPythonWorkerJson<WorkerRawOutput>(this.scriptPath, [pdfPath, thumbsDir]);
+      parsed = await runPythonWorkerJson<WorkerRawOutput>(
+        this.scriptPath,
+        [pdfPath, thumbsDir],
+        120_000,
+        onProgress
+      );
     } catch (err) {
       if (err instanceof PythonWorkerError) {
         throw new PdfValidationError(err.code, err.message, err.httpStatus);

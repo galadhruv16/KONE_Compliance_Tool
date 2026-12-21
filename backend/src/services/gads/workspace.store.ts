@@ -11,6 +11,7 @@ import {
   GadProjectMapping,
   GadProjectRedlineData,
   GadProjectWorkspace,
+  GadRosterDecisionInput,
   GadRowVerifyDecision,
   GadSheetPairMapping,
 } from '../../types/gad.js';
@@ -40,6 +41,12 @@ import {
   saveProjectMappingStage,
 } from './workspace/mappingStage.js';
 import {
+  confirmRosterStage,
+  scanGSheetsForRosterStage,
+  updateDeclaredRosterStage,
+} from './workspace/rosterStage.js';
+import { GadProgressTracker } from './workspace/progressTracker.js';
+import {
   runProjectComparisonStage,
   runRedlineHuntStage,
   runSpecExtractionStage,
@@ -53,6 +60,7 @@ export { InvalidWorkspaceIdError, ProjectNotFoundError, deduplicateRedlineCandid
 
 export class GadWorkspaceStore {
   readonly baseDir: string;
+  readonly progressTracker = new GadProgressTracker();
   private readonly fsOps: WorkspaceFilesystem;
   private readonly inFlightHiRes = new Map<string, Promise<string | null>>();
 
@@ -91,6 +99,15 @@ export class GadWorkspaceStore {
         slPdf: null,
         approvedPdf: null,
       },
+      ...(input.declaredRoster
+        ? {
+            declaredRoster: {
+              expectedCount: input.declaredRoster.expectedCount,
+              declaredNames: input.declaredRoster.declaredNames.map((n) => n.trim()),
+              updatedAt: now,
+            },
+          }
+        : {}),
       ms2Verdict: 'PENDING',
       findingCounts: {
         supplyLineImpact: 0,
@@ -150,7 +167,8 @@ export class GadWorkspaceStore {
         projectId,
         slot,
         file,
-        inspector
+        inspector,
+        this.progressTracker
       )
     );
   }
@@ -160,7 +178,13 @@ export class GadWorkspaceStore {
     triageWorker: PageTriageWorker
   ): Promise<GadProjectWorkspace> {
     return this.fsOps.withProjectLock(projectId, () =>
-      runPageTriageStage(this.fsOps, (id) => this.getProject(id), projectId, triageWorker)
+      runPageTriageStage(
+        this.fsOps,
+        (id) => this.getProject(id),
+        projectId,
+        triageWorker,
+        { tracker: this.progressTracker, startPct: 5, endPct: 96, manageLifecycle: true }
+      )
     );
   }
 
@@ -185,6 +209,41 @@ export class GadWorkspaceStore {
     );
   }
 
+  async updateDeclaredRoster(
+    projectId: string,
+    input: { expectedCount: number; declaredNames: string[] }
+  ): Promise<GadProjectWorkspace> {
+    return this.fsOps.withProjectLock(projectId, () =>
+      updateDeclaredRosterStage(this.fsOps, (id) => this.getProject(id), projectId, input)
+    );
+  }
+
+  async scanGSheetsForRoster(
+    projectId: string,
+    discoveryWorker: SheetDiscoveryWorker,
+    triageWorker: PageTriageWorker
+  ): Promise<GadProjectWorkspace> {
+    return this.fsOps.withProjectLock(projectId, () =>
+      scanGSheetsForRosterStage(
+        this.fsOps,
+        (id) => this.getProject(id),
+        projectId,
+        discoveryWorker,
+        triageWorker,
+        this.progressTracker
+      )
+    );
+  }
+
+  async confirmRoster(
+    projectId: string,
+    decisions: GadRosterDecisionInput[]
+  ): Promise<GadProjectWorkspace> {
+    return this.fsOps.withProjectLock(projectId, () =>
+      confirmRosterStage(this.fsOps, (id) => this.getProject(id), projectId, decisions)
+    );
+  }
+
   async runSheetDiscovery(
     projectId: string,
     discoveryWorker: SheetDiscoveryWorker
@@ -194,9 +253,115 @@ export class GadWorkspaceStore {
         this.fsOps,
         (id) => this.getProject(id),
         projectId,
-        discoveryWorker
+        discoveryWorker,
+        { tracker: this.progressTracker, startPct: 5, endPct: 90, manageLifecycle: true }
       )
     );
+  }
+
+  async runDiscoverAndPropose(
+    projectId: string,
+    discoveryWorker: SheetDiscoveryWorker
+  ): Promise<{
+    project: GadProjectWorkspace;
+    mapping: GadProjectMapping;
+  }> {
+    return this.fsOps.withProjectLock(projectId, async () => {
+      this.progressTracker.start(
+        projectId,
+        'DISCOVERY_AND_PROPOSE',
+        3,
+        'Discovering sheets & views across Supply-Line PDF...',
+        'DISCOVER_PASS1_PAGE'
+      );
+      try {
+        await runSheetDiscoveryStage(
+          this.fsOps,
+          (id) => this.getProject(id),
+          projectId,
+          discoveryWorker,
+          { tracker: this.progressTracker, startPct: 5, endPct: 90, manageLifecycle: false }
+        );
+        this.progressTracker.update(projectId, {
+          phase: 'PROPOSE_MAPPING',
+          percent: 93,
+          message: 'Pairing Supply-Line & Customer-Approved sheets...',
+        });
+        const proposed = await proposeProjectMappingStage(
+          this.fsOps,
+          (id) => this.getProject(id),
+          (id) => this.getProjectMapping(id),
+          projectId
+        );
+        this.progressTracker.complete(projectId, 'Sheet discovery & mapping proposal complete.');
+        return proposed;
+      } catch (err) {
+        this.progressTracker.fail(
+          projectId,
+          err instanceof Error && 'code' in err ? String((err as { code?: string }).code ?? 'DISCOVER_PROPOSE_FAILED') : 'DISCOVER_PROPOSE_FAILED',
+          err instanceof Error ? err.message : 'Discovery & mapping proposal failed.'
+        );
+        throw err;
+      }
+    });
+  }
+
+  async runExtractAndCompare(
+    projectId: string,
+    specWorker: SpecExtractionWorker
+  ): Promise<{
+    project: GadProjectWorkspace;
+    extraction: GadProjectExtractionData;
+    results: GadProjectComparisonResult;
+  }> {
+    return this.fsOps.withProjectLock(projectId, async () => {
+      this.progressTracker.start(
+        projectId,
+        'EXTRACT_AND_COMPARE',
+        4,
+        'Preparing Supply-Line & Customer-Approved sheets for extraction...',
+        'EXTRACT_SL_PAGE'
+      );
+      try {
+        const { extraction } = await runSpecExtractionStage(
+          this.fsOps,
+          (id) => this.getProject(id),
+          (id) => this.getProjectMapping(id),
+          (id) => this.getProjectExtraction(id),
+          projectId,
+          specWorker,
+          { tracker: this.progressTracker, startPct: 5, endPct: 85, manageLifecycle: false }
+        );
+        this.progressTracker.update(projectId, {
+          phase: 'COMPARE_FLEET',
+          percent: 88,
+          message: 'Running deterministic fleet comparison & Floor-Chart checks...',
+        });
+        const { project, results } = await runProjectComparisonStage(
+          this.fsOps,
+          (id) => this.getProject(id),
+          (id) => this.getProjectMapping(id),
+          (id) => this.getProjectExtraction(id),
+          (id) => this.getProjectRedlines(id),
+          (id) => this.getProjectResults(id),
+          projectId
+        );
+        this.progressTracker.update(projectId, {
+          phase: 'BUILD_SUMMARY',
+          percent: 96,
+          message: 'Saving MS2 Action Summary & results...',
+        });
+        this.progressTracker.complete(projectId, 'Analysis & MS2 comparison complete.');
+        return { project, extraction, results };
+      } catch (err) {
+        this.progressTracker.fail(
+          projectId,
+          err instanceof Error && 'code' in err ? String((err as { code?: string }).code ?? 'ANALYZE_FAILED') : 'ANALYZE_FAILED',
+          err instanceof Error ? err.message : 'Extraction & comparison failed.'
+        );
+        throw err;
+      }
+    });
   }
 
   async proposeProjectMappingFile(projectId: string): Promise<{
@@ -260,7 +425,8 @@ export class GadWorkspaceStore {
         (id) => this.getProjectMapping(id),
         (id) => this.getProjectExtraction(id),
         projectId,
-        specWorker
+        specWorker,
+        { tracker: this.progressTracker, startPct: 5, endPct: 95, manageLifecycle: true }
       )
     );
   }

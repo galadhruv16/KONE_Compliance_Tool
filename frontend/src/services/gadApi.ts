@@ -4,11 +4,13 @@ import {
   GadElevatorMappingEntry,
   GadPdfSlot,
   GadPdfSlotKey,
+  GadProgressEvent,
   GadProjectComparisonResult,
   GadProjectExtractionData,
   GadProjectMapping,
   GadProjectRedlineData,
   GadProjectWorkspace,
+  GadRosterDecisionInput,
   GadRowVerifyDecision,
   GadSheetPairMapping,
 } from '../types/gad.js';
@@ -62,6 +64,151 @@ export async function uploadGadProjectFiles(
   );
   const data = await parseApiJson<{ project: GadProjectWorkspace }>(res);
   return data.project;
+}
+
+export function uploadGadProjectFilesWithProgress(
+  projectId: string,
+  files: { slPdf?: File; approvedPdf?: File },
+  onUploadPercent?: (percent: number) => void
+): Promise<GadProjectWorkspace> {
+  const formData = new FormData();
+  if (files.slPdf) {
+    formData.append('slPdf', files.slPdf);
+  }
+  if (files.approvedPdf) {
+    formData.append('approvedPdf', files.approvedPdf);
+  }
+
+  return new Promise<GadProjectWorkspace>((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open(
+      'POST',
+      `${API_BASE_URL}/gads/projects/${encodeURIComponent(projectId)}/files`,
+      true
+    );
+
+    xhr.upload.onprogress = (evt) => {
+      if (evt.lengthComputable && evt.total > 0) {
+        onUploadPercent?.(Math.min(100, Math.round((evt.loaded / evt.total) * 100)));
+      }
+    };
+
+    xhr.onload = () => {
+      let json: {
+        success?: boolean;
+        data?: { project: GadProjectWorkspace };
+        error?: { message?: string };
+      } | null = null;
+      try {
+        json = JSON.parse(xhr.responseText || '{}');
+      } catch {
+        json = null;
+      }
+      if (xhr.status >= 200 && xhr.status < 300 && json?.success && json.data?.project) {
+        onUploadPercent?.(100);
+        resolve(json.data.project);
+        return;
+      }
+      reject(
+        new Error(
+          json?.error?.message || `PDF upload failed (HTTP ${xhr.status}).`
+        )
+      );
+    };
+
+    xhr.onerror = () => {
+      reject(new Error('Network error while uploading PDF. Please check the local backend server.'));
+    };
+
+    xhr.onabort = () => {
+      reject(new Error('PDF upload was cancelled.'));
+    };
+
+    xhr.send(formData);
+  });
+}
+
+export async function updateGadDeclaredRoster(
+  projectId: string,
+  roster: { expectedCount: number; declaredNames: string[] }
+): Promise<GadProjectWorkspace> {
+  const res = await fetch(
+    `${API_BASE_URL}/gads/projects/${encodeURIComponent(projectId)}/roster`,
+    {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(roster),
+    }
+  );
+  const data = await parseApiJson<{ project: GadProjectWorkspace }>(res);
+  return data.project;
+}
+
+export async function scanGadGSheetsForRoster(
+  projectId: string
+): Promise<GadProjectWorkspace> {
+  const res = await fetch(
+    `${API_BASE_URL}/gads/projects/${encodeURIComponent(projectId)}/roster/scan-gsheets`,
+    { method: 'POST' }
+  );
+  const data = await parseApiJson<{ project: GadProjectWorkspace }>(res);
+  return data.project;
+}
+
+export async function confirmGadRoster(
+  projectId: string,
+  decisions: GadRosterDecisionInput[]
+): Promise<GadProjectWorkspace> {
+  const res = await fetch(
+    `${API_BASE_URL}/gads/projects/${encodeURIComponent(projectId)}/roster/confirm`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ decisions }),
+    }
+  );
+  const data = await parseApiJson<{ project: GadProjectWorkspace }>(res);
+  return data.project;
+}
+
+export async function discoverAndProposeGadMapping(
+  projectId: string
+): Promise<{ project: GadProjectWorkspace; mapping: GadProjectMapping }> {
+  const res = await fetch(
+    `${API_BASE_URL}/gads/projects/${encodeURIComponent(projectId)}/discover-and-propose`,
+    { method: 'POST' }
+  );
+  return parseApiJson<{ project: GadProjectWorkspace; mapping: GadProjectMapping }>(res);
+}
+
+export async function analyzeGadProject(
+  projectId: string
+): Promise<{
+  project: GadProjectWorkspace;
+  extraction: GadProjectExtractionData;
+  results: GadProjectComparisonResult;
+}> {
+  const res = await fetch(
+    `${API_BASE_URL}/gads/projects/${encodeURIComponent(projectId)}/analyze`,
+    { method: 'POST' }
+  );
+  return parseApiJson<{
+    project: GadProjectWorkspace;
+    extraction: GadProjectExtractionData;
+    results: GadProjectComparisonResult;
+  }>(res);
+}
+
+export async function getGadProgress(projectId: string): Promise<GadProgressEvent> {
+  const res = await fetch(
+    `${API_BASE_URL}/gads/projects/${encodeURIComponent(projectId)}/progress`
+  );
+  const data = await parseApiJson<{ progress: GadProgressEvent }>(res);
+  return data.progress;
+}
+
+export function getGadProgressStreamUrl(projectId: string): string {
+  return `${API_BASE_URL}/gads/projects/${encodeURIComponent(projectId)}/progress/stream`;
 }
 
 export async function runGadPageTriage(projectId: string): Promise<GadProjectWorkspace> {

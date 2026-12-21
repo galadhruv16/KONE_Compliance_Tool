@@ -4,6 +4,10 @@ import { GadExtractionSummary } from './extraction.types.js';
 import { GadMappingSummary } from './mapping.types.js';
 import { GadRedlineSummary } from './redline.types.js';
 import {
+  GadDeclaredElevatorRoster,
+  GadRosterVerificationState,
+} from './roster.types.js';
+import {
   GadPageEncodingKind,
   GadPageInventoryItem,
   GadPageTriageState,
@@ -14,6 +18,8 @@ export type GadProjectStage =
   | 'CREATED'
   | 'FILES_UPLOADED'
   | 'TRIAGED'
+  | 'ROSTER_PENDING'
+  | 'ROSTER_CONFIRMED'
   | 'DISCOVERED'
   | 'MAPPED'
   | 'EXTRACTED'
@@ -47,6 +53,8 @@ export interface GadProjectWorkspace {
     approvedPdf: GadDocumentSlotMetadata | null;
   };
   triageSummary?: GadTriageSummary;
+  declaredRoster?: GadDeclaredElevatorRoster;
+  rosterVerification?: GadRosterVerificationState;
   discoverySummary?: GadDiscoverySummary;
   mappingSummary?: GadMappingSummary;
   extractionSummary?: GadExtractionSummary;
@@ -59,4 +67,8 @@ export interface CreateGadProjectInput {
   projectName: string;
   towerOrScope?: string;
   referenceNo?: string;
+  declaredRoster?: {
+    expectedCount: number;
+    declaredNames: string[];
+  };
 }

@@ -81,8 +81,18 @@ def _compiled_cover_exclusions() -> List[Tuple[str, re.Pattern[str]]]:
     ]
 
 
+_ABBREV_HEADER_RE = re.compile(
+    r"^\s*abbreviations(?:\s+used)?\s*:?|\babbreviations\s*:|\babbreviations\s+used\b",
+    re.IGNORECASE,
+)
+_ABBREV_LEGEND_LINE_RE = re.compile(
+    r"^\s*(?:WW|WD|BB|DD|D0|DBG|LL|HH|LR|HR|CH|CL|PH|SH|H|COP)\s*[-–:]?\s*(?:SHAFT|CAR|DOOR|DISTANCE|CENTRE|CENTER|PIT|HEADROOM|TRAVEL|STRUCTURAL|OPERATING)\b",
+    re.IGNORECASE,
+)
+
+
 def sanitize_legend_text(text: str) -> str:
-    """Strip ABBREVIATIONS legend blocks, cross-reference pointers, and MR alignment prose."""
+    """Strip ABBREVIATIONS legend blocks, standalone CAD legend definitions, cross-reference pointers, and MR alignment prose."""
     if not text:
         return ""
     lines = text.splitlines()
@@ -98,12 +108,14 @@ def sanitize_legend_text(text: str) -> str:
             else:
                 abbrev_chars += len(stripped) + 1
                 continue
-        if "abbreviations:" in low or re.match(r"^\s*abbreviations\s*:", low):
-            prefix = re.split(r"abbreviations\s*:", line, maxsplit=1, flags=re.IGNORECASE)[0]
+        if _ABBREV_HEADER_RE.search(stripped):
+            prefix = re.split(r"abbreviations(?:\s+used)?\s*:?", line, maxsplit=1, flags=re.IGNORECASE)[0]
             if prefix.strip():
                 out_lines.append(prefix)
             in_abbrev = True
             abbrev_chars = len(stripped)
+            continue
+        if _ABBREV_LEGEND_LINE_RE.match(stripped):
             continue
         out_lines.append(line)
 

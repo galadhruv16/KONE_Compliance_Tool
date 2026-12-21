@@ -1,48 +1,74 @@
-import React, { useMemo } from 'react';
+import React, { useEffect } from 'react';
 import { AppHeader } from '../components/common/AppHeader.js';
 import { HighResProofViewerModal } from '../components/common/HighResProofViewerModal.js';
-import { GadExtractionSummaryPanel } from '../components/gads/GadExtractionSummaryPanel.js';
-import { GadMappingWorkbench } from '../components/gads/mapping/GadMappingWorkbench.js';
-import { GadMs2DashboardPanel } from '../components/gads/ms2/GadMs2DashboardPanel.js';
-import { CompiledPdfUploadBay } from '../components/gads/project/CompiledPdfUploadBay.js';
-import { GadDiscoverySummaryBanner } from '../components/gads/project/GadDiscoverySummaryBanner.js';
 import { gadProjectDetailStyles as styles } from '../components/gads/project/GadProjectDetail.styles.js';
-import {
-  GadSkippedPagesDrawer,
-  SkippedPageEntry,
-} from '../components/gads/project/GadSkippedPagesDrawer.js';
-import { GadStageActionFooter } from '../components/gads/project/GadStageActionFooter.js';
-import { GadTriageSummaryBanner } from '../components/gads/project/GadTriageSummaryBanner.js';
-import { GadWorkflowStepper } from '../components/gads/project/GadWorkflowStepper.js';
 import { useGadProjectWorkspace } from '../hooks/useGadProjectWorkspace.js';
 import { getGadThumbnailUrl } from '../services/gadApi.js';
+import type { GadProjectStep, GadProjectWorkspace } from '../types/gad.js';
+import { GadMappingPage } from './GadMappingPage.js';
+import { GadProcessingPage } from './GadProcessingPage.js';
+import { GadProjectSetupPage } from './GadProjectSetupPage.js';
+import { GadResultsPage } from './GadResultsPage.js';
+import { GadRosterVerificationPage } from './GadRosterVerificationPage.js';
+import { GadUploadAndTriagePage } from './GadUploadAndTriagePage.js';
 
 interface GadProjectDetailPageProps {
   projectId: string;
+  step?: GadProjectStep | null;
+  search?: string;
+  onNavigateStep?: (step: GadProjectStep, opts?: { replace?: boolean; search?: string }) => void;
   onBackToWorkspaces: () => void;
   onSwitchMode: () => void;
 }
 
+export function resolveDefaultStepForProject(
+  project: GadProjectWorkspace,
+  mappingLocked: boolean
+): GadProjectStep {
+  if (project.stage === 'COMPARED') return 'results';
+  if (
+    project.stage === 'EXTRACTED' ||
+    project.stage === 'REDLINES_HUNTED' ||
+    (project.stage === 'MAPPED' && mappingLocked)
+  ) {
+    return 'processing';
+  }
+  if (project.stage === 'DISCOVERED' || project.stage === 'MAPPED') return 'mapping';
+  if (project.stage === 'ROSTER_CONFIRMED' || project.stage === 'ROSTER_PENDING') return 'roster';
+  if (project.stage === 'TRIAGED') {
+    return project.rosterVerification ? 'roster' : 'upload';
+  }
+  return 'upload';
+}
+
 export const GadProjectDetailPage: React.FC<GadProjectDetailPageProps> = ({
   projectId,
+  step = null,
+  search = '',
+  onNavigateStep,
   onBackToWorkspaces,
   onSwitchMode,
 }) => {
   const {
     project,
+    setProject,
     isLoading,
     pageError,
     uploadingSlot,
+    uploadPercent,
     isTriaging,
-    isDiscovering,
+    isScanningGSheets,
+    isConfirmingRoster,
+    isDiscoveringAndProposing,
     isUpdatingPage,
     mapping,
     isProposingMapping,
     isSavingMapping,
     extraction,
-    isExtractingSpecs,
     results,
     isComparing,
+    isAnalyzing,
+    analyzeError,
     isAnyActionRunning,
     actionError,
     showSkippedTray,
@@ -52,10 +78,12 @@ export const GadProjectDetailPage: React.FC<GadProjectDetailPageProps> = ({
     setPreviewModal,
     handleUploadSlotFile,
     handleRunTriage,
-    handleRunDiscovery,
+    handleScanGSheets,
+    handleConfirmRoster,
+    handleDiscoverAndPropose,
     handleProposeMapping,
     handleSaveMapping,
-    handleRunSpecExtraction,
+    handleAnalyzeProject,
     handleRunComparison,
     handleSignOffFinding,
     handleVerifyTableRow,
@@ -63,33 +91,15 @@ export const GadProjectDetailPage: React.FC<GadProjectDetailPageProps> = ({
     handleRotatePage,
   } = useGadProjectWorkspace(projectId);
 
-  const cacheVersion = project?.updatedAt ?? '';
+  const navigateStep = (nextStep: GadProjectStep, opts?: { replace?: boolean; search?: string }) => {
+    onNavigateStep?.(nextStep, opts);
+  };
 
-  const skippedEntries = useMemo<SkippedPageEntry[]>(() => {
-    if (!project) return [];
-    const out: SkippedPageEntry[] = [];
-    for (const triage of project.files.slPdf?.triage ?? []) {
-      if (triage.effectiveSkipped) {
-        out.push({
-          slot: 'slPdf',
-          slotKey: 'sl',
-          slotLabel: 'Supply-Line',
-          triage,
-        });
-      }
-    }
-    for (const triage of project.files.approvedPdf?.triage ?? []) {
-      if (triage.effectiveSkipped) {
-        out.push({
-          slot: 'approvedPdf',
-          slotKey: 'approved',
-          slotLabel: 'Customer-Approved',
-          triage,
-        });
-      }
-    }
-    return out;
-  }, [project]);
+  useEffect(() => {
+    if (!project || step !== null || !onNavigateStep) return;
+    const defaultStep = resolveDefaultStepForProject(project, Boolean(mapping?.locked));
+    onNavigateStep(defaultStep, { replace: true });
+  }, [project, step, mapping?.locked, onNavigateStep]);
 
   const headerRight = (
     <button type="button" onClick={onBackToWorkspaces} style={styles.backBtn}>
@@ -142,12 +152,12 @@ export const GadProjectDetailPage: React.FC<GadProjectDetailPageProps> = ({
     );
   }
 
-  const bothUploaded = Boolean(project.files.slPdf && project.files.approvedPdf);
-  const isTriaged = Boolean(project.triageSummary);
-  const isDiscovered = Boolean(project.discoverySummary);
-  const isMapped = Boolean(mapping?.locked);
-  const isExtracted = Boolean(extraction);
-  const isCompared = Boolean(results);
+  const cacheVersion = project.updatedAt ?? '';
+  const hasLockedMapping = Boolean(mapping?.locked);
+  const hasResults = Boolean(results);
+  const activeStep: GadProjectStep =
+    step ?? resolveDefaultStepForProject(project, hasLockedMapping);
+  const rerunRequested = new URLSearchParams(search).get('rerun') === '1';
 
   const previewTitle = previewModal
     ? `${previewModal.slotKey === 'sl' ? 'Supply-Line' : 'Customer-Approved'} — Page ${previewModal.pageNumber}`
@@ -174,167 +184,145 @@ export const GadProjectDetailPage: React.FC<GadProjectDetailPageProps> = ({
       }
     : null;
 
-  return (
-    <div style={styles.container}>
-      <AppHeader
-        title={project.projectName}
-        subtitle={
-          [project.towerOrScope, project.referenceNo].filter(Boolean).join(' • ') ||
-          'Isolated GAD Project Workspace'
-        }
-        onSwitchMode={onSwitchMode}
-        rightContent={headerRight}
-      />
-
-      <main style={styles.main}>
-        <div style={styles.wrap}>
-          <GadWorkflowStepper
-            bothUploaded={bothUploaded}
-            isTriaged={isTriaged}
-            isMapped={isMapped}
-            isCompared={isCompared}
+  const renderStepPage = () => {
+    switch (activeStep) {
+      case 'setup':
+        return (
+          <GadProjectSetupPage
+            mode="edit"
+            project={project}
+            hasLockedMapping={hasLockedMapping}
+            hasResults={hasResults}
+            onBackToWorkspaces={onBackToWorkspaces}
+            onSwitchMode={onSwitchMode}
+            onNavigateStep={navigateStep}
+            onCreatedOrSaved={(updated) => {
+              setProject(updated);
+              navigateStep('upload');
+            }}
           />
-
-          {actionError && (
-            <div style={styles.actionErrorBanner} role="alert">
-              {actionError}
-            </div>
-          )}
-
-          {project.triageSummary && (
-            <GadTriageSummaryBanner
-              triageSummary={project.triageSummary}
-              skippedCount={skippedEntries.length}
-              showSkippedTray={showSkippedTray}
-              isTriaging={isTriaging}
-              isBusy={isAnyActionRunning}
-              onToggleSkippedTray={() => setShowSkippedTray((prev) => !prev)}
-              onReRunTriage={() => void handleRunTriage()}
-            />
-          )}
-
-          {isTriaged && showSkippedTray && (
-            <GadSkippedPagesDrawer
-              projectId={project.projectId}
-              cacheVersion={cacheVersion}
-              skippedEntries={skippedEntries}
-              isBusy={isAnyActionRunning || isUpdatingPage}
-              onPreviewPage={(slotKey, pageNumber) => setPreviewModal({ slotKey, pageNumber })}
-              onRestorePage={(slot, pageNumber) => void handleToggleSkip(slot, pageNumber, false)}
-            />
-          )}
-
-          {project.discoverySummary && (
-            <GadDiscoverySummaryBanner
-              project={project}
-              isDiscovering={isDiscovering}
-              isBusy={isAnyActionRunning}
-              onReScan={() => void handleRunDiscovery()}
-            />
-          )}
-
-          <div style={styles.uploadSlotsGrid}>
-            <CompiledPdfUploadBay
-              projectId={project.projectId}
-              cacheVersion={cacheVersion}
-              slot="slPdf"
-              slotKey="sl"
-              stepTag="DOCUMENT 01 • BASELINE"
-              title="Supply-Line VariPDM GAD PDF"
-              description="Multi-page KONE Supply-Line compiled GAD drawing package (.pdf)."
-              metadata={project.files.slPdf}
-              isUploading={uploadingSlot === 'slPdf'}
-              isBusy={isAnyActionRunning}
-              errorText={slotErrors.slPdf}
-              onSelectFile={(slot, file) => void handleUploadSlotFile(slot, file)}
-              onPreviewPage={(slotKey, pageNumber) => setPreviewModal({ slotKey, pageNumber })}
-              onToggleSkip={(slot, pageNumber, skip) => void handleToggleSkip(slot, pageNumber, skip)}
-              onRotatePage={(slot, pageNumber, deg) => void handleRotatePage(slot, pageNumber, deg)}
-            />
-
-            <CompiledPdfUploadBay
-              projectId={project.projectId}
-              cacheVersion={cacheVersion}
-              slot="approvedPdf"
-              slotKey="approved"
-              stepTag="DOCUMENT 02 • CUSTOMER-APPROVED"
-              title="Customer-Approved Marked GAD PDF"
-              description="Signed/scanned or Adobe red-pen customer-approved GAD package (.pdf)."
-              metadata={project.files.approvedPdf}
-              isUploading={uploadingSlot === 'approvedPdf'}
-              isBusy={isAnyActionRunning}
-              errorText={slotErrors.approvedPdf}
-              onSelectFile={(slot, file) => void handleUploadSlotFile(slot, file)}
-              onPreviewPage={(slotKey, pageNumber) => setPreviewModal({ slotKey, pageNumber })}
-              onToggleSkip={(slot, pageNumber, skip) => void handleToggleSkip(slot, pageNumber, skip)}
-              onRotatePage={(slot, pageNumber, deg) => void handleRotatePage(slot, pageNumber, deg)}
-            />
-          </div>
-
-          {mapping && (
-            <div id="gad-mapping-workbench">
-              <GadMappingWorkbench
-                project={project}
-                mapping={mapping}
-                cacheVersion={cacheVersion}
-                isSaving={isSavingMapping}
-                isProposing={isProposingMapping}
-                onPreviewPage={(slotKey, pageNumber) => setPreviewModal({ slotKey, pageNumber })}
-                onPropose={() => void handleProposeMapping()}
-                onSave={(elevators, sheetPairs, lock) =>
-                  void handleSaveMapping(elevators, sheetPairs, lock)
-                }
-              />
-            </div>
-          )}
-
-          {extraction && (
-            <GadExtractionSummaryPanel
-              extraction={extraction}
-              isExtracting={isExtractingSpecs}
-              onReExtract={() => void handleRunSpecExtraction()}
-            />
-          )}
-
-          {results && (
-            <div id="gad-ms2-dashboard">
-              <GadMs2DashboardPanel
-                project={project}
-                results={results}
-                cacheVersion={cacheVersion}
-                isRunningCompare={isComparing}
-                onReRunCompare={() => void handleRunComparison()}
-                onSignOff={handleSignOffFinding}
-                onVerifyTableRow={handleVerifyTableRow}
-              />
-            </div>
-          )}
-
-          <GadStageActionFooter
+        );
+      case 'upload':
+        return (
+          <GadUploadAndTriagePage
+            project={project}
+            cacheVersion={cacheVersion}
+            hasLockedMapping={hasLockedMapping}
+            hasResults={hasResults}
+            uploadingSlot={uploadingSlot}
+            uploadPercent={uploadPercent}
+            isTriaging={isTriaging}
+            isScanningGSheets={isScanningGSheets}
+            isUpdatingPage={isUpdatingPage}
+            isAnyActionRunning={isAnyActionRunning}
+            actionError={actionError}
+            slotErrors={slotErrors}
+            showSkippedTray={showSkippedTray}
+            onToggleSkippedTray={() => setShowSkippedTray((prev) => !prev)}
+            onUploadSlotFile={(slot, file) => void handleUploadSlotFile(slot, file)}
+            onPreviewPage={(slotKey, pageNumber) => setPreviewModal({ slotKey, pageNumber })}
+            onToggleSkip={(slot, pageNumber, skip) => void handleToggleSkip(slot, pageNumber, skip)}
+            onRotatePage={(slot, pageNumber, deg) => void handleRotatePage(slot, pageNumber, deg)}
+            onReRunTriage={() => void handleRunTriage()}
+            onCheckGSheets={() => {
+              void handleScanGSheets().then((updated) => {
+                if (updated) navigateStep('roster');
+              });
+            }}
+            onNavigateStep={navigateStep}
+            onBackToWorkspaces={onBackToWorkspaces}
+            onSwitchMode={onSwitchMode}
+          />
+        );
+      case 'roster':
+        return (
+          <GadRosterVerificationPage
+            project={project}
+            cacheVersion={cacheVersion}
+            hasLockedMapping={hasLockedMapping}
+            hasResults={hasResults}
+            isScanningGSheets={isScanningGSheets}
+            isConfirmingRoster={isConfirmingRoster}
+            isDiscoveringAndProposing={isDiscoveringAndProposing}
+            isAnyActionRunning={isAnyActionRunning}
+            actionError={actionError}
+            onScanGSheets={() => void handleScanGSheets()}
+            onConfirmRoster={async (decisions) => {
+              const res = await handleConfirmRoster(decisions);
+              if (res) navigateStep('mapping');
+              return res;
+            }}
+            onSkipToLegacyDiscovery={() => {
+              void handleDiscoverAndPropose().then((res) => {
+                if (res) navigateStep('mapping');
+              });
+            }}
+            onPreviewPage={(slotKey, pageNumber) => setPreviewModal({ slotKey, pageNumber })}
+            onNavigateStep={navigateStep}
+            onBackToWorkspaces={onBackToWorkspaces}
+            onSwitchMode={onSwitchMode}
+          />
+        );
+      case 'mapping':
+        return (
+          <GadMappingPage
             project={project}
             mapping={mapping}
-            results={results}
-            bothUploaded={bothUploaded}
-            isTriaged={isTriaged}
-            isDiscovered={isDiscovered}
-            isMapped={isMapped}
-            isExtracted={isExtracted}
-            isCompared={isCompared}
-            isTriaging={isTriaging}
-            isDiscovering={isDiscovering}
-            isProposingMapping={isProposingMapping}
-            isExtractingSpecs={isExtractingSpecs}
-            isComparing={isComparing}
-            isBusy={isAnyActionRunning}
-            onRunTriage={() => void handleRunTriage()}
-            onRunDiscovery={() => void handleRunDiscovery()}
-            onProposeMapping={() => void handleProposeMapping()}
-            onRunSpecExtraction={() => void handleRunSpecExtraction()}
-            onRunComparison={() => void handleRunComparison()}
+            cacheVersion={cacheVersion}
+            hasResults={hasResults}
+            isProposing={isProposingMapping}
+            isSaving={isSavingMapping}
+            isDiscoveringAndProposing={isDiscoveringAndProposing}
+            actionError={actionError}
+            onPreviewPage={(slotKey, pageNumber) => setPreviewModal({ slotKey, pageNumber })}
+            onPropose={() => void handleProposeMapping()}
+            onDiscoverAndPropose={() => void handleDiscoverAndPropose()}
+            onSaveMapping={handleSaveMapping}
+            onNavigateStep={navigateStep}
+            onBackToWorkspaces={onBackToWorkspaces}
+            onSwitchMode={onSwitchMode}
           />
-        </div>
-      </main>
+        );
+      case 'processing':
+        return (
+          <GadProcessingPage
+            project={project}
+            hasLockedMapping={hasLockedMapping}
+            hasResults={hasResults}
+            rerunRequested={rerunRequested}
+            isAnalyzing={isAnalyzing}
+            analyzeError={analyzeError}
+            onRunAnalyze={handleAnalyzeProject}
+            onNavigateStep={navigateStep}
+            onBackToWorkspaces={onBackToWorkspaces}
+            onSwitchMode={onSwitchMode}
+          />
+        );
+      case 'results':
+      default:
+        return (
+          <GadResultsPage
+            project={project}
+            extraction={extraction}
+            results={results}
+            cacheVersion={cacheVersion}
+            hasLockedMapping={hasLockedMapping}
+            isComparing={isComparing}
+            actionError={actionError}
+            onReRunCompare={() => void handleRunComparison()}
+            onSignOff={handleSignOffFinding}
+            onVerifyTableRow={handleVerifyTableRow}
+            onNavigateStep={navigateStep}
+            onBackToWorkspaces={onBackToWorkspaces}
+            onSwitchMode={onSwitchMode}
+          />
+        );
+    }
+  };
 
+  return (
+    <>
+      {renderStepPage()}
       {previewModal && previewPane && (
         <HighResProofViewerModal
           title={previewTitle}
@@ -345,6 +333,6 @@ export const GadProjectDetailPage: React.FC<GadProjectDetailPageProps> = ({
           onClose={() => setPreviewModal(null)}
         />
       )}
-    </div>
+    </>
   );
 };

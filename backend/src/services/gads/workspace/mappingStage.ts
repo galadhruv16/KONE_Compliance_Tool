@@ -13,6 +13,7 @@ import { PdfValidationError } from '../pdfInventory.service.js';
 import { SheetDiscoveryWorker } from '../sheetDiscovery.service.js';
 import { ProjectNotFoundError } from './errors.js';
 import { WorkspaceFilesystem } from './filesystem.js';
+import { GadProgressTracker, mapRangePercent } from './progressTracker.js';
 import { computeDiscoverySummary } from './summaries.js';
 
 export function assertPageRangeValid(
@@ -42,8 +43,20 @@ export async function runSheetDiscoveryStage(
   fsOps: WorkspaceFilesystem,
   getProject: (projectId: string) => Promise<GadProjectWorkspace | null>,
   projectId: string,
-  discoveryWorker: SheetDiscoveryWorker
+  discoveryWorker: SheetDiscoveryWorker,
+  progressOpts?: {
+    tracker: GadProgressTracker;
+    startPct?: number;
+    endPct?: number;
+    manageLifecycle?: boolean;
+  }
 ): Promise<GadProjectWorkspace> {
+  const tracker = progressOpts?.tracker;
+  const startPct = progressOpts?.startPct ?? 5;
+  const endPct = progressOpts?.endPct ?? 90;
+  const midPct = Math.round(startPct + (endPct - startPct) * 0.5);
+  const manageLifecycle = progressOpts?.manageLifecycle ?? true;
+
   const projectDir = fsOps.resolveProjectDir(projectId);
   const workspace = await getProject(projectId);
   if (!workspace) {
@@ -66,6 +79,16 @@ export async function runSheetDiscoveryStage(
     );
   }
 
+  if (tracker && manageLifecycle) {
+    tracker.start(
+      projectId,
+      'DISCOVERY_AND_PROPOSE',
+      2,
+      'Discovering sheets & views across Supply-Line PDF...',
+      'DISCOVER_PASS1_PAGE'
+    );
+  }
+
   const filesDir = path.join(projectDir, 'files');
   const slActivePages = workspace.files.slPdf.triage
     .filter((t) => !t.effectiveSkipped)
@@ -82,37 +105,84 @@ export async function runSheetDiscoveryStage(
       skewDeg: t.skewDeg,
     }));
 
-  const slDiscovery = await discoveryWorker.discoverPages({
-    pdfPath: path.join(filesDir, workspace.files.slPdf.storedFilename),
-    originalName: workspace.files.slPdf.originalName,
-    pages: slActivePages,
-  });
-  const approvedDiscovery = await discoveryWorker.discoverPages({
-    pdfPath: path.join(filesDir, workspace.files.approvedPdf.storedFilename),
-    originalName: workspace.files.approvedPdf.originalName,
-    pages: approvedActivePages,
-  });
+  const confirmedRoster =
+    workspace.rosterVerification?.status === 'CONFIRMED'
+      ? workspace.rosterVerification.confirmedRoster
+      : undefined;
 
-  await fsOps.clearDownstreamMappingAndResults(projectDir);
+  try {
+    const slDiscovery = await discoveryWorker.discoverPages(
+      {
+        pdfPath: path.join(filesDir, workspace.files.slPdf.storedFilename),
+        originalName: workspace.files.slPdf.originalName,
+        pages: slActivePages,
+        confirmedRoster,
+      },
+      (evt) => {
+        tracker?.update(projectId, {
+          phase: evt.phase,
+          percent: mapRangePercent(evt.current, evt.total, startPct, midPct),
+          current: evt.current,
+          total: evt.total,
+          message: `Supply-Line: ${evt.message}`,
+          pageNumber: evt.pageNumber,
+          sheetCode: evt.sheetCode,
+        });
+      }
+    );
+    const approvedDiscovery = await discoveryWorker.discoverPages(
+      {
+        pdfPath: path.join(filesDir, workspace.files.approvedPdf.storedFilename),
+        originalName: workspace.files.approvedPdf.originalName,
+        pages: approvedActivePages,
+        confirmedRoster,
+      },
+      (evt) => {
+        tracker?.update(projectId, {
+          phase: evt.phase,
+          percent: mapRangePercent(evt.current, evt.total, midPct, endPct),
+          current: evt.current,
+          total: evt.total,
+          message: `Customer-Approved: ${evt.message}`,
+          pageNumber: evt.pageNumber,
+          sheetCode: evt.sheetCode,
+        });
+      }
+    );
 
-  const now = new Date().toISOString();
-  workspace.files.slPdf.discovery = slDiscovery;
-  workspace.files.approvedPdf.discovery = approvedDiscovery;
-  workspace.discoverySummary = computeDiscoverySummary(slDiscovery, approvedDiscovery, now);
-  delete workspace.mappingSummary;
-  delete workspace.extractionSummary;
-  delete workspace.redlineSummary;
-  workspace.stage = 'DISCOVERED';
-  workspace.ms2Verdict = 'PENDING';
-  workspace.findingCounts = {
-    supplyLineImpact: 0,
-    localConstructionOnly: 0,
-    requiresReview: 0,
-  };
-  workspace.updatedAt = now;
+    await fsOps.clearDownstreamMappingAndResults(projectDir);
 
-  await fsOps.writeJsonAtomic(fsOps.getMetadataPath(projectDir), workspace);
-  return workspace;
+    const now = new Date().toISOString();
+    workspace.files.slPdf.discovery = slDiscovery;
+    workspace.files.approvedPdf.discovery = approvedDiscovery;
+    workspace.discoverySummary = computeDiscoverySummary(slDiscovery, approvedDiscovery, now);
+    delete workspace.mappingSummary;
+    delete workspace.extractionSummary;
+    delete workspace.redlineSummary;
+    workspace.stage = 'DISCOVERED';
+    workspace.ms2Verdict = 'PENDING';
+    workspace.findingCounts = {
+      supplyLineImpact: 0,
+      localConstructionOnly: 0,
+      requiresReview: 0,
+    };
+    workspace.updatedAt = now;
+
+    await fsOps.writeJsonAtomic(fsOps.getMetadataPath(projectDir), workspace);
+    if (tracker && manageLifecycle) {
+      tracker.complete(projectId, 'Sheet classification & discovery complete.');
+    }
+    return workspace;
+  } catch (err) {
+    if (tracker && manageLifecycle) {
+      tracker.fail(
+        projectId,
+        err instanceof PdfValidationError ? err.code : 'SHEET_DISCOVERY_FAILED',
+        err instanceof Error ? err.message : 'Sheet discovery failed.'
+      );
+    }
+    throw err;
+  }
 }
 
 export async function proposeProjectMappingStage(
@@ -141,7 +211,11 @@ export async function proposeProjectMappingStage(
   }
 
   const existing = await getProjectMapping(projectId);
-  const mapping = proposeProjectMapping(slDiscovery, approvedDiscovery);
+  const confirmedRoster =
+    workspace.rosterVerification?.status === 'CONFIRMED'
+      ? workspace.rosterVerification.confirmedRoster
+      : undefined;
+  const mapping = proposeProjectMapping(slDiscovery, approvedDiscovery, confirmedRoster);
   if (existing) {
     mapping.version = existing.version + 1;
   }

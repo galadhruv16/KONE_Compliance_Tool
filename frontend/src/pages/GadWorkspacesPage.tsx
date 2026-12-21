@@ -7,11 +7,13 @@ import { formatDate } from '../utils/formatters.js';
 
 interface GadWorkspacesPageProps {
   onSwitchMode: () => void;
+  onNewProject: () => void;
   onOpenProject: (projectId: string) => void;
 }
 
 export const GadWorkspacesPage: React.FC<GadWorkspacesPageProps> = ({
   onSwitchMode,
+  onNewProject,
   onOpenProject,
 }) => {
   const [projects, setProjects] = useState<GadProjectWorkspace[]>([]);
@@ -111,12 +113,9 @@ export const GadWorkspacesPage: React.FC<GadWorkspacesPageProps> = ({
           <button
             type="button"
             style={styles.newProjectBtn}
-            onClick={() => {
-              setIsCreating((prev) => !prev);
-              setFormError(null);
-            }}
+            onClick={onNewProject}
           >
-            {isCreating ? 'Close Form' : '+ New Project'}
+            + New Project
           </button>
         }
       />
@@ -249,7 +248,7 @@ export const GadWorkspacesPage: React.FC<GadWorkspacesPageProps> = ({
                 <button
                   type="button"
                   style={styles.createSubmitBtn}
-                  onClick={() => setIsCreating(true)}
+                  onClick={onNewProject}
                 >
                   + Create First Project
                 </button>
