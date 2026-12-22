@@ -12,8 +12,24 @@ import { ElevatorInventoryTable } from './ElevatorInventoryTable.js';
 import { gadMappingWorkbenchStyles as styles } from './GadMappingWorkbench.styles.js';
 import { SheetPairCard } from './SheetPairCard.js';
 
+export interface GadMappingWorkbenchProject {
+  projectId: string;
+  files: {
+    slPdf?: GadProjectWorkspace['files']['slPdf'];
+    approvedPdf?: GadProjectWorkspace['files']['approvedPdf'];
+    slDwg?: {
+      sheets: Array<{ effectiveSkipped: boolean }>;
+      discovery?: GadPageDiscovery[];
+    } | null;
+    approvedDwg?: {
+      sheets: Array<{ effectiveSkipped: boolean }>;
+      discovery?: GadPageDiscovery[];
+    } | null;
+  };
+}
+
 export interface GadMappingWorkbenchProps {
-  project: GadProjectWorkspace;
+  project: GadMappingWorkbenchProject;
   mapping: GadProjectMapping;
   cacheVersion: string;
   isSaving: boolean;
@@ -58,8 +74,9 @@ export const GadMappingWorkbench: React.FC<GadMappingWorkbenchProps> = ({
     setDirty(false);
   }, [mapping]);
 
-  const slDiscovery = project.files.slPdf?.discovery ?? [];
-  const approvedDiscovery = project.files.approvedPdf?.discovery ?? [];
+  const slDiscovery = project.files.slPdf?.discovery ?? project.files.slDwg?.discovery ?? [];
+  const approvedDiscovery =
+    project.files.approvedPdf?.discovery ?? project.files.approvedDwg?.discovery ?? [];
 
   const slDiscoveryMap = useMemo(() => {
     const map = new Map<number, GadPageDiscovery>();
@@ -355,8 +372,12 @@ export const GadMappingWorkbench: React.FC<GadMappingWorkbenchProps> = ({
                 approvedDiscovery={approvedDiscovery}
                 slDiscoveryMap={slDiscoveryMap}
                 approvedDiscoveryMap={approvedDiscoveryMap}
-                slPageCount={project.files.slPdf?.pageCount ?? 0}
-                approvedPageCount={project.files.approvedPdf?.pageCount ?? 0}
+                slPageCount={project.files.slPdf?.pageCount ?? project.files.slDwg?.sheets?.length ?? 0}
+                approvedPageCount={
+                  project.files.approvedPdf?.pageCount ??
+                  project.files.approvedDwg?.sheets?.length ??
+                  0
+                }
                 onUpdatePair={updatePair}
                 onDeletePair={handleDeletePair}
                 onLinkPage={handleLinkPage}

@@ -29,6 +29,8 @@ export type GadMs2ProjectLike = Pick<
   files?: {
     slPdf?: GadProjectWorkspace['files']['slPdf'];
     approvedPdf?: GadProjectWorkspace['files']['approvedPdf'];
+    slDwg?: unknown;
+    approvedDwg?: unknown;
   };
 };
 

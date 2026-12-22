@@ -4,13 +4,15 @@ import { AppHeader } from '../components/common/AppHeader.js';
 interface ModeSelectorPageProps {
   onSelectCompareGads: () => void;
   onSelectCompareKtocTds: () => void;
+  onSelectCompareDwgGads: () => void;
 }
 
 export const ModeSelectorPage: React.FC<ModeSelectorPageProps> = ({
   onSelectCompareGads,
   onSelectCompareKtocTds,
+  onSelectCompareDwgGads,
 }) => {
-  const [hoveredCard, setHoveredCard] = useState<'GADS' | 'KTOC_TDS' | null>(null);
+  const [hoveredCard, setHoveredCard] = useState<'GADS' | 'KTOC_TDS' | 'DWG' | null>(null);
 
   return (
     <div style={styles.container}>
@@ -152,6 +154,67 @@ export const ModeSelectorPage: React.FC<ModeSelectorPageProps> = ({
                 </span>
               </div>
             </button>
+
+            {/* Option 3: Compare CAD GADs (DWG) */}
+            <button
+              type="button"
+              onClick={onSelectCompareDwgGads}
+              onMouseEnter={() => setHoveredCard('DWG')}
+              onMouseLeave={() => setHoveredCard(null)}
+              style={{
+                ...styles.card,
+                borderColor: hoveredCard === 'DWG' ? '#0055D4' : '#E2E8F0',
+                boxShadow:
+                  hoveredCard === 'DWG'
+                    ? '0 10px 25px -5px rgba(0, 85, 212, 0.14)'
+                    : '0 2px 8px rgba(15, 23, 42, 0.04)',
+                transform: hoveredCard === 'DWG' ? 'translateY(-2px)' : 'none',
+              }}
+            >
+              <div style={styles.cardTopRow}>
+                <div style={styles.cardIconWrap}>
+                  <svg
+                    width="24"
+                    height="24"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="#0055D4"
+                    strokeWidth="2"
+                  >
+                    <path d="M12 2 2 7l10 5 10-5-10-5z" />
+                    <path d="M2 12l10 5 10-5" />
+                    <path d="M2 17l10 5 10-5" />
+                  </svg>
+                </div>
+                <span style={styles.tagNeutral}>CAD Workspaces</span>
+              </div>
+
+              <div style={styles.cardContent}>
+                <h2 style={styles.cardTitle}>Compare CAD GADs (DWG)</h2>
+                <p style={styles.cardDesc}>
+                  Upload a ZIP or folder of Supply-Line and Customer-Approved AutoCAD (.dwg/.dxf)
+                  sheets for exact geometry, spec, override, and vector-overlay MS2 checks.
+                </p>
+              </div>
+
+              <div style={styles.cardFooter}>
+                <span style={styles.cardInputHint}>ZIP / Folder of .dwg Files • Exact CAD Diff</span>
+                <span style={styles.cardCta}>
+                  <span>Open DWG GADs</span>
+                  <svg
+                    width="16"
+                    height="16"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2.2"
+                  >
+                    <line x1="5" y1="12" x2="19" y2="12" />
+                    <polyline points="12 5 19 12 12 19" />
+                  </svg>
+                </span>
+              </div>
+            </button>
           </div>
         </div>
       </main>
@@ -205,7 +268,7 @@ const styles: Record<string, React.CSSProperties> = {
   },
   cardGrid: {
     display: 'grid',
-    gridTemplateColumns: 'repeat(auto-fit, minmax(340px, 1fr))',
+    gridTemplateColumns: 'repeat(auto-fit, minmax(290px, 1fr))',
     gap: '24px',
   },
   card: {

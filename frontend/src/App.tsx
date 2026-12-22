@@ -5,9 +5,22 @@ import { GadWorkspacesPage } from './pages/GadWorkspacesPage.js';
 import { KtocTdsProjectDetailPage } from './pages/KtocTdsProjectDetailPage.js';
 import { KtocTdsWorkspacesPage } from './pages/KtocTdsWorkspacesPage.js';
 import { ModeSelectorPage } from './pages/ModeSelectorPage.js';
+import { DwgProjectDetailPage } from './pages/dwg/DwgProjectDetailPage.js';
+import { DwgProjectSetupPage } from './pages/dwg/DwgProjectSetupPage.js';
+import { DwgWorkspacesPage } from './pages/dwg/DwgWorkspacesPage.js';
 import type { GadProjectStep } from './types/gad.js';
+import type { DwgProjectStep } from './types/dwg.js';
 
 const VALID_STEPS = new Set<GadProjectStep>([
+  'setup',
+  'upload',
+  'roster',
+  'mapping',
+  'processing',
+  'results',
+]);
+
+const DWG_VALID_STEPS = new Set<DwgProjectStep>([
   'setup',
   'upload',
   'roster',
@@ -21,6 +34,9 @@ type AppRouteState =
   | { view: 'GAD_HUB' }
   | { view: 'GAD_NEW_PROJECT' }
   | { view: 'GAD_PROJECT_STEP'; projectId: string; step: GadProjectStep | null; search: string }
+  | { view: 'DWG_HUB' }
+  | { view: 'DWG_NEW_PROJECT' }
+  | { view: 'DWG_PROJECT_STEP'; projectId: string; step: DwgProjectStep | null; search: string }
   | { view: 'KTOC_TDS_HUB' }
   | { view: 'KTOC_TDS_PROJECT'; projectId: string };
 
@@ -61,6 +77,41 @@ function resolveRouteFromLocation(pathname: string, search: string): AppRouteSta
     return { view: 'GAD_HUB' };
   }
 
+  if (cleaned === '/dwg-gads/new') {
+    return { view: 'DWG_NEW_PROJECT' };
+  }
+  const dwgStepMatch = cleaned.match(/^\/dwg-gads\/projects\/([^/]+)\/([^/]+)$/);
+  if (dwgStepMatch?.[1] && dwgStepMatch?.[2]) {
+    try {
+      const projectId = decodeURIComponent(dwgStepMatch[1]);
+      const rawStep = decodeURIComponent(dwgStepMatch[2]) as DwgProjectStep;
+      return {
+        view: 'DWG_PROJECT_STEP',
+        projectId,
+        step: DWG_VALID_STEPS.has(rawStep) ? rawStep : null,
+        search,
+      };
+    } catch {
+      return { view: 'DWG_HUB' };
+    }
+  }
+  const dwgProjectMatch = cleaned.match(/^\/dwg-gads\/projects\/([^/]+)$/);
+  if (dwgProjectMatch?.[1]) {
+    try {
+      return {
+        view: 'DWG_PROJECT_STEP',
+        projectId: decodeURIComponent(dwgProjectMatch[1]),
+        step: null,
+        search,
+      };
+    } catch {
+      return { view: 'DWG_HUB' };
+    }
+  }
+  if (cleaned === '/dwg-gads' || cleaned.startsWith('/dwg-gads/')) {
+    return { view: 'DWG_HUB' };
+  }
+
   const ktocProjectMatch = cleaned.match(/^\/ktoc-tds\/projects\/([^/]+)$/);
   if (ktocProjectMatch?.[1]) {
     try {
@@ -86,6 +137,14 @@ function buildPathFromRoute(route: AppRouteState): string {
       return route.step
         ? `/gads/projects/${encodeURIComponent(route.projectId)}/${route.step}${route.search || ''}`
         : `/gads/projects/${encodeURIComponent(route.projectId)}${route.search || ''}`;
+    case 'DWG_HUB':
+      return '/dwg-gads';
+    case 'DWG_NEW_PROJECT':
+      return '/dwg-gads/new';
+    case 'DWG_PROJECT_STEP':
+      return route.step
+        ? `/dwg-gads/projects/${encodeURIComponent(route.projectId)}/${route.step}${route.search || ''}`
+        : `/dwg-gads/projects/${encodeURIComponent(route.projectId)}${route.search || ''}`;
     case 'KTOC_TDS_HUB':
       return '/ktoc-tds';
     case 'KTOC_TDS_PROJECT':
@@ -128,6 +187,7 @@ export const App: React.FC = () => {
       <ModeSelectorPage
         onSelectCompareGads={() => navigateTo({ view: 'GAD_HUB' })}
         onSelectCompareKtocTds={() => navigateTo({ view: 'KTOC_TDS_HUB' })}
+        onSelectCompareDwgGads={() => navigateTo({ view: 'DWG_HUB' })}
       />
     );
   }
@@ -180,6 +240,59 @@ export const App: React.FC = () => {
           )
         }
         onBackToWorkspaces={() => navigateTo({ view: 'GAD_HUB' })}
+        onSwitchMode={() => navigateTo({ view: 'HOME' })}
+      />
+    );
+  }
+
+  if (routeState.view === 'DWG_HUB') {
+    return (
+      <DwgWorkspacesPage
+        onSwitchMode={() => navigateTo({ view: 'HOME' })}
+        onNewProject={() => navigateTo({ view: 'DWG_NEW_PROJECT' })}
+        onOpenProject={(projectId) =>
+          navigateTo({ view: 'DWG_PROJECT_STEP', projectId, step: null, search: '' })
+        }
+      />
+    );
+  }
+
+  if (routeState.view === 'DWG_NEW_PROJECT') {
+    return (
+      <DwgProjectSetupPage
+        mode="create"
+        onBackToWorkspaces={() => navigateTo({ view: 'DWG_HUB' })}
+        onSwitchMode={() => navigateTo({ view: 'HOME' })}
+        onCreatedOrSaved={(created) =>
+          navigateTo({
+            view: 'DWG_PROJECT_STEP',
+            projectId: created.projectId,
+            step: 'upload',
+            search: '',
+          })
+        }
+      />
+    );
+  }
+
+  if (routeState.view === 'DWG_PROJECT_STEP') {
+    return (
+      <DwgProjectDetailPage
+        projectId={routeState.projectId}
+        step={routeState.step}
+        search={routeState.search}
+        onNavigateStep={(nextStep, opts) =>
+          navigateTo(
+            {
+              view: 'DWG_PROJECT_STEP',
+              projectId: routeState.projectId,
+              step: nextStep,
+              search: opts?.search ?? '',
+            },
+            Boolean(opts?.replace)
+          )
+        }
+        onBackToWorkspaces={() => navigateTo({ view: 'DWG_HUB' })}
         onSwitchMode={() => navigateTo({ view: 'HOME' })}
       />
     );

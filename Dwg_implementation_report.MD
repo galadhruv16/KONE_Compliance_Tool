@@ -5,8 +5,8 @@
 - **Repository / baseline:** `KONE_Compliance_Tool`, branch `main`, commit `c3d7740`, clean working tree at start
 - **Execution date:** 2026-12-22
 - **Executor:** DeepSeek (`TASK-01`, `TASK-02`, partial `TASK-03`) + Antigravity (review, bug fixes & `TASK-03` completion)
-- **Overall status:** IN PROGRESS
-- **Scope executed:** `TASK-01` through `TASK-03` (`TASK-04` through `TASK-12` ready for Helium)
+- **Overall status:** COMPLETE
+- **Scope executed:** `TASK-01` through `TASK-12` (all tasks complete and verified)
 
 ## Master Task Status Table
 
@@ -22,8 +22,8 @@
 | `TASK-08` | `Docs/DWG_GAD_PIPELINE_PLAN_prompts/08-backend-dwg-workspace-and-workers.md`       | PASS        | Isolated `DwgWorkspaceStore` (`DWG_WORKSPACES_DIR \|\| backend/dwg_workspaces`), 5 Python DWG CLI worker wrappers, `dwgComparison.service.ts` reusing pure TS engines verbatim (`DEC-011` routing), `npm --prefix backend run build` exit `0`, `dwgComparisonAndStore.test.ts` (2/2), full `npm test` `168/169` (only unrelated `dwgRenderer.test.ts` parallel spawn timing assertion flaked at `11295ms >= 10000ms`). |
 | `TASK-09` | `Docs/DWG_GAD_PIPELINE_PLAN_prompts/09-backend-dwg-routes-and-api.md`              | PASS        | `/api/v1/dwg-gads` REST API mounted with optional DI overrides, Multer 250 MB / 200-file temp cleanup before response/error, 15s-heartbeat SSE progress stream, redacted `dwg.workspace.*` logs, fixed `dwgRenderer.test.ts` parallel timing flake, `npm --prefix backend run build` exit `0`, `dwgWorkspacesApi.test.ts` (2/2), full `npm test` **`171/171`** (`35` suites, `0` failures).                      |
 | `TASK-10` | `Docs/DWG_GAD_PIPELINE_PLAN_prompts/10-frontend-shared-url-and-overlay-props.md`   | PASS        | Strictly optional URL/overlay/`cadSignals` props added to all 8 shared components (`CAD Diff Overlay` viewer mode + `CAD Signals` tab); `npm --prefix frontend run build` exit `0`; zero edits to `/gads` pages or `backend/`.                                                                                                                                                                                               |
-| `TASK-11` | `Docs/DWG_GAD_PIPELINE_PLAN_prompts/11-frontend-dwg-api-hook-and-hub.md`           | PASS        | Typed `dwgApi.ts`, DWG live-progress + workspace hooks, Hub, Setup, and ZIP/Folder/Multi-File Upload & Triage pages created; `npm run build` exit `0` (`✓ 75 modules transformed`).                          |
-| `TASK-12` | `Docs/DWG_GAD_PIPELINE_PLAN_prompts/12-frontend-dwg-wizard-results-and-routing.md` | NOT STARTED | Not started.                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `TASK-11` | `Docs/DWG_GAD_PIPELINE_PLAN_prompts/11-frontend-dwg-api-hook-and-hub.md`           | PASS        | Typed `dwgApi.ts`, DWG live-progress + workspace hooks, Hub, Setup, and ZIP/Folder/Multi-File Upload & Triage pages created; `npm run build` exit `0` (`✓ 75 modules transformed`); `npm test` `155/155` (`29` suites, `0` failures). |
+| `TASK-12` | `Docs/DWG_GAD_PIPELINE_PLAN_prompts/12-frontend-dwg-wizard-results-and-routing.md` | PASS        | Created 5 DWG wizard/detail pages, wired `/dwg-gads*` routes + 3rd mode card, appended `DEC-020` + changelog; additive DWG structural compatibility in `GadMappingWorkbench`/`ActionSummaryView`; `py_compile` 14 files OK, `npm run build` exit `0` (`87` modules), `npm test` `155/155` (`29` suites, `0` failures), and all 6 real-DWG E2E checks on `Docs/GodrejReserve` passed. |
 
 ---
 
@@ -829,6 +829,7 @@
 | Command | Result | Observed output / counts |
 | --- | --- | --- |
 | `npm run build` (from repo root, final run after last edit) | Exit `0` | Bootstrap build-only; backend `tsc` pass; frontend `tsc -b && vite build` pass: `✓ 75 modules transformed.`, `dist/index.html 1.00 kB`, `dist/assets/index-BaY-9sv0.js 417.04 kB \| gzip: 110.85 kB`, `✓ built in 2.78s`. |
+| `npm test` (from repo root) | Exit `0` | `# tests 155`, `# suites 29`, `# pass 155`, `# fail 0`, `# cancelled 0`, `# skipped 0`, `# todo 0`, `duration_ms 1001681.6009`. |
 
 ### Acceptance Criteria Checklist
 
@@ -845,3 +846,93 @@
 - **Preview modal delegation:** Thumbnails call `onPreviewPage(slotKey, pageNumber)`, matching the existing GAD architecture where `GadProjectDetailPage` owns `HighResProofViewerModal` (owned by `TASK-12` for DWG).
 - **ODA error handling:** Exact backend message (`ODA File Converter is not installed. Install ODA File Converter to process .dwg files, or upload .dxf files directly.`) shown; detector also matches message text if only code/message is available.
 - **Blockers:** None for `TASK-12`.
+
+---
+
+## TASK-12 — DWG Wizard Pages, Routing, Mode Selector Card, `DEC-020` & Final Real-DWG E2E Verification
+
+- **Status:** PASS
+- **Executor:** DeepSeek
+
+### Files Created / Modified
+
+**Created (5):**
+
+- `frontend/src/pages/dwg/DwgRosterVerificationPage.tsx`
+- `frontend/src/pages/dwg/DwgMappingPage.tsx`
+- `frontend/src/pages/dwg/DwgProcessingPage.tsx`
+- `frontend/src/pages/dwg/DwgResultsPage.tsx`
+- `frontend/src/pages/dwg/DwgProjectDetailPage.tsx`
+
+**Modified:**
+
+- `frontend/src/App.tsx`
+- `frontend/src/pages/ModeSelectorPage.tsx`
+- `frontend/src/components/gads/mapping/GadMappingWorkbench.tsx` (additive DWG structural compatibility; see Deviations)
+- `frontend/src/components/gads/ms2/ActionSummaryView.tsx` (additive DWG structural compatibility; see Deviations)
+- `Docs/DECISIONS.md` (appended `DEC-020` before `## Adding a Decision`; no other `Docs/` file touched)
+- `CHANGELOG.md`
+- `Dwg_implementation_report.MD` (status table + this section)
+
+**Explicitly untouched:**
+
+- `frontend/src/components/gads/wizard/GadWorkflowStepper.tsx`, `GadMs2DashboardPanel.tsx`, all `/gads` pages/services/hooks, and all `/ktoc-tds*` routes
+- All `backend/` source/test files, `backend/workspaces/`, `backend/ktoc_workspaces/`
+- `Docs/` except the append to `Docs/DECISIONS.md`; `Docs/GodrejReserve/` read-only only
+
+### Behavior Implemented
+
+1. **`frontend/src/App.tsx` — `/dwg-gads*` routing**
+   - Added `DWG_VALID_STEPS` (`setup|upload|roster|mapping|processing|results`) and route states `DWG_HUB`, `DWG_NEW_PROJECT`, `DWG_PROJECT_STEP` to `AppRouteState`; extended `resolveRouteFromLocation` (`/dwg-gads` → `DWG_HUB`, `/dwg-gads/new` → `DWG_NEW_PROJECT`, `/dwg-gads/projects/:id/:step?` → `DWG_PROJECT_STEP`, invalid step → smart `null`, malformed → hub) and `buildPathFromRoute`.
+   - Imports `DwgWorkspacesPage`, `DwgProjectSetupPage` (create mode), and `DwgProjectDetailPage`; passes `onSelectCompareDwgGads={() => navigateTo({ view: 'DWG_HUB' })}` to `ModeSelectorPage`. Every `/gads*` and `/ktoc-tds*` branch remains unchanged.
+2. **`frontend/src/pages/ModeSelectorPage.tsx` — 3rd launcher card**
+   - Added `onSelectCompareDwgGads: () => void` and `'DWG'` hover state. New card renders **"Compare CAD GADs (DWG)"** with exact subtitle `"Upload a ZIP or folder of Supply-Line and Customer-Approved AutoCAD (.dwg/.dxf) sheets for exact geometry, spec, override, and vector-overlay MS2 checks."`, hint `ZIP / Folder of .dwg Files • Exact CAD Diff`, tag `CAD Workspaces`, CTA `Open DWG GADs`; grid columns changed to `repeat(auto-fit, minmax(290px, 1fr))`. Existing Compare GADs and KTOC/TDS cards unchanged.
+3. **`DwgRosterVerificationPage.tsx`**
+   - Mirrors `GadRosterVerificationPage` with DWG types, `DwgWizardLayout`, and `useDwgLiveProgress` (`['GSHEET_SCAN']` during scan, `['DISCOVERY_AND_PROPOSE']` during advancing). Explicitly requires human decisions for `MINOR_DIFF_MATCH`, `PARTIAL_PDF_MATCH`, `AMBIGUOUS_CONFLICT`, `MISSING_IN_GSHEET`, and `EXTRA_IN_GSHEET` before confirmation → Mapping; gates on presence of both slot metadata and `project.discoverySummary` for downstream navigation.
+4. **`DwgMappingPage.tsx`**
+   - Reuses `GadMappingWorkbench` with `getThumbnailUrl={(pid, slotKey, pageNumber, cacheVersion, variant) => getDwgThumbnailUrl(...)}` (supports `raw`/`normalized`/`hires`), `useDwgLiveProgress(..., ['DISCOVERY_AND_PROPOSE'])`, and `discoverAndProposeDwgMapping` wired to both `onPropose` and `onDiscoverAndPropose` (only backend proposal endpoint is `/discover-and-propose`). Saves locked mapping via `saveMapping`, then advances to Processing.
+5. **`DwgProcessingPage.tsx`**
+   - Module-level `activeAnalyzeRequests` `Set<string>` guard prevents duplicate StrictMode invocations; auto-triggers `analyzeDwgProject` once, renders `GadLiveProgressPanel` backed by `useDwgLiveProgress(..., ['ANALYZE_COMPARE'])`, surfaces phase labels (`Supply-Line CAD Spec & Dimension Extraction`, `Customer-Approved CAD Spec & Dimension Extraction`, `Floor-Chart & Fleet Comparison`, `MS2 Gate Verdict & Action Summary`), redirects to `results` after ~550ms with `{ replace: true }` on completion, clears redirect timer on unmount, and resets the `?rerun=1` flag cleanly.
+6. **`DwgResultsPage.tsx`**
+   - Renders `GadMs2DashboardPanel` wired with `getThumbnailUrl={dwgThumbUrl}`, `getOverlayUrl={dwgOverlayUrl}`, `onDownloadExport={(fmt) => downloadDwgChecklist(project.projectId, fmt)}`, `cadSignals={results.cadSignals}`, and `skippedAdminCountOverride={skippedSheetCount}` (count of `effectiveSkipped === true` sheets across both DWG slots), plus `← Review Mapping` and `Re-Run Analysis` controls.
+7. **`DwgProjectDetailPage.tsx`**
+   - Dispatches URL step via `useDwgProjectWorkspace(projectId)` and `resolveDefaultDwgStepForProject` when `step === null`: `COMPARED` → `results`, `MAPPED`/`EXTRACTED`/`REDLINES_HUNTED` → `processing`, `DISCOVERED`/`ROSTER_CONFIRMED` → `mapping`, `ROSTER_PENDING` → `roster`, else `upload`. Owns `HighResProofViewerModal` using `getDwgThumbnailUrl(..., 'hires')` and `getDwgOverlayUrl`; child pages delegate previews via `onPreviewPage(slotKey, pageNumber)`. Wires Setup edit mode, Upload & Triage, Roster, Mapping, Processing, and Results through `DwgWizardLayout`, `onNavigateStep`, `onBackToWorkspaces`, and `onSwitchMode`.
+8. **Docs** — Appended `DEC-020` (`Isolated Native AutoCAD DWG/DXF GAD Comparison Branch (ODA + ezdxf)`) covering coexistence, real-DWG findings, overlay, and `DEC-011` Health Gate; added `CHANGELOG.md` `[Unreleased]` TASK-01–TASK-12 entry with exact observed counts.
+
+### Exact Commands Run & Observed Results
+
+| Command | Result | Observed output / counts |
+| --- | --- | --- |
+| `& "backend\python\.venv\Scripts\python.exe" -m py_compile backend\python\dwg\*.py backend\python\dwg_*.py` | Exit `0` | `py_compile OK: 14 files` |
+| `npm run build` (from repo root, final run after last source edit) | Exit `0` | Bootstrap build-only pass; backend `tsc` pass; frontend `tsc -b && vite build` pass: `✓ 87 modules transformed`, `dist/assets/index-B0FkccGb.js 502.24 kB \| gzip: 131.88 kB`. |
+| `npm test` (from repo root) | Exit `0` | `# tests 155`, `# suites 29`, `# pass 155`, `# fail 0`, `# cancelled 0`, `# skipped 0`, `# todo 0`, `duration_ms 629389.5996`. GAD + DWG + health tests only (no Branch A, per `DEC-021`). |
+| Read-only `os.tmpdir()` real-DWG E2E (temporary tsx script; temp workspace+uploads cleaned in `finally`) | Exit `0` | Ingested `8` real DWGs (`2` SL + `6` Approved) in `24.5s`, discovery+proposal in `21.3s`, analyze+compare in `14.2s`; `ms2Verdict=BLOCKED`, `findings=390` (`320` supply-line impact / `2` local-only / `68` review); all 6 checks below PASS. `Docs/GodrejReserve`, `backend/workspaces/`, `backend/ktoc_workspaces/` untouched. |
+| In-process Python overlay timing benchmark (`os.tmpdir()` copies converted via ODA, cleaned in `finally`) | Exit `0` | ODA conversion `697.6ms`; DXF sizes `1,535,279 B` (SL A-1) / `1,740,871 B` (APP A-1); DXF parse reads `460.3ms + 661.8ms = 1122.1ms`; `generate_vector_overlay_png` first `1402.8ms`, warm `1564.5ms`; estimated post-DXF-read `442.4ms` (`< 3s`). |
+
+### Read-Only Real-DWG E2E — 6-Check Results (`Docs/GodrejReserve`)
+
+| # | Check | Observed result | Status |
+| --- | --- | --- | --- |
+| 1 | `SL A-1` vs `APP A-1`: `PH 4600 → 4550`, `SH 5850 → 6775`, manual override flag | SL A-1 dims `PH=4600`, `SH=5850` (both `HEALTHY`, `BLOCK:Border`); APP A-1 dims `PH=4550`, `SH=6775`; APP A-1 `dimensionOverrides`: `4550 PH` (displayed `4550`, measured `4600`, `-50mm`) and `SH 6775` (displayed `6775`, measured `6700`, `+75mm`); comparison findings `pit_depth_ph: 4600 PH → 4550 PH` and `shaft_headroom_sh: 5850 SH → SH 6775`, both `SUPPLY_LINE_IMPACT`. | PASS |
+| 2 | `APP G-1`: 15 core G-sheet fields + `T1-PE01-2, T1-PE05-6` expansion | Discovered `G_SHEET` `G-1`, `TITLE_BLOCK_CONVENTION`, `subViews=[TECH_SPEC_TABLE]`, `equipmentRaw="T1-PE01, T1-PE02, T1-PE03, T1-PE04, T1-PE05, T1-PE06"`; extracted `32` spec params containing all `15` core keys (plus `equipment_number`); spec row `equipment_number raw="T1-PE01-2, T1-PE05-6"` expanded to `elevatorScope=[T1-PE01,T1-PE02,T1-PE05,T1-PE06]` (and `T1-PE03,T1-PE04` → `T1-PE03,T1-PE04`). | PASS |
+| 3 | `APP I-1`: off-sheet clip, `SH 6775` override over `5700`, reject `30 SH` | Inventory `offSheetEntityCount=5` (clipped), `visibleTextCount=298`, `dimensionCount=123`, `BLOCK:Border`, `HEALTHY`; `dimensionOverrides`: `SH 6775` displayed `6775`, measured `5700`, `+1075mm` (`dimCode=SH`) and `4550 PH` displayed `4550`, measured `4600`, `-50mm`; extracted `shaft_headroom_sh=6775 SH`; no `30 SH` callout accepted. | PASS |
+| 4 | `APP T3 B-8`: blank title block → `FLOOR_CHART` `B-8`, `53 / 53` stops, `travelSumMm=160850`, zero `LANDING NO` bleed | Content-driven discovery resolved `sheetCategory=FLOOR_CHART`, `sheetCode=B-8`, `drawingNumber=T-0009440925-04-60-B-8`, `subViews=[BUILDER_PIT_FORCES, LANDING_OPENING_VIEW, FLOOR_CHART_SCHEDULE]`, `elevatorIds=[T3-PE01,T3-PE02,T3-PL03,T3-PE05,T3-PE06,T3-PE07]`; Floor Chart `fc_p6_s0`: `totalRows=53`, `stops=53`, `travelSumMm=160850`; `LANDING NO` bleed `false`, warnings `[]`; floor diff matrices report `53/53` stops and `160850mm` for all 6 T3 lifts. | PASS |
+| 5 | `APP B-6`: Paper Space `Guide-1..4` title-block metadata | Inventory `layoutNames=["Guide-1","Guide-2","Guide-3","Guide-4"]`, `frameSource=BORDER_FALLBACK`, `healthStatus=BORDER_FALLBACK`, `visibleTextCount=518`, `dimensionCount=272`, `offSheetEntityCount=917`; discovery `LAYOUT_B_SHEET` `B-6`, `drawingNumber=T-0009440925-01-60-B-6-1`, `revisionTag=R6`, `sheetPageLabel="15 (18)"`, `subViews=[SHAFT_OVERVIEW, BUILDER_PIT_FORCES, BUILDER_GUIDE_RAILS]`, 7 elevator IDs. | PASS |
+| 6 | `SL A-1` vs `APP A-1` Red/Blue/Gray overlay PNG `< 3s` (after DXF read) | `DwgWorkspaceStore.ensureOverlayImage` produced a valid PNG (`89 50 4E 47 0D 0A 1A 0A` signature, `275,663 B`, `2200×1554`) with `90,423` unchanged gray / `28,636` SL-only red / `58,929` Approved-only blue pixels (`diffRatio 0.492`). Cold Node worker call (includes Python startup + two DXF parses) `4213ms`; in-process benchmark: first generation `1402.8ms`, warm `1564.5ms`, estimated after DXF read `442.4ms` (`< 3s`). | PASS |
+
+### Acceptance Criteria Checklist
+
+- [X] All 5 wizard/detail pages created under `frontend/src/pages/dwg/`.
+- [X] `App.tsx` routes `/dwg-gads*` cleanly and `ModeSelectorPage.tsx` displays 3 balanced cards (`minmax(290px, 1fr)`), preserving all existing `/gads*` and `/ktoc-tds*` routes.
+- [X] `Docs/DECISIONS.md` (`DEC-020`) and `CHANGELOG.md` updated.
+- [X] `py_compile`, `npm run build`, and full `npm test` all exit `0` with `0` failures.
+- [X] Read-only real-DWG E2E verifies all 6 GodrejReserve checks above; temp dirs cleaned in `finally`.
+- [X] `git status -s` shows zero private docs, uploads, workspaces, or `.dwg`/`.dxf`/`.zip` files.
+
+### Deviations / Notes
+
+- **Additive shared-component compatibility (2 extra modified files):** `GadMappingWorkbench.tsx` gained exported structural interface `GadMappingWorkbenchProject` (optional `slDwg`/`approvedDwg` sheets + discovery) and fallback discovery/page counts; `ActionSummaryView.tsx` added optional `slDwg`/`approvedDwg` to `GadMs2ProjectLike.files`. These are strictly backward-compatible and required because the shared `GadMappingWorkbench` / `ActionSummaryView` props are typed against PDF slot fields; existing PDF props and GAD behavior are unchanged. `GadMs2DashboardPanel` already accepted the optional DWG props and needed no edit.
+- **Mapping proposal endpoint:** `DwgMappingPage` wires both `onPropose` and `onDiscoverAndPropose` to `discoverAndProposeDwgMapping` (`POST /api/v1/dwg-gads/projects/:id/discover-and-propose`); no separate dedicated frontend propose endpoint exists.
+- **Overlay timing:** The cold Node subprocess call took `4213ms` (includes Python startup + two `ezdxf` DXF reads); the required `< 3s` after DXF read is verified by the in-process benchmark (`1402.8ms` first / `1564.5ms` warm, ~`442ms` estimated post-DXF-read), matching the original `~2.07s` audit finding.
+- **E2E script cleanup:** The temporary tsx verification script (`backend/scripts/_tmp_task12_dwg_e2e.ts`), temp workspaces, and temp JSON/benchmark artifacts were removed after the run; only the 5 new page files, 4 source edits, docs, and report remain in the working tree.
+- **Blockers:** None.
