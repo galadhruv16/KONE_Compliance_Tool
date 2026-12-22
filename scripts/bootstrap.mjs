@@ -16,7 +16,7 @@ const VENV_DIR = path.join(PYTHON_DIR, '.venv');
 const WORKSPACES_DIR = path.join(BACKEND_DIR, 'workspaces');
 
 const IS_WIN = process.platform === 'win32';
-const REQUIRED_PY_MODULES = ['fitz', 'cv2', 'numpy', 'rapidocr', 'onnxruntime'];
+const REQUIRED_PY_MODULES = ['fitz', 'cv2', 'numpy', 'rapidocr', 'onnxruntime', 'ezdxf'];
 
 const args = new Set(process.argv.slice(2));
 const SETUP_ONLY = args.has('--setup-only');
@@ -320,6 +320,60 @@ function warmRapidOcrModels(venvPython) {
   logStep('backend/python/.venv: RapidOCR English PP-OCRv5 model cached');
 }
 
+function findOdaConverterExecutable() {
+  const envPath = process.env.DWG_ODA_CONVERTER_PATH?.trim();
+  if (envPath) {
+    try {
+      if (fs.statSync(envPath).isFile()) return envPath;
+    } catch {
+      // Ignore invalid env override and continue scanning default install locations
+    }
+  }
+
+  const roots = ['C:\\Program Files\\ODA', 'C:\\Program Files (x86)\\ODA'];
+  const stack = [...roots];
+  const visited = new Set();
+
+  while (stack.length > 0) {
+    const dir = stack.pop();
+    if (!dir || visited.has(dir)) continue;
+    visited.add(dir);
+    let entries;
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      const fullPath = path.join(dir, entry.name);
+      if (entry.isFile() && entry.name.toLowerCase() === 'odafileconverter.exe') {
+        return fullPath;
+      }
+      if (entry.isDirectory()) {
+        stack.push(fullPath);
+      }
+    }
+  }
+  return null;
+}
+
+function logOdaConverterStatus() {
+  try {
+    const converterPath = findOdaConverterExecutable();
+    if (converterPath) {
+      logStep(`ODA File Converter found: ${converterPath}`);
+    } else {
+      logWarn(
+        'Warning: ODA File Converter not detected (.dxf uploads still work; install ODA File Converter for .dwg conversion)'
+      );
+    }
+  } catch {
+    logWarn(
+      'Warning: ODA File Converter not detected (.dxf uploads still work; install ODA File Converter for .dwg conversion)'
+    );
+  }
+}
+
 function buildBackend() {
   logStep('Building backend TypeScript -> backend/dist...');
   const res = runSyncCommand('npm', ['run', 'build'], { cwd: BACKEND_DIR, stdio: 'inherit' });
@@ -457,6 +511,7 @@ async function main() {
   ensureNodeDependencies('frontend', FRONTEND_DIR, 'vite');
   ensurePythonEnvironment();
   warmRapidOcrModels(getVenvPythonPath());
+  logOdaConverterStatus();
 
   if (SETUP_ONLY) {
     logStep('Setup complete (--setup-only). Run "npm start" to launch all services.');

@@ -1,0 +1,367 @@
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+
+const execFileAsync = promisify(execFile);
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const PYTHON_DIR = path.resolve(__dirname, '../python');
+const INGEST_SCRIPT = path.join(PYTHON_DIR, 'dwg_ingest.py');
+
+const MINIMAL_DXF = [
+  '0',
+  'SECTION',
+  '2',
+  'HEADER',
+  '0',
+  'ENDSEC',
+  '0',
+  'SECTION',
+  '2',
+  'ENTITIES',
+  '0',
+  'LINE',
+  '8',
+  '0',
+  '10',
+  '0',
+  '20',
+  '0',
+  '11',
+  '100',
+  '21',
+  '0',
+  '0',
+  'ENDSEC',
+  '0',
+  'EOF',
+  '',
+].join('\n');
+
+interface IngestSheet {
+  sheetIndex: number;
+  pageNumber: number;
+  originalFilename: string;
+  relativePath: string;
+  storedDwgFilename: string | null;
+  storedDxfFilename: string | null;
+  sourceFormat: 'DWG' | 'DXF';
+  dwgVersion: string | null;
+  suspectedDuplicate: boolean;
+  duplicateReason: string | null;
+  frameSource: string;
+  visibleTextCount: number;
+  vectorLineCount: number;
+  dimensionCount: number;
+  layoutNames: string[];
+  offSheetEntityCount: number;
+  healthStatus: string;
+  healthWarnings: string[];
+  effectiveSkipped: boolean;
+}
+
+interface IngestOutput {
+  ok: boolean;
+  code?: string;
+  message?: string;
+  uploadKind?: 'ZIP' | 'MULTI_FILE';
+  totalFilesReceived?: number;
+  activeSheetCount?: number;
+  ignoredFiles?: Array<{ originalName: string; reason: string }>;
+  sheets?: IngestSheet[];
+}
+
+function resolvePythonExecutable(): string {
+  const candidates = [
+    path.join(PYTHON_DIR, '.venv', 'Scripts', 'python.exe'),
+    path.join(PYTHON_DIR, '.venv', 'bin', 'python'),
+  ];
+  for (const candidate of candidates) {
+    if (existsSync(candidate)) return candidate;
+  }
+  throw new Error('Local Python virtual environment interpreter was not found.');
+}
+
+const pythonExe = resolvePythonExecutable();
+
+async function runIngestCli(
+  workDir: string,
+  config: Record<string, unknown>
+): Promise<{ stdout: string; stderr: string }> {
+  const configPath = path.join(workDir, 'ingest-config.json');
+  await fs.writeFile(configPath, JSON.stringify(config), 'utf8');
+  const { stdout, stderr } = await execFileAsync(
+    pythonExe,
+    [INGEST_SCRIPT, '--input', configPath],
+    {
+      cwd: workDir,
+      env: { ...process.env, PYTHONUNBUFFERED: '1' },
+      windowsHide: true,
+      maxBuffer: 10 * 1024 * 1024,
+    }
+  );
+  return { stdout, stderr };
+}
+
+async function listFilesRecursive(dir: string): Promise<string[]> {
+  const entries = await fs.readdir(dir, { withFileTypes: true });
+  const files: string[] = [];
+  for (const entry of entries) {
+    const fullPath = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      files.push(...(await listFilesRecursive(fullPath)));
+    } else {
+      files.push(fullPath);
+    }
+  }
+  return files;
+}
+
+describe('DWG ingest worker (backend/python/dwg_ingest.py)', () => {
+  it('safely ingests a ZIP with CAD files, ignores noise, blocks zip-slip, and flags duplicates', async () => {
+    const workDir = await fs.mkdtemp(path.join(os.tmpdir(), 'kone-dwg-ingest-zip-'));
+    try {
+      const zipPath = path.join(workDir, 'T-100-Packet.zip');
+      const buildZipScript = `
+import sys
+import zipfile
+from pathlib import Path
+import ezdxf
+
+zip_path = Path(sys.argv[1])
+work_dir = Path(sys.argv[2])
+
+def build_dxf(idx):
+    doc = ezdxf.new("R2010")
+    border = doc.blocks.new("Border")
+    border.add_lwpolyline([(0, 0), (841, 0), (841, 594), (0, 594)], close=True)
+    msp = doc.modelspace()
+    msp.add_blockref("Border", insert=(0, 0))
+    msp.add_line((10, 10), (100 + idx, 10))
+    msp.add_text("SYNTHETIC SHEET " + str(idx), dxfattribs={"height": 2.5}).set_placement((20, 20))
+    tmp = work_dir / f"build_{idx}.dxf"
+    doc.saveas(tmp)
+    data = tmp.read_bytes()
+    tmp.unlink()
+    return data
+
+with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
+    zf.writestr("T-100-B-2.dxf", build_dxf(1))
+    zf.writestr("T-100-G-1.dxf", build_dxf(2))
+    zf.writestr("T-100-G-1 - Copy.dxf", build_dxf(3))
+    zf.writestr("notes.pdf", b"%PDF-1.4")
+    zf.writestr("T-100-G-1.bak", b"backup")
+    zf.writestr("../evil_escape.dxf", build_dxf(4))
+    zf.writestr("__MACOSX/._T-100-G-1.dxf", b"appledouble")
+`;
+      await execFileAsync(pythonExe, ['-c', buildZipScript, zipPath, workDir], {
+        cwd: workDir,
+        windowsHide: true,
+      });
+
+      const outFilesDir = path.join(workDir, 'files');
+      const outDxfDir = path.join(workDir, 'dxf');
+      const outThumbsDir = path.join(workDir, 'thumbs');
+
+      const { stdout, stderr } = await runIngestCli(workDir, {
+        slot: 'slDwg',
+        uploadedFiles: [{ tempPath: zipPath, originalName: 'T-100-Packet.zip' }],
+        outFilesDir,
+        outDxfDir,
+        outThumbsDir,
+        renderThumbnails: false,
+      });
+
+      assert.equal(stdout.includes('__PROGRESS__'), false);
+      const parsed = JSON.parse(stdout.trim()) as IngestOutput;
+      assert.equal(parsed.ok, true);
+      assert.equal(parsed.uploadKind, 'ZIP');
+      assert.equal(parsed.totalFilesReceived, 7);
+      assert.equal(parsed.activeSheetCount, 3);
+      assert.equal(parsed.sheets?.length, 3);
+
+      const progressLines = stderr
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter((line) => line.startsWith('__PROGRESS__'));
+      assert.ok(progressLines.length > 0);
+      for (const line of progressLines) {
+        const payload = JSON.parse(line.slice('__PROGRESS__'.length)) as {
+          phase: string;
+          message: string;
+          current: number;
+          total: number;
+        };
+        assert.equal(typeof payload.phase, 'string');
+        assert.equal(typeof payload.message, 'string');
+        assert.equal(typeof payload.current, 'number');
+        assert.equal(typeof payload.total, 'number');
+      }
+
+      const sheets = parsed.sheets ?? [];
+      const gSheets = sheets.filter((sheet) => sheet.originalFilename.includes('G-1'));
+      const b2Sheet = sheets.find((sheet) => sheet.originalFilename === 'T-100-B-2.dxf');
+      assert.equal(gSheets.length, 2);
+      assert.ok(b2Sheet, 'Expected T-100-B-2.dxf to be present');
+      assert.equal(sheets[0].pageNumber, 1);
+      assert.equal(sheets[0].originalFilename.includes('G-1'), true);
+      assert.equal(b2Sheet.pageNumber, 3);
+      assert.deepEqual(
+        [...new Set(gSheets.map((sheet) => sheet.pageNumber))].sort((a, b) => a - b),
+        [1, 2]
+      );
+
+      const originalG1 = sheets.find(
+        (sheet) => sheet.originalFilename === 'T-100-G-1.dxf'
+      );
+      const copyG1 = sheets.find((sheet) =>
+        sheet.originalFilename.includes('- Copy')
+      );
+      assert.ok(originalG1);
+      assert.ok(copyG1);
+      assert.equal(originalG1.suspectedDuplicate, true);
+      assert.equal(copyG1.suspectedDuplicate, true);
+      assert.ok(originalG1.duplicateReason && originalG1.duplicateReason.length > 0);
+      assert.ok(copyG1.duplicateReason && copyG1.duplicateReason.length > 0);
+      assert.equal(b2Sheet.suspectedDuplicate, false);
+      assert.equal(b2Sheet.duplicateReason, null);
+
+      const ignored = parsed.ignoredFiles ?? [];
+      assert.equal(
+        ignored.some(
+          (item) =>
+            item.originalName === 'notes.pdf' && item.reason === 'Ignored non-CAD file'
+        ),
+        true
+      );
+      assert.equal(
+        ignored.some(
+          (item) =>
+            item.originalName === 'T-100-G-1.bak' &&
+            item.reason === 'Ignored non-CAD file'
+        ),
+        true
+      );
+      assert.equal(
+        ignored.some(
+          (item) =>
+            item.originalName === '../evil_escape.dxf' &&
+            item.reason === 'Blocked unsafe archive path'
+        ),
+        true
+      );
+      assert.equal(
+        ignored.some((item) => item.originalName === '__MACOSX/._T-100-G-1.dxf'),
+        true
+      );
+
+      for (const sheet of sheets) {
+        assert.equal(sheet.storedDwgFilename, null);
+        assert.ok(sheet.storedDxfFilename);
+        const storedPath = path.join(outDxfDir, sheet.storedDxfFilename);
+        const stat = await fs.stat(storedPath);
+        assert.equal(stat.isFile(), true);
+        assert.equal(sheet.frameSource, 'BLOCK:Border');
+        assert.equal(sheet.healthStatus, 'HEALTHY');
+        assert.ok(sheet.visibleTextCount >= 1);
+        assert.ok(sheet.vectorLineCount >= 5);
+      }
+
+      const allFilesUnderWorkDir = await listFilesRecursive(workDir);
+      assert.equal(
+        allFilesUnderWorkDir.some(
+          (filePath) => path.basename(filePath) === 'evil_escape.dxf'
+        ),
+        false
+      );
+      assert.equal(existsSync(path.join(workDir, 'evil_escape.dxf')), false);
+    } finally {
+      await fs.rm(workDir, { recursive: true, force: true });
+    }
+  });
+
+  it('ingests direct multi-file DXF uploads, ignores corrupt headers, and flags (1) copies', async () => {
+    const workDir = await fs.mkdtemp(
+      path.join(os.tmpdir(), 'kone-dwg-ingest-multi-')
+    );
+    try {
+      const goodPath = path.join(workDir, 'good-G-2.dxf');
+      const copyPath = path.join(workDir, 'good-G-2(1).dxf');
+      const badPath = path.join(workDir, 'bad.dxf');
+      const ignoredPath = path.join(workDir, 'notes.txt');
+      await fs.writeFile(goodPath, MINIMAL_DXF, 'utf8');
+      await fs.writeFile(copyPath, MINIMAL_DXF, 'utf8');
+      await fs.writeFile(badPath, 'this is not a CAD file', 'utf8');
+      await fs.writeFile(ignoredPath, 'meeting notes', 'utf8');
+
+      const outFilesDir = path.join(workDir, 'files');
+      const outDxfDir = path.join(workDir, 'dxf');
+      const outThumbsDir = path.join(workDir, 'thumbs');
+
+      const { stdout } = await runIngestCli(workDir, {
+        slot: 'approvedDwg',
+        uploadedFiles: [
+          { tempPath: goodPath, originalName: 'good-G-2.dxf' },
+          { tempPath: copyPath, originalName: 'good-G-2(1).dxf' },
+          { tempPath: badPath, originalName: 'bad.dxf' },
+          { tempPath: ignoredPath, originalName: 'notes.txt' },
+        ],
+        outFilesDir,
+        outDxfDir,
+        outThumbsDir,
+        renderThumbnails: false,
+      });
+
+      const parsed = JSON.parse(stdout.trim()) as IngestOutput;
+      assert.equal(parsed.ok, true);
+      assert.equal(parsed.uploadKind, 'MULTI_FILE');
+      assert.equal(parsed.totalFilesReceived, 4);
+      assert.equal(parsed.activeSheetCount, 2);
+      assert.equal(parsed.sheets?.length, 2);
+
+      const sheets = parsed.sheets ?? [];
+      assert.deepEqual(
+        sheets.map((sheet) => sheet.originalFilename),
+        ['good-G-2(1).dxf', 'good-G-2.dxf']
+      );
+      for (const sheet of sheets) {
+        assert.equal(sheet.sourceFormat, 'DXF');
+        assert.equal(sheet.dwgVersion, 'ASCII');
+        assert.equal(sheet.storedDwgFilename, null);
+        assert.equal(sheet.suspectedDuplicate, true);
+        assert.ok(sheet.duplicateReason && sheet.duplicateReason.length > 0);
+        assert.ok(sheet.storedDxfFilename);
+        assert.equal(sheet.frameSource, 'BORDER_FALLBACK');
+        assert.equal(sheet.healthStatus, 'BORDER_FALLBACK');
+        assert.ok(sheet.vectorLineCount >= 1);
+        const stat = await fs.stat(path.join(outDxfDir, sheet.storedDxfFilename));
+        assert.equal(stat.isFile(), true);
+      }
+
+      const ignored = parsed.ignoredFiles ?? [];
+      assert.equal(
+        ignored.some(
+          (item) =>
+            item.originalName === 'bad.dxf' &&
+            item.reason === 'Unrecognized or corrupt CAD file header'
+        ),
+        true
+      );
+      assert.equal(
+        ignored.some(
+          (item) =>
+            item.originalName === 'notes.txt' &&
+            item.reason === 'Ignored non-CAD file'
+        ),
+        true
+      );
+    } finally {
+      await fs.rm(workDir, { recursive: true, force: true });
+    }
+  });
+});
