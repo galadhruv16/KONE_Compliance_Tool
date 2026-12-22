@@ -210,6 +210,23 @@ def recover_missing_service_side_cells(
                 stop[ver_key] = "NEEDS_VERIFICATION"
 
 
+def _recompute_cumulative_levels(stops: List[Dict[str, Any]]) -> int:
+    is_ascending = (
+        len(stops) >= 2
+        and stops[0].get("floorNo") is not None
+        and stops[-1].get("floorNo") is not None
+        and int(stops[0]["floorNo"]) < int(stops[-1]["floorNo"])
+    )
+    for stop in stops:
+        stop["cumulativeLevelMm"] = None
+    running_mm = 0
+    for stop in (stops if is_ascending else reversed(stops)):
+        if stop["floorDistanceMm"] is not None:
+            stop["cumulativeLevelMm"] = running_mm
+            running_mm += stop["floorDistanceMm"]
+    return running_mm
+
+
 def verify_floor_chart_outliers(
     page: fitz.Page,
     fc: Dict[str, Any],
@@ -353,18 +370,7 @@ def verify_floor_chart_outliers(
         if not resolved_cleanly or cur_int is None or cur_int < 1800 or cur_int > 15000:
             stop["distanceVerification"] = "NEEDS_VERIFICATION"
 
-    is_ascending = (
-        len(stops) >= 2
-        and stops[0].get("floorNo") is not None
-        and stops[-1].get("floorNo") is not None
-        and int(stops[0]["floorNo"]) < int(stops[-1]["floorNo"])
-    )
-    running_mm = 0
-    for stop in (stops if is_ascending else reversed(stops)):
-        if stop["floorDistanceMm"] is not None:
-            stop["cumulativeLevelMm"] = running_mm
-            running_mm += stop["floorDistanceMm"]
-    fc["travelSumMm"] = running_mm
+    fc["travelSumMm"] = _recompute_cumulative_levels(stops)
 
 
 def parse_single_floor_chart_strip(
@@ -675,11 +681,7 @@ def parse_single_floor_chart_strip(
             }
         )
 
-    running_mm = 0
-    for stop in reversed(stops):
-        if stop["floorDistanceMm"] is not None:
-            stop["cumulativeLevelMm"] = running_mm
-            running_mm += stop["floorDistanceMm"]
+    running_mm = _recompute_cumulative_levels(stops)
 
     fc_out: Dict[str, Any] = {
         "scheduleId": f"fc-p{page_number}-{strip_idx + 1}",

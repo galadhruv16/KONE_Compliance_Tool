@@ -3822,4 +3822,214 @@ describe('GAD-F9 Comparison REST API (/api/v1/gads/projects/:id/compare)', () =>
     );
     assert.strictEqual(postInvGet.status, 404);
   });
+
+  it('Floor chart diff: separates total floors vs served stops (53/52), routes unverified Side A/C OCR misses to REQUIRES_ENGINEERING_REVIEW, and preserves single-entrance C=null vs C=N compatibility', () => {
+    // 1. 53 floors / 52 served stops (Floor 9 non-served A=N, C=N), SL has C='N' vs Approved C=null (single-entrance)
+    const make53Stops = (sideCVal: string | null) =>
+      Array.from({ length: 53 }, (_, i) => {
+        const floorNo = 53 - i;
+        return {
+          floorNo,
+          floorMark: floorNo === 1 ? 'G' : String(floorNo - 1),
+          serviceSideA: floorNo === 9 ? 'N' : floorNo === 1 ? 'M' : 'X',
+          serviceSideC: sideCVal,
+          floorDistanceMm: floorNo === 53 ? null : 3050,
+          cumulativeLevelMm: null,
+          landingDevices: [],
+        };
+      });
+
+    const slChart53 = {
+      scheduleId: 'fc-sl-53',
+      elevatorIds: ['T1-PE01'],
+      sourcePage: 25,
+      totalRows: 53,
+      travelSumMm: 52 * 3050,
+      hasSideCColumn: true,
+      signalizationSeries: null,
+      fixtureBindings: [],
+      stops: make53Stops('N'),
+      extractionMethod: 'RAPIDOCR_CROP' as const,
+      confidence: 0.85,
+    };
+    const appChart53 = {
+      ...slChart53,
+      scheduleId: 'fc-app-53',
+      sourcePage: 13,
+      hasSideCColumn: false,
+      stops: make53Stops(null),
+    };
+
+    const clean53 = buildFloorDiffForLift('T1-PE01', slChart53, appChart53, {
+      slSheetCode: 'B-4',
+      appSheetCode: 'B-4',
+      gSheetFloorsSl: 53,
+      gSheetStopsSl: 52,
+      gSheetFloorsApproved: 53,
+      gSheetStopsApproved: 52,
+    });
+    assert.strictEqual(clean53.matrix.diffCount, 0);
+    assert.strictEqual(clean53.findings.length, 0);
+
+    // 2. If all 53 rows are served against G-Sheet 53/52, fc-stops-vs-g-sl-* MUST still fire
+    const allServedStops = make53Stops('N').map((s) => ({ ...s, serviceSideA: 'X' }));
+    const overServed = buildFloorDiffForLift(
+      'T1-PE01',
+      { ...slChart53, stops: allServedStops },
+      appChart53,
+      { gSheetFloorsSl: 53, gSheetStopsSl: 52, gSheetFloorsApproved: 53, gSheetStopsApproved: 52 }
+    );
+    assert.ok(
+      overServed.findings.some(
+        (f) => f.findingId === 'fc-stops-vs-g-sl-T1-PE01' && f.classification === 'REQUIRES_ENGINEERING_REVIEW'
+      )
+    );
+
+    // 3. Unverified Side A OCR miss (SL 'X' vs APP null + sideAVerification='NEEDS_VERIFICATION') routes to REQUIRES_ENGINEERING_REVIEW (NOT SUPPLY_LINE_IMPACT)
+    // 4. Both-null row with sideAVerification='NEEDS_VERIFICATION' fails loudly under REQUIRES_ENGINEERING_REVIEW
+    const unvSl = {
+      ...slChart53,
+      totalRows: 2,
+      travelSumMm: 3050,
+      stops: [
+        { floorNo: 2, floorMark: '1', serviceSideA: 'X', serviceSideC: 'N', floorDistanceMm: null, cumulativeLevelMm: null, landingDevices: [] },
+        { floorNo: 1, floorMark: 'G', serviceSideA: null, serviceSideC: 'N', floorDistanceMm: 3050, cumulativeLevelMm: 0, landingDevices: [], sideAVerification: 'NEEDS_VERIFICATION' as const },
+      ],
+    };
+    const unvApp = {
+      ...unvSl,
+      stops: [
+        { floorNo: 2, floorMark: '1', serviceSideA: null, serviceSideC: 'N', floorDistanceMm: null, cumulativeLevelMm: null, landingDevices: [], sideAVerification: 'NEEDS_VERIFICATION' as const },
+        { floorNo: 1, floorMark: 'G', serviceSideA: null, serviceSideC: 'N', floorDistanceMm: 3050, cumulativeLevelMm: 0, landingDevices: [] },
+      ],
+    };
+    const unvRes = buildFloorDiffForLift('L1', unvSl, unvApp);
+    const f2Finding = unvRes.findings.find((f) => f.findingId === 'fc-L1-f2');
+    const f1Finding = unvRes.findings.find((f) => f.findingId === 'fc-L1-f1');
+    assert.ok(f2Finding && f2Finding.classification === 'REQUIRES_ENGINEERING_REVIEW', JSON.stringify(f2Finding));
+    assert.ok(f1Finding && f1Finding.classification === 'REQUIRES_ENGINEERING_REVIEW', JSON.stringify(f1Finding));
+
+    // 5. FC6 symmetric single-column vs two-column checks:
+    // 5a. SL is A-only (no C column) vs Approved has A+C (all C='N') -> 0 diffs
+    const slAOnly = buildFloorDiffForLift('T1-PE01', appChart53, slChart53, {
+      gSheetFloorsSl: 53,
+      gSheetStopsSl: 52,
+      gSheetFloorsApproved: 53,
+      gSheetStopsApproved: 52,
+    });
+    assert.strictEqual(slAOnly.matrix.diffCount, 0);
+    assert.strictEqual(slAOnly.findings.length, 0);
+
+    // 5b. SL has A+C (all A='N', C served) vs Approved is C-only (hasSideAColumn=false, hasSideCColumn=true) -> 0 diffs
+    const slAllNOnA = {
+      ...slChart53,
+      totalRows: 2,
+      travelSumMm: 3050,
+      hasSideAColumn: true,
+      hasSideCColumn: true,
+      stops: [
+        { floorNo: 2, floorMark: '1', serviceSideA: 'N', serviceSideC: 'X', floorDistanceMm: null, cumulativeLevelMm: null, landingDevices: [] },
+        { floorNo: 1, floorMark: 'G', serviceSideA: 'N', serviceSideC: 'M', floorDistanceMm: 3050, cumulativeLevelMm: 0, landingDevices: [] },
+      ],
+    };
+    const appCOnly = {
+      ...slAllNOnA,
+      scheduleId: 'fc-app-c-only',
+      hasSideAColumn: false,
+      hasSideCColumn: true,
+      stops: [
+        { floorNo: 2, floorMark: '1', serviceSideA: null, serviceSideC: 'X', floorDistanceMm: null, cumulativeLevelMm: null, landingDevices: [] },
+        { floorNo: 1, floorMark: 'G', serviceSideA: null, serviceSideC: 'M', floorDistanceMm: 3050, cumulativeLevelMm: 0, landingDevices: [] },
+      ],
+    };
+    const cOnlyRes = buildFloorDiffForLift('L2', slAllNOnA, appCOnly);
+    assert.strictEqual(cOnlyRes.matrix.diffCount, 0);
+    assert.strictEqual(cOnlyRes.findings.length, 0);
+
+    // 5c. Safety check (DEC-011): SL has A+C where Floor 1 HAS a real rear opening (C='X') vs Approved A-only (no C column) -> MUST flag SUPPLY_LINE_IMPACT on Floor 1!
+    const slWithRearOpening = {
+      ...slChart53,
+      totalRows: 2,
+      travelSumMm: 3050,
+      hasSideAColumn: true,
+      hasSideCColumn: true,
+      stops: [
+        { floorNo: 2, floorMark: '1', serviceSideA: 'X', serviceSideC: 'N', floorDistanceMm: null, cumulativeLevelMm: null, landingDevices: [] },
+        { floorNo: 1, floorMark: 'G', serviceSideA: 'N', serviceSideC: 'X', floorDistanceMm: 3050, cumulativeLevelMm: 0, landingDevices: [] },
+      ],
+    };
+    const appAOnlyMissingRear = {
+      ...slWithRearOpening,
+      scheduleId: 'fc-app-a-only',
+      hasSideAColumn: true,
+      hasSideCColumn: false,
+      stops: [
+        { floorNo: 2, floorMark: '1', serviceSideA: 'X', serviceSideC: null, floorDistanceMm: null, cumulativeLevelMm: null, landingDevices: [] },
+        { floorNo: 1, floorMark: 'G', serviceSideA: 'N', serviceSideC: null, floorDistanceMm: 3050, cumulativeLevelMm: 0, landingDevices: [] },
+      ],
+    };
+    const rearMissingRes = buildFloorDiffForLift('L3', slWithRearOpening, appAOnlyMissingRear);
+    const f1Rear = rearMissingRes.findings.find((f) => f.findingId === 'fc-L3-f1');
+    assert.ok(f1Rear && f1Rear.classification === 'SUPPLY_LINE_IMPACT', JSON.stringify(rearMissingRes.findings));
+  });
+
+  it('Floor chart diff: routes low-confidence non-null Side A/C mismatches (NEEDS_VERIFICATION) to REQUIRES_ENGINEERING_REVIEW without downgrading verified deltas (REV-01)', () => {
+    const baseChart = {
+      scheduleId: 'fc-rev01',
+      elevatorIds: ['L-REV1'],
+      sourcePage: 7,
+      totalRows: 4,
+      travelSumMm: 9150,
+      hasSideAColumn: true,
+      hasSideCColumn: true,
+      signalizationSeries: null,
+      fixtureBindings: [],
+      extractionMethod: 'RAPIDOCR_CROP' as const,
+      confidence: 0.85,
+    };
+    const slChart = {
+      ...baseChart,
+      scheduleId: 'fc-rev01-sl',
+      stops: [
+        // F4: unverified non-null Side A mismatch (SL 'X' vs APP 'N') -> REQUIRES_ENGINEERING_REVIEW
+        { floorNo: 4, floorMark: '3', serviceSideA: 'X', serviceSideC: 'N', floorDistanceMm: null, cumulativeLevelMm: null, landingDevices: [] },
+        // F3: unverified non-null Side C mismatch (SL 'X' vs APP 'N') -> REQUIRES_ENGINEERING_REVIEW
+        { floorNo: 3, floorMark: '2', serviceSideA: 'X', serviceSideC: 'X', floorDistanceMm: 3050, cumulativeLevelMm: 6100, landingDevices: [] },
+        // F2: unverified matching Side A ('X' vs 'X') -> REQUIRES_ENGINEERING_REVIEW (DEC-011)
+        { floorNo: 2, floorMark: '1', serviceSideA: 'X', serviceSideC: 'N', floorDistanceMm: 3050, cumulativeLevelMm: 3050, landingDevices: [] },
+        // F1: verified floorDistanceMm delta (3050 vs 3200) + unverified Side A mismatch -> MUST remain SUPPLY_LINE_IMPACT
+        { floorNo: 1, floorMark: 'G', serviceSideA: 'X', serviceSideC: 'N', floorDistanceMm: 3050, cumulativeLevelMm: 0, landingDevices: [] },
+      ],
+    };
+    const appChart = {
+      ...baseChart,
+      scheduleId: 'fc-rev01-app',
+      travelSumMm: 9300,
+      stops: [
+        { floorNo: 4, floorMark: '3', serviceSideA: 'N', serviceSideC: 'N', floorDistanceMm: null, cumulativeLevelMm: null, landingDevices: [], sideAVerification: 'NEEDS_VERIFICATION' as const },
+        { floorNo: 3, floorMark: '2', serviceSideA: 'X', serviceSideC: 'N', floorDistanceMm: 3050, cumulativeLevelMm: 6250, landingDevices: [], sideCVerification: 'NEEDS_VERIFICATION' as const },
+        { floorNo: 2, floorMark: '1', serviceSideA: 'X', serviceSideC: 'N', floorDistanceMm: 3050, cumulativeLevelMm: 3200, landingDevices: [], sideAVerification: 'NEEDS_VERIFICATION' as const },
+        { floorNo: 1, floorMark: 'G', serviceSideA: 'N', serviceSideC: 'N', floorDistanceMm: 3200, cumulativeLevelMm: 0, landingDevices: [], sideAVerification: 'NEEDS_VERIFICATION' as const },
+      ],
+    };
+
+    const res = buildFloorDiffForLift('L-REV1', slChart, appChart);
+    const f4 = res.findings.find((f) => f.findingId === 'fc-L-REV1-f4');
+    const f3 = res.findings.find((f) => f.findingId === 'fc-L-REV1-f3');
+    const f2 = res.findings.find((f) => f.findingId === 'fc-L-REV1-f2');
+    const f1 = res.findings.find((f) => f.findingId === 'fc-L-REV1-f1');
+
+    assert.ok(f4 && f4.classification === 'REQUIRES_ENGINEERING_REVIEW', JSON.stringify(f4));
+    assert.ok(f4.rationale.includes('Side A OCR unverified'), f4.rationale);
+
+    assert.ok(f3 && f3.classification === 'REQUIRES_ENGINEERING_REVIEW', JSON.stringify(f3));
+    assert.ok(f3.rationale.includes('Side C OCR unverified'), f3.rationale);
+
+    assert.ok(f2 && f2.classification === 'REQUIRES_ENGINEERING_REVIEW', JSON.stringify(f2));
+    assert.ok(f2.rationale.includes('Side A OCR flagged NEEDS_VERIFICATION'), f2.rationale);
+
+    assert.ok(f1 && f1.classification === 'SUPPLY_LINE_IMPACT', JSON.stringify(f1));
+    assert.ok(f1.rationale.includes('Interfloor height 3050 mm → 3200 mm'), f1.rationale);
+    assert.ok(f1.rationale.includes('Side A OCR unverified'), f1.rationale);
+  });
 });

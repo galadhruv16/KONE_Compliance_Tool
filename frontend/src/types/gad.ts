@@ -374,6 +374,9 @@ export interface GadFloorStopRow {
   floorDistanceMm: number | null;
   cumulativeLevelMm: number | null;
   landingDevices: string[];
+  distanceVerification?: 'VERIFIED' | 'NEEDS_VERIFICATION';
+  sideAVerification?: 'VERIFIED' | 'NEEDS_VERIFICATION';
+  sideCVerification?: 'VERIFIED' | 'NEEDS_VERIFICATION';
 }
 
 export interface GadFloorChartSchedule {
@@ -381,6 +384,9 @@ export interface GadFloorChartSchedule {
   elevatorIds: string[];
   sourcePage: number;
   totalRows: number;
+  travelSumMm?: number;
+  hasSideAColumn?: boolean;
+  hasSideCColumn?: boolean;
   signalizationSeries: string | null;
   fixtureBindings: Array<{
     deviceCode: string;

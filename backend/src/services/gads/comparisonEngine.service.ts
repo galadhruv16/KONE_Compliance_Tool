@@ -115,7 +115,10 @@ export function runDeterministicComparison(input: {
   });
 
   const gTravelByLift = new Map<string, { sl: number | null; app: number | null }>();
-  const gSheetStopsByLift = new Map<string, { sl: number | null; app: number | null }>();
+  const gSheetFloorsStopsByLift = new Map<
+    string,
+    { floorsSl: number | null; floorsApp: number | null; stopsSl: number | null; stopsApp: number | null }
+  >();
   const parseMm = (raw: string | null): number | null => {
     if (!raw) return null;
     const cleaned = raw.replace(/(\d),(?=\d{3}\b)/g, '$1');
@@ -127,12 +130,19 @@ export function runDeterministicComparison(input: {
     if (!m[2] && n > 0 && n < 1000) return Math.round(n * 1000);
     return Math.round(n);
   };
-  const parseStopsCount = (raw: string | null): number | null => {
-    if (!raw) return null;
+  const parseFloorsAndStops = (
+    raw: string | null
+  ): { floors: number | null; stops: number | null } => {
+    if (!raw) return { floors: null, stops: null };
     const slash = raw.match(/(\d+)\s*(?:floors?)?\s*\/\s*(\d+)/i);
-    if (slash) return Number.parseInt(slash[2]!, 10);
+    if (slash) {
+      return {
+        floors: Number.parseInt(slash[1]!, 10),
+        stops: Number.parseInt(slash[2]!, 10),
+      };
+    }
     const pure = raw.match(/^\s*(\d+)\b/);
-    return pure ? Number.parseInt(pure[1]!, 10) : null;
+    return { floors: null, stops: pure ? Number.parseInt(pure[1]!, 10) : null };
   };
   for (const tbl of elevatorTables) {
     const travelRow = tbl.rows.find(
@@ -145,9 +155,13 @@ export function runDeterministicComparison(input: {
     const stopsRow = tbl.rows.find(
       (r) => r.section === 'G_SHEET_CORE' && r.parameterKey === 'floors_stops'
     );
-    gSheetStopsByLift.set(tbl.elevatorId, {
-      sl: parseStopsCount(stopsRow?.slValue ?? null),
-      app: parseStopsCount(stopsRow?.approvedValue ?? null),
+    const parsedSl = parseFloorsAndStops(stopsRow?.slValue ?? null);
+    const parsedApp = parseFloorsAndStops(stopsRow?.approvedValue ?? null);
+    gSheetFloorsStopsByLift.set(tbl.elevatorId, {
+      floorsSl: parsedSl.floors,
+      floorsApp: parsedApp.floors,
+      stopsSl: parsedSl.stops,
+      stopsApp: parsedApp.stops,
     });
   }
 
@@ -163,7 +177,7 @@ export function runDeterministicComparison(input: {
     const slChart = selectFloorChartForLift(extraction.slPages, liftId, inheritedFrom);
     const appChart = selectFloorChartForLift(extraction.approvedPages, liftId, inheritedFrom);
     const gTrav = gTravelByLift.get(liftId);
-    const gStops = gSheetStopsByLift.get(liftId);
+    const gFs = gSheetFloorsStopsByLift.get(liftId);
     const slChartSheetCode = slChart ? (slSheetCodeByPage.get(slChart.sourcePage) ?? null) : null;
     const appChartSheetCode = appChart ? (appSheetCodeByPage.get(appChart.sourcePage) ?? null) : null;
     const fcDiff = buildFloorDiffForLift(liftId, slChart, appChart, {
@@ -171,8 +185,10 @@ export function runDeterministicComparison(input: {
       appSheetCode: appChartSheetCode,
       gSheetTravelMmSl: gTrav?.sl ?? null,
       gSheetTravelMmApproved: gTrav?.app ?? null,
-      gSheetStopsSl: gStops?.sl ?? null,
-      gSheetStopsApproved: gStops?.app ?? null,
+      gSheetFloorsSl: gFs?.floorsSl ?? null,
+      gSheetFloorsApproved: gFs?.floorsApp ?? null,
+      gSheetStopsSl: gFs?.stopsSl ?? null,
+      gSheetStopsApproved: gFs?.stopsApp ?? null,
     });
     if (fcDiff.matrix.totalStopsSl > 0 || fcDiff.matrix.totalStopsApproved > 0) {
       floorDiffMatrices.push({

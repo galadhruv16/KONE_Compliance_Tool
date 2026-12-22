@@ -2206,4 +2206,226 @@ print(json.dumps({"ok": True}))
     const parsed = JSON.parse(stdout.trim());
     assert.strictEqual(parsed.ok, true);
   });
+
+  it('Floor chart extraction: normalizes Unicode ×, filters outlier recrops strictly by row Y-proximity, and recovers missed single-char side cells without breaking single-entrance charts', async () => {
+    const pyExe = await resolvePythonExecutable();
+    const pyDir = path.resolve(process.cwd(), 'python');
+    const pyScript = `
+import json, sys, fitz
+sys.path.insert(0, ${JSON.stringify(pyDir)})
+import extractors.floor_chart as fc_mod
+from extractors.tokens import SpatialToken
+from pdf_utils import create_rapidocr
+
+# 1. Unicode lookalike service-side normalization (FC1)
+assert fc_mod.normalize_service_side_token("×") == "X"
+assert fc_mod.normalize_service_side_token("✕") == "X"
+assert fc_mod.normalize_service_side_token("✖") == "X"
+assert fc_mod.normalize_service_side_token("Х") == "X"
+assert fc_mod.normalize_service_side_token("x") == "X"
+assert fc_mod.normalize_service_side_token("N") == "N"
+assert fc_mod.normalize_service_side_token("—") == "-"
+assert fc_mod.normalize_service_side_token("?") is None
+
+# 2. parse_single_floor_chart_strip preserves Unicode × as X in Side A & Side C
+strip_toks = [
+    SpatialToken(0.865, 0.040, 0.885, 0.050, "Floor NO", "RAPIDOCR_CROP"),
+    SpatialToken(0.892, 0.050, 0.900, 0.060, "A", "RAPIDOCR_CROP"),
+    SpatialToken(0.907, 0.050, 0.915, 0.060, "C", "RAPIDOCR_CROP"),
+    SpatialToken(0.922, 0.040, 0.945, 0.050, "Floor Mark", "RAPIDOCR_CROP"),
+    SpatialToken(0.955, 0.032, 0.985, 0.044, "Floor Distance", "RAPIDOCR_CROP"),
+    # Floor 3
+    SpatialToken(0.871, 0.068, 0.877, 0.074, "3", "RAPIDOCR_CROP"),
+    SpatialToken(0.894, 0.068, 0.898, 0.074, "×", "RAPIDOCR_CROP"),
+    SpatialToken(0.909, 0.068, 0.913, 0.074, "N", "RAPIDOCR_CROP"),
+    SpatialToken(0.925, 0.068, 0.930, 0.074, "T", "RAPIDOCR_CROP"),
+    # Floor 2
+    SpatialToken(0.871, 0.078, 0.877, 0.084, "2", "RAPIDOCR_CROP"),
+    SpatialToken(0.894, 0.078, 0.898, 0.084, "×", "RAPIDOCR_CROP"),
+    SpatialToken(0.909, 0.078, 0.913, 0.084, "N", "RAPIDOCR_CROP"),
+    SpatialToken(0.925, 0.078, 0.930, 0.084, "1", "RAPIDOCR_CROP"),
+    SpatialToken(0.959, 0.078, 0.969, 0.084, "3050", "RAPIDOCR_CROP"),
+    # Floor 1 (Side C = ×)
+    SpatialToken(0.871, 0.088, 0.877, 0.094, "1", "RAPIDOCR_CROP"),
+    SpatialToken(0.894, 0.088, 0.898, 0.094, "N", "RAPIDOCR_CROP"),
+    SpatialToken(0.909, 0.088, 0.913, 0.094, "×", "RAPIDOCR_CROP"),
+    SpatialToken(0.925, 0.088, 0.930, 0.094, "G", "RAPIDOCR_CROP"),
+    SpatialToken(0.959, 0.088, 0.969, 0.094, "5400", "RAPIDOCR_CROP"),
+]
+fc_parsed = fc_mod.parse_single_floor_chart_strip(strip_toks, 7, 0, ["B-FL01"], "RAPIDOCR_CROP")
+assert fc_parsed is not None and fc_parsed["hasSideCColumn"] is True, fc_parsed
+assert [s["serviceSideA"] for s in fc_parsed["stops"]] == ["X", "X", "N"], fc_parsed["stops"]
+assert [s["serviceSideC"] for s in fc_parsed["stops"]] == ["N", "N", "X"], fc_parsed["stops"]
+
+# 3. Dense 56-row outlier recrop filters out higher-confidence adjacent-row distractor (FC3)
+doc = fitz.open()
+pg = doc.new_page(width=2384, height=1684)
+dense_stops = []
+dense_rows = []
+mdy = 0.0101
+for i in range(56):
+    fno = 56 - i
+    cy = 0.070 + i * mdy
+    dist = None if fno == 56 else (4200 if fno == 24 else (5675 if fno == 23 else 3050))
+    dense_stops.append({"floorNo": fno, "floorMark": str(fno), "floorDistanceMm": dist})
+    dense_rows.append(SpatialToken(0.871, cy - 0.003, 0.877, cy + 0.003, str(fno), "RAPIDOCR_CROP"))
+
+fc_dense = {"stops": [dict(s) for s in dense_stops]}
+f24_cy = dense_rows[56 - 24].cy
+f23_cy = dense_rows[56 - 23].cy
+orig_recrop = fc_mod.recrop_verify_token
+try:
+    def _mock_recrop(_p, box, *_a, **_kw):
+        mid_y = (box[1] + box[3]) * 0.5
+        if abs(mid_y - f23_cy) < 0.003:
+            # Adjacent F24 (4200) has HIGHER confidence than target F23 (5675)
+            return [
+                SpatialToken(0.959, f24_cy - 0.003, 0.969, f24_cy + 0.003, "4200", "RAPIDOCR_RECROP", confidence=0.9999),
+                SpatialToken(0.959, f23_cy - 0.003, 0.969, f23_cy + 0.003, "5675", "RAPIDOCR_RECROP", confidence=0.9986),
+            ]
+        return [
+            SpatialToken(0.959, f24_cy - 0.003, 0.969, f24_cy + 0.003, "4200", "RAPIDOCR_RECROP", confidence=0.9998),
+        ]
+
+    fc_mod.recrop_verify_token = _mock_recrop
+    fc_mod.verify_floor_chart_outliers(pg, fc_dense, dense_rows, 0.968, 0, 0.0, None, median_dy=mdy)
+    f23_stop = next(s for s in fc_dense["stops"] if s["floorNo"] == 23)
+    assert f23_stop["floorDistanceMm"] == 5675, f23_stop
+    assert f23_stop.get("distanceVerification") is None, f23_stop
+    expected_sum = 53 * 3050 + 4200 + 5675
+    assert fc_dense["travelSumMm"] == expected_sum, (fc_dense["travelSumMm"], expected_sum)
+
+    # 4. If ONLY adjacent row is returned, never overwrite 5675 with 4200; flag NEEDS_VERIFICATION
+    fc_miss = {"stops": [dict(s) for s in dense_stops]}
+    fc_mod.recrop_verify_token = lambda *a, **kw: [
+        SpatialToken(0.959, f24_cy - 0.003, 0.969, f24_cy + 0.003, "4200", "RAPIDOCR_RECROP", confidence=0.9999),
+    ]
+    fc_mod.verify_floor_chart_outliers(pg, fc_miss, dense_rows, 0.968, 0, 0.0, None, median_dy=mdy)
+    f23_miss = next(s for s in fc_miss["stops"] if s["floorNo"] == 23)
+    assert f23_miss["floorDistanceMm"] == 5675, f23_miss
+    assert f23_miss.get("distanceVerification") == "NEEDS_VERIFICATION", f23_miss
+finally:
+    fc_mod.recrop_verify_token = orig_recrop
+    doc.close()
+
+# 5. Single-cell recovery on a real rendered PDF recovers missed 'X' and leaves col_c_x=None untouched (FC2)
+doc2 = fitz.open()
+W, H = 1190, 842
+p2 = doc2.new_page(width=W, height=H)
+shp = p2.new_shape()
+shp.draw_rect(fitz.Rect(0.885 * W, 0.195 * H, 0.910 * W, 0.215 * H))
+shp.finish(color=(0, 0, 0), width=0.8)
+shp.commit()
+p2.insert_text((0.893 * W, 0.209 * H), "X", fontsize=11)
+ocr = create_rapidocr(use_det=True, use_cls=False, use_rec=True)
+fc_rec = {
+    "stops": [
+        {"floorNo": 1, "floorMark": "G", "serviceSideA": None, "serviceSideC": None, "floorDistanceMm": 3050}
+    ]
+}
+u_rec = [SpatialToken(0.865, 0.200, 0.875, 0.210, "1", "RAPIDOCR_CROP")]
+fc_mod.recover_missing_service_side_cells(
+    p2, fc_rec, u_rec, col_a_x=0.8975, col_c_x=None, col_floor_no_x=0.870, col_mark_x=0.925,
+    median_dy=0.020, rotation_deg=0, skew_deg=0.0, ocr_engine=ocr
+)
+assert fc_rec["stops"][0]["serviceSideA"] == "X", fc_rec["stops"][0]
+assert fc_rec["stops"][0].get("sideAVerification") is None, fc_rec["stops"][0]
+assert fc_rec["stops"][0]["serviceSideC"] is None, fc_rec["stops"][0]
+assert fc_rec["stops"][0].get("sideCVerification") is None, fc_rec["stops"][0]
+
+# 6. C-only single-column floor chart omits A column cleanly and recovers C without touching A (FC6)
+c_only_toks = [
+    SpatialToken(0.865, 0.040, 0.885, 0.050, "Floor NO", "RAPIDOCR_CROP"),
+    SpatialToken(0.896, 0.050, 0.904, 0.060, "C", "RAPIDOCR_CROP"),
+    SpatialToken(0.922, 0.040, 0.945, 0.050, "Floor Mark", "RAPIDOCR_CROP"),
+    SpatialToken(0.955, 0.032, 0.985, 0.044, "Floor Distance", "RAPIDOCR_CROP"),
+    SpatialToken(0.871, 0.068, 0.877, 0.074, "2", "RAPIDOCR_CROP"),
+    SpatialToken(0.898, 0.068, 0.902, 0.074, "×", "RAPIDOCR_CROP"),
+    SpatialToken(0.925, 0.068, 0.930, 0.074, "1", "RAPIDOCR_CROP"),
+    SpatialToken(0.871, 0.078, 0.877, 0.084, "1", "RAPIDOCR_CROP"),
+    SpatialToken(0.898, 0.078, 0.902, 0.084, "X", "RAPIDOCR_CROP"),
+    SpatialToken(0.925, 0.078, 0.930, 0.084, "G", "RAPIDOCR_CROP"),
+    SpatialToken(0.959, 0.078, 0.969, 0.084, "3200", "RAPIDOCR_CROP"),
+]
+fc_c_only = fc_mod.parse_single_floor_chart_strip(c_only_toks, 7, 0, ["L1"], "RAPIDOCR_CROP")
+assert fc_c_only is not None, fc_c_only
+assert fc_c_only["hasSideAColumn"] is False and fc_c_only["hasSideCColumn"] is True, fc_c_only
+assert [s["serviceSideA"] for s in fc_c_only["stops"]] == [None, None], fc_c_only["stops"]
+assert [s["serviceSideC"] for s in fc_c_only["stops"]] == ["X", "X"], fc_c_only["stops"]
+
+fc_rec_c = {
+    "stops": [
+        {"floorNo": 1, "floorMark": "G", "serviceSideA": None, "serviceSideC": None, "floorDistanceMm": 3050}
+    ]
+}
+fc_mod.recover_missing_service_side_cells(
+    p2, fc_rec_c, u_rec, col_a_x=None, col_c_x=0.8975, col_floor_no_x=0.870, col_mark_x=0.925,
+    median_dy=0.020, rotation_deg=0, skew_deg=0.0, ocr_engine=ocr
+)
+assert fc_rec_c["stops"][0]["serviceSideA"] is None, fc_rec_c["stops"][0]
+assert fc_rec_c["stops"][0].get("sideAVerification") is None, fc_rec_c["stops"][0]
+assert fc_rec_c["stops"][0]["serviceSideC"] == "X", fc_rec_c["stops"][0]
+assert fc_rec_c["stops"][0].get("sideCVerification") is None, fc_rec_c["stops"][0]
+doc2.close()
+
+print(json.dumps({"ok": True}))
+`;
+    const { stdout } = await execFileAsync(pyExe, ['-c', pyScript], { timeout: 90000 });
+    const parsed = JSON.parse(stdout.trim());
+    assert.strictEqual(parsed.ok, true);
+  });
+
+  it('Floor chart extraction: computes bottom-up cumulativeLevelMm and travelSumMm for both ascending and descending native-only strips (REV-02)', async () => {
+    const pyExe = await resolvePythonExecutable();
+    const pyDir = path.resolve(process.cwd(), 'python');
+    const pyScript = `
+import json, sys
+sys.path.insert(0, ${JSON.stringify(pyDir)})
+import extractors.floor_chart as fc_mod
+from extractors.tokens import SpatialToken
+
+hdr = [
+    SpatialToken(0.865, 0.040, 0.885, 0.050, "Floor NO", "NATIVE_TEXT"),
+    SpatialToken(0.892, 0.050, 0.900, 0.060, "A", "NATIVE_TEXT"),
+    SpatialToken(0.922, 0.040, 0.945, 0.050, "Floor Mark", "NATIVE_TEXT"),
+    SpatialToken(0.955, 0.032, 0.985, 0.044, "Floor Distance", "NATIVE_TEXT"),
+]
+asc_toks = hdr + [
+    SpatialToken(0.871, 0.068, 0.877, 0.074, "1", "NATIVE_TEXT"),
+    SpatialToken(0.894, 0.068, 0.898, 0.074, "X", "NATIVE_TEXT"),
+    SpatialToken(0.925, 0.068, 0.930, 0.074, "G", "NATIVE_TEXT"),
+    SpatialToken(0.959, 0.068, 0.969, 0.074, "3200", "NATIVE_TEXT"),
+    SpatialToken(0.871, 0.078, 0.877, 0.084, "2", "NATIVE_TEXT"),
+    SpatialToken(0.894, 0.078, 0.898, 0.084, "X", "NATIVE_TEXT"),
+    SpatialToken(0.925, 0.078, 0.930, 0.084, "1", "NATIVE_TEXT"),
+    SpatialToken(0.959, 0.078, 0.969, 0.084, "3050", "NATIVE_TEXT"),
+    SpatialToken(0.871, 0.088, 0.877, 0.094, "3", "NATIVE_TEXT"),
+    SpatialToken(0.894, 0.088, 0.898, 0.094, "X", "NATIVE_TEXT"),
+    SpatialToken(0.925, 0.088, 0.930, 0.094, "2", "NATIVE_TEXT"),
+]
+desc_toks = hdr + [
+    SpatialToken(0.871, 0.068, 0.877, 0.074, "3", "NATIVE_TEXT"),
+    SpatialToken(0.894, 0.068, 0.898, 0.074, "X", "NATIVE_TEXT"),
+    SpatialToken(0.925, 0.068, 0.930, 0.074, "2", "NATIVE_TEXT"),
+    SpatialToken(0.871, 0.078, 0.877, 0.084, "2", "NATIVE_TEXT"),
+    SpatialToken(0.894, 0.078, 0.898, 0.084, "X", "NATIVE_TEXT"),
+    SpatialToken(0.925, 0.078, 0.930, 0.084, "1", "NATIVE_TEXT"),
+    SpatialToken(0.959, 0.078, 0.969, 0.084, "3050", "NATIVE_TEXT"),
+    SpatialToken(0.871, 0.088, 0.877, 0.094, "1", "NATIVE_TEXT"),
+    SpatialToken(0.894, 0.088, 0.898, 0.094, "X", "NATIVE_TEXT"),
+    SpatialToken(0.925, 0.088, 0.930, 0.094, "G", "NATIVE_TEXT"),
+    SpatialToken(0.959, 0.088, 0.969, 0.094, "3200", "NATIVE_TEXT"),
+]
+fc_asc = fc_mod.parse_single_floor_chart_strip(asc_toks, 7, 0, ["L1"], "NATIVE_TEXT", row_verify_ctx=None)
+fc_desc = fc_mod.parse_single_floor_chart_strip(desc_toks, 7, 0, ["L1"], "NATIVE_TEXT", row_verify_ctx=None)
+assert fc_asc is not None and fc_asc["travelSumMm"] == 6250, fc_asc
+assert [s["cumulativeLevelMm"] for s in fc_asc["stops"]] == [0, 3200, None], fc_asc["stops"]
+assert fc_desc is not None and fc_desc["travelSumMm"] == 6250, fc_desc
+assert [s["cumulativeLevelMm"] for s in fc_desc["stops"]] == [None, 3200, 0], fc_desc["stops"]
+print(json.dumps({"ok": True}))
+`;
+    const { stdout } = await execFileAsync(pyExe, ['-c', pyScript], { timeout: 60000 });
+    const parsed = JSON.parse(stdout.trim());
+    assert.strictEqual(parsed.ok, true);
+  });
 });

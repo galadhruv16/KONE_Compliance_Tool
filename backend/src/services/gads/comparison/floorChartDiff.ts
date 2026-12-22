@@ -60,6 +60,8 @@ export interface FloorChartDiffOptions {
   appSheetCode?: string | null;
   gSheetTravelMmSl?: number | null;
   gSheetTravelMmApproved?: number | null;
+  gSheetFloorsSl?: number | null;
+  gSheetFloorsApproved?: number | null;
   gSheetStopsSl?: number | null;
   gSheetStopsApproved?: number | null;
 }
@@ -120,6 +122,60 @@ export function buildFloorDiffForLift(
   const normSide = (v: string | null | undefined): string => {
     const c = (v ?? '').trim().toUpperCase();
     return !c || c === 'N' || c === '-' || c === '—' ? '' : c;
+  };
+
+  const hasSideColumn = (
+    chart: GadFloorChartSchedule | null,
+    side: 'A' | 'C'
+  ): boolean => {
+    if (!chart) return false;
+    const explicit = side === 'A' ? chart.hasSideAColumn : chart.hasSideCColumn;
+    if (typeof explicit === 'boolean') return explicit;
+    return chart.stops.some((st) => {
+      const raw = side === 'A' ? st.serviceSideA : st.serviceSideC;
+      const ver = side === 'A' ? st.sideAVerification : st.sideCVerification;
+      return (raw ?? '').trim() !== '' || ver === 'NEEDS_VERIFICATION';
+    });
+  };
+
+  const slHasA = hasSideColumn(slChart, 'A');
+  const appHasA = hasSideColumn(appChart, 'A');
+  const slHasC = hasSideColumn(slChart, 'C');
+  const appHasC = hasSideColumn(appChart, 'C');
+
+  // FC6: When one sheet shows both A & C columns and the other shows only a single column
+  // (A-only or C-only, on either SL or Approved), skip comparing the omitted column if the
+  // 2-column sheet has zero served and zero unverified entries on that omitted side.
+  // If the 2-column sheet DOES have a served opening (e.g. X/M/E) or unverified OCR cell
+  // on the omitted side, still compare it so real entrance changes are never missed.
+  const shouldCompareSideColumn = (
+    slPresent: boolean,
+    appPresent: boolean,
+    side: 'A' | 'C'
+  ): boolean => {
+    if (slPresent && appPresent) return true;
+    if (!slPresent && !appPresent) return false;
+    const presentStops = slPresent ? slStops : appStops;
+    return presentStops.some((st) => {
+      const raw = side === 'A' ? st.serviceSideA : st.serviceSideC;
+      const ver = side === 'A' ? st.sideAVerification : st.sideCVerification;
+      return normSide(raw) !== '' || ver === 'NEEDS_VERIFICATION';
+    });
+  };
+
+  const compareSideA = shouldCompareSideColumn(slHasA, appHasA, 'A');
+  const compareSideC = shouldCompareSideColumn(slHasC, appHasC, 'C');
+
+  const formatStopSummary = (st: (typeof slStops)[number]): string => {
+    const parts = [`Mark=${st.floorMark}`];
+    if (compareSideA || (st.serviceSideA ?? '').trim() !== '') {
+      parts.push(`A=${st.serviceSideA ?? '—'}`);
+    }
+    if (compareSideC) {
+      parts.push(`C=${st.serviceSideC ?? '—'}`);
+    }
+    parts.push(`Dist=${st.floorDistanceMm ?? '—'}mm`);
+    return parts.join(', ');
   };
 
   type StopPair = { sl?: (typeof slStops)[number]; app?: (typeof appStops)[number]; sortFloorNo: number };
@@ -201,14 +257,47 @@ export function buildFloorDiffForLift(
         reasons.push('Interfloor height OCR flagged NEEDS_VERIFICATION');
         if (!rowClass) rowClass = 'REQUIRES_ENGINEERING_REVIEW';
       }
-      if (normSide(s.serviceSideA) !== normSide(a.serviceSideA)) {
-        reasons.push(`Side A ${s.serviceSideA ?? '—'} → ${a.serviceSideA ?? '—'}`);
-        rowClass = 'SUPPLY_LINE_IMPACT';
+      const sideAUnverified =
+        s.sideAVerification === 'NEEDS_VERIFICATION' ||
+        a.sideAVerification === 'NEEDS_VERIFICATION';
+      const sideCUnverified =
+        s.sideCVerification === 'NEEDS_VERIFICATION' ||
+        a.sideCVerification === 'NEEDS_VERIFICATION';
+
+      if (compareSideA) {
+        if (normSide(s.serviceSideA) !== normSide(a.serviceSideA)) {
+          if (sideAUnverified) {
+            reasons.push(
+              `Side A OCR unverified (${s.serviceSideA ?? '—'} vs ${a.serviceSideA ?? '—'}) — verify`
+            );
+            if (!rowClass) rowClass = 'REQUIRES_ENGINEERING_REVIEW';
+          } else {
+            reasons.push(`Side A ${s.serviceSideA ?? '—'} → ${a.serviceSideA ?? '—'}`);
+            rowClass = 'SUPPLY_LINE_IMPACT';
+          }
+        } else if (sideAUnverified) {
+          reasons.push('Side A OCR flagged NEEDS_VERIFICATION');
+          if (!rowClass) rowClass = 'REQUIRES_ENGINEERING_REVIEW';
+        }
       }
-      if (normSide(s.serviceSideC) !== normSide(a.serviceSideC)) {
-        reasons.push(`Side C ${s.serviceSideC ?? '—'} → ${a.serviceSideC ?? '—'}`);
-        rowClass = 'SUPPLY_LINE_IMPACT';
+
+      if (compareSideC) {
+        if (normSide(s.serviceSideC) !== normSide(a.serviceSideC)) {
+          if (sideCUnverified) {
+            reasons.push(
+              `Side C OCR unverified (${s.serviceSideC ?? '—'} vs ${a.serviceSideC ?? '—'}) — verify`
+            );
+            if (!rowClass) rowClass = 'REQUIRES_ENGINEERING_REVIEW';
+          } else {
+            reasons.push(`Side C ${s.serviceSideC ?? '—'} → ${a.serviceSideC ?? '—'}`);
+            rowClass = 'SUPPLY_LINE_IMPACT';
+          }
+        } else if (sideCUnverified) {
+          reasons.push('Side C OCR flagged NEEDS_VERIFICATION');
+          if (!rowClass) rowClass = 'REQUIRES_ENGINEERING_REVIEW';
+        }
       }
+
       if (normalizeText(s.floorMark) !== normalizeText(a.floorMark)) {
         reasons.push(`Floor mark "${s.floorMark}" → "${a.floorMark}"`);
         if (!rowClass) rowClass = 'REQUIRES_ENGINEERING_REVIEW';
@@ -233,12 +322,8 @@ export function buildFloorDiffForLift(
         approvedPageNumber: appChart?.sourcePage ?? null,
         parameterKey: `floor_stop_${fno}`,
         title: `Floor ${fno} (${s?.floorMark ?? a?.floorMark ?? fno}) Schedule Delta — ${elevatorId}`,
-        slValue: s
-          ? `Mark=${s.floorMark}, A=${s.serviceSideA ?? '—'}, Dist=${s.floorDistanceMm ?? '—'}mm`
-          : 'Missing',
-        approvedValue: a
-          ? `Mark=${a.floorMark}, A=${a.serviceSideA ?? '—'}, Dist=${a.floorDistanceMm ?? '—'}mm`
-          : 'Missing',
+        slValue: s ? formatStopSummary(s) : 'Missing',
+        approvedValue: a ? formatStopSummary(a) : 'Missing',
         rationale: reasons.join('; '),
         slCropFilename: null,
         approvedCropFilename: null,
@@ -348,10 +433,47 @@ export function buildFloorDiffForLift(
     });
   }
 
+  const countServedStops = (stops: typeof slStops): number => {
+    const hasAnySideToken = stops.some(
+      (st) => (st.serviceSideA ?? '').trim() !== '' || (st.serviceSideC ?? '').trim() !== ''
+    );
+    if (!hasAnySideToken) return stops.length;
+    return stops.filter(
+      (st) => normSide(st.serviceSideA) !== '' || normSide(st.serviceSideC) !== ''
+    ).length;
+  };
+
+  if (
+    slStops.length > 0 &&
+    options?.gSheetFloorsSl != null &&
+    slStops.length !== options.gSheetFloorsSl
+  ) {
+    findings.push({
+      findingId: `fc-floors-vs-g-sl-${elevatorId}`,
+      layer: 'FLOOR_CHART_DIFF',
+      classification: 'REQUIRES_ENGINEERING_REVIEW',
+      elevatorIds: [elevatorId],
+      sheetCategory: 'FLOOR_CHART',
+      sheetCode: options.slSheetCode ?? sheetCodeLabel,
+      slPageNumber: slChart?.sourcePage ?? null,
+      approvedPageNumber: null,
+      parameterKey: 'floor_chart_vs_g_floors_sl',
+      title: `SL Floor Chart Floors (${slStops.length}) ≠ G-Sheet Floors (${options.gSheetFloorsSl})`,
+      slValue: `${slStops.length} floors`,
+      approvedValue: `${options.gSheetFloorsSl} floors`,
+      rationale: `SL Floor Chart total floor row count (${slStops.length}) differs from SL G-Sheet floor count (${options.gSheetFloorsSl}); verify missing or extra rows.`,
+      slCropFilename: null,
+      approvedCropFilename: null,
+      similarToExpanded: false,
+      signOff: null,
+    });
+  }
+
+  const slServedStops = countServedStops(slStops);
   if (
     slStops.length > 0 &&
     options?.gSheetStopsSl != null &&
-    slStops.length !== options.gSheetStopsSl
+    slServedStops !== options.gSheetStopsSl
   ) {
     findings.push({
       findingId: `fc-stops-vs-g-sl-${elevatorId}`,
@@ -363,10 +485,10 @@ export function buildFloorDiffForLift(
       slPageNumber: slChart?.sourcePage ?? null,
       approvedPageNumber: null,
       parameterKey: 'floor_chart_vs_g_stops_sl',
-      title: `SL Floor Chart Stops (${slStops.length}) ≠ G-Sheet Stops (${options.gSheetStopsSl})`,
-      slValue: `${slStops.length} stops`,
+      title: `SL Floor Chart Served Stops (${slServedStops}) ≠ G-Sheet Stops (${options.gSheetStopsSl})`,
+      slValue: `${slServedStops} stops`,
       approvedValue: `${options.gSheetStopsSl} stops`,
-      rationale: `SL Floor Chart stop count (${slStops.length}) differs from SL G-Sheet stop count (${options.gSheetStopsSl}); verify missing or extra rows.`,
+      rationale: `SL Floor Chart served stop count (${slServedStops} of ${slStops.length} floors) differs from SL G-Sheet stop count (${options.gSheetStopsSl}); verify missing, extra, or non-served rows.`,
       slCropFilename: null,
       approvedCropFilename: null,
       similarToExpanded: false,
@@ -376,8 +498,35 @@ export function buildFloorDiffForLift(
 
   if (
     appStops.length > 0 &&
+    options?.gSheetFloorsApproved != null &&
+    appStops.length !== options.gSheetFloorsApproved
+  ) {
+    findings.push({
+      findingId: `fc-floors-vs-g-app-${elevatorId}`,
+      layer: 'FLOOR_CHART_DIFF',
+      classification: 'REQUIRES_ENGINEERING_REVIEW',
+      elevatorIds: [elevatorId],
+      sheetCategory: 'FLOOR_CHART',
+      sheetCode: options.appSheetCode ?? sheetCodeLabel,
+      slPageNumber: null,
+      approvedPageNumber: appChart?.sourcePage ?? null,
+      parameterKey: 'floor_chart_vs_g_floors_app',
+      title: `Approved Floor Chart Floors (${appStops.length}) ≠ G-Sheet Floors (${options.gSheetFloorsApproved})`,
+      slValue: `${options.gSheetFloorsApproved} floors`,
+      approvedValue: `${appStops.length} floors`,
+      rationale: `Approved Floor Chart total floor row count (${appStops.length}) differs from Approved G-Sheet floor count (${options.gSheetFloorsApproved}); verify missing or extra rows.`,
+      slCropFilename: null,
+      approvedCropFilename: null,
+      similarToExpanded: false,
+      signOff: null,
+    });
+  }
+
+  const appServedStops = countServedStops(appStops);
+  if (
+    appStops.length > 0 &&
     options?.gSheetStopsApproved != null &&
-    appStops.length !== options.gSheetStopsApproved
+    appServedStops !== options.gSheetStopsApproved
   ) {
     findings.push({
       findingId: `fc-stops-vs-g-app-${elevatorId}`,
@@ -389,10 +538,10 @@ export function buildFloorDiffForLift(
       slPageNumber: null,
       approvedPageNumber: appChart?.sourcePage ?? null,
       parameterKey: 'floor_chart_vs_g_stops_app',
-      title: `Approved Floor Chart Stops (${appStops.length}) ≠ G-Sheet Stops (${options.gSheetStopsApproved})`,
+      title: `Approved Floor Chart Served Stops (${appServedStops}) ≠ G-Sheet Stops (${options.gSheetStopsApproved})`,
       slValue: `${options.gSheetStopsApproved} stops`,
-      approvedValue: `${appStops.length} stops`,
-      rationale: `Approved Floor Chart stop count (${appStops.length}) differs from Approved G-Sheet stop count (${options.gSheetStopsApproved}); verify missing or extra rows.`,
+      approvedValue: `${appServedStops} stops`,
+      rationale: `Approved Floor Chart served stop count (${appServedStops} of ${appStops.length} floors) differs from Approved G-Sheet stop count (${options.gSheetStopsApproved}); verify missing, extra, or non-served rows.`,
       slCropFilename: null,
       approvedCropFilename: null,
       similarToExpanded: false,
