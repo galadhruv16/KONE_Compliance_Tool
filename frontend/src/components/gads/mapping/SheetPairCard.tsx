@@ -1,5 +1,6 @@
 import React from 'react';
 import { SHEET_CATEGORY_OPTIONS } from '../../../constants/gadLabels.js';
+import type { getGadThumbnailUrl } from '../../../services/gadApi.js';
 import type {
   GadPageDiscovery,
   GadPairResolutionStatus,
@@ -75,6 +76,7 @@ export interface SheetPairCardProps {
     pageNumber: number,
     variant?: 'raw' | 'normalized'
   ) => void;
+  getThumbnailUrl?: typeof getGadThumbnailUrl;
 }
 
 export const SheetPairCard: React.FC<SheetPairCardProps> = ({
@@ -93,6 +95,7 @@ export const SheetPairCard: React.FC<SheetPairCardProps> = ({
   onLinkPage,
   onUnlinkPage,
   onPreviewPage,
+  getThumbnailUrl,
 }) => {
   const kindStyle = PAIR_KIND_BADGE[pair.pairKind];
   const isFlaggedMissing = pair.resolutionStatus === 'FLAGGED_MISSING';
@@ -225,6 +228,7 @@ export const SheetPairCard: React.FC<SheetPairCardProps> = ({
         onPreviewPage={onPreviewPage}
         onAddPage={(pageNum) => onLinkPage(pair.pairId, 'sl', pageNum)}
         onRemovePage={(pageNum) => onUnlinkPage(pair.pairId, 'sl', pageNum)}
+        getThumbnailUrl={getThumbnailUrl}
       />
 
       <SheetSideColumn
@@ -240,6 +244,7 @@ export const SheetPairCard: React.FC<SheetPairCardProps> = ({
         onPreviewPage={onPreviewPage}
         onAddPage={(pageNum) => onLinkPage(pair.pairId, 'approved', pageNum)}
         onRemovePage={(pageNum) => onUnlinkPage(pair.pairId, 'approved', pageNum)}
+        getThumbnailUrl={getThumbnailUrl}
       />
     </div>
   );

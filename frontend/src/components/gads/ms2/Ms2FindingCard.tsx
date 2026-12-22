@@ -6,7 +6,10 @@ import type {
   GadFindingLayer,
   GadMs2Classification,
 } from '../../../types/gad.js';
-import type { ProofPaneSource } from '../../common/HighResProofViewerModal.js';
+import type {
+  ProofOverlayPaneSource,
+  ProofPaneSource,
+} from '../../common/HighResProofViewerModal.js';
 import { gadMs2DashboardStyles as styles } from './GadMs2Dashboard.styles.js';
 
 const CLASSIFICATION_META: Record<
@@ -50,7 +53,8 @@ export interface ProofViewerRequest {
   subtitle?: string;
   leftPane?: ProofPaneSource | null;
   rightPane?: ProofPaneSource | null;
-  initialFocusPane?: 'split' | 'left' | 'right';
+  overlayPane?: ProofOverlayPaneSource | null;
+  initialFocusPane?: 'split' | 'left' | 'right' | 'overlay';
 }
 
 export interface Ms2FindingCardProps {
@@ -64,6 +68,9 @@ export interface Ms2FindingCardProps {
   onChangeComment: (findingId: string, comment: string) => void;
   onSaveSignOff: (finding: GadComparisonFinding) => void;
   onOpenProofViewer: (request: ProofViewerRequest) => void;
+  getThumbnailUrl?: typeof getGadThumbnailUrl;
+  getRedlineCropUrl?: typeof getGadRedlineCropUrl;
+  getOverlayUrl?: (slPageNumber: number, approvedPageNumber: number) => string;
 }
 
 export const Ms2FindingCard: React.FC<Ms2FindingCardProps> = ({
@@ -77,6 +84,9 @@ export const Ms2FindingCard: React.FC<Ms2FindingCardProps> = ({
   onChangeComment,
   onSaveSignOff,
   onOpenProofViewer,
+  getThumbnailUrl = getGadThumbnailUrl,
+  getRedlineCropUrl = getGadRedlineCropUrl,
+  getOverlayUrl,
 }) => {
   const effClass = finding.signOff?.effectiveClassification ?? finding.classification;
   const meta = CLASSIFICATION_META[effClass];
@@ -92,31 +102,31 @@ export const Ms2FindingCard: React.FC<Ms2FindingCardProps> = ({
 
   // Keep inline card thumbnails lightweight ('normalized'); load 2600px 'hires' only in the proof modal.
   const slNormalizedPageUrl = finding.slPageNumber
-    ? getGadThumbnailUrl(projectId, 'sl', finding.slPageNumber, cacheVersion, 'normalized')
+    ? getThumbnailUrl(projectId, 'sl', finding.slPageNumber, cacheVersion, 'normalized')
     : null;
   const appNormalizedPageUrl = finding.approvedPageNumber
-    ? getGadThumbnailUrl(projectId, 'approved', finding.approvedPageNumber, cacheVersion, 'normalized')
+    ? getThumbnailUrl(projectId, 'approved', finding.approvedPageNumber, cacheVersion, 'normalized')
     : null;
 
   const slHiResPageUrl = finding.slPageNumber
-    ? getGadThumbnailUrl(projectId, 'sl', finding.slPageNumber, cacheVersion, 'hires')
+    ? getThumbnailUrl(projectId, 'sl', finding.slPageNumber, cacheVersion, 'hires')
     : null;
   const appHiResPageUrl = finding.approvedPageNumber
-    ? getGadThumbnailUrl(projectId, 'approved', finding.approvedPageNumber, cacheVersion, 'hires')
+    ? getThumbnailUrl(projectId, 'approved', finding.approvedPageNumber, cacheVersion, 'hires')
     : null;
 
   const slInlineImgSrc = finding.slCropFilename
-    ? getGadRedlineCropUrl(projectId, finding.slCropFilename, cacheVersion)
+    ? getRedlineCropUrl(projectId, finding.slCropFilename, cacheVersion)
     : slNormalizedPageUrl;
   const appInlineImgSrc = finding.approvedCropFilename
-    ? getGadRedlineCropUrl(projectId, finding.approvedCropFilename, cacheVersion)
+    ? getRedlineCropUrl(projectId, finding.approvedCropFilename, cacheVersion)
     : appNormalizedPageUrl;
 
   const slModalSrc = finding.slCropFilename
-    ? getGadRedlineCropUrl(projectId, finding.slCropFilename, cacheVersion)
+    ? getRedlineCropUrl(projectId, finding.slCropFilename, cacheVersion)
     : slHiResPageUrl;
   const appModalSrc = finding.approvedCropFilename
-    ? getGadRedlineCropUrl(projectId, finding.approvedCropFilename, cacheVersion)
+    ? getRedlineCropUrl(projectId, finding.approvedCropFilename, cacheVersion)
     : appHiResPageUrl;
 
   const isRelocatedTable = Boolean(finding.sheetCode?.includes('↔'));
@@ -161,11 +171,20 @@ export const Ms2FindingCard: React.FC<Ms2FindingCardProps> = ({
         }
       : null;
 
+    const overlayPane: ProofOverlayPaneSource | null =
+      finding.slPageNumber !== null && finding.approvedPageNumber !== null && getOverlayUrl
+        ? {
+            label: 'CAD Diff Overlay',
+            src: getOverlayUrl(finding.slPageNumber, finding.approvedPageNumber),
+          }
+        : null;
+
     onOpenProofViewer({
       title: `${finding.findingId.toUpperCase()} — ${finding.title}`,
       subtitle: `Sheet ${finding.sheetCode ?? finding.sheetCategory} • SL p.${finding.slPageNumber ?? '—'} vs Approved p.${finding.approvedPageNumber ?? '—'}`,
       leftPane,
       rightPane,
+      overlayPane,
       initialFocusPane: focusPane,
     });
   };

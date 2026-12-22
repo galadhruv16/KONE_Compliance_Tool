@@ -4,7 +4,21 @@ import { requestContext } from './middleware/requestContext.js';
 import { errorHandler } from './middleware/errorHandler.js';
 import healthRoutes from './routes/health.routes.js';
 import { createComplianceRouter } from './routes/compliance.routes.js';
+import { createDwgWorkspacesRouter } from './routes/dwgWorkspaces.routes.js';
 import { createGadWorkspacesRouter } from './routes/gadWorkspaces.routes.js';
+import {
+  DwgDiscoveryWorker,
+  DwgExtractionWorker,
+  DwgIngestWorker,
+  DwgOverlayWorker,
+  DwgRenderWorker,
+  PythonDwgDiscoveryWorker,
+  PythonDwgExtractionWorker,
+  PythonDwgIngestWorker,
+  PythonDwgOverlayWorker,
+  PythonDwgRenderWorker,
+} from './services/dwg/dwgWorkers.service.js';
+import { DwgWorkspaceStore } from './services/dwg/dwgWorkspace.store.js';
 import {
   PageTriageWorker,
   PythonPageTriageWorker,
@@ -41,6 +55,12 @@ export interface CreateAppOptions {
   gadSpecExtractionWorker?: SpecExtractionWorker;
   gadRedlineHunterWorker?: RedlineHunterWorker;
   gadVisionReader?: VisionReader;
+  dwgWorkspaceStore?: DwgWorkspaceStore;
+  dwgIngestWorker?: DwgIngestWorker;
+  dwgDiscoveryWorker?: DwgDiscoveryWorker;
+  dwgExtractionWorker?: DwgExtractionWorker;
+  dwgOverlayWorker?: DwgOverlayWorker;
+  dwgRenderWorker?: DwgRenderWorker;
   corsOrigin?: string;
 }
 
@@ -75,6 +95,12 @@ export function createApp(options: CreateAppOptions = {}): Express {
   const gadSpecWorker = options.gadSpecExtractionWorker ?? new PythonSpecExtractionWorker();
   const gadHuntWorker = options.gadRedlineHunterWorker ?? new PythonRedlineHunterWorker();
   const gadVisionReader = options.gadVisionReader ?? createDefaultVisionReader();
+  const dwgStore = options.dwgWorkspaceStore ?? new DwgWorkspaceStore();
+  const dwgIngestWorker = options.dwgIngestWorker ?? new PythonDwgIngestWorker();
+  const dwgDiscoveryWorker = options.dwgDiscoveryWorker ?? new PythonDwgDiscoveryWorker();
+  const dwgExtractionWorker = options.dwgExtractionWorker ?? new PythonDwgExtractionWorker();
+  const dwgOverlayWorker = options.dwgOverlayWorker ?? new PythonDwgOverlayWorker();
+  const dwgRenderWorker = options.dwgRenderWorker ?? new PythonDwgRenderWorker();
 
   app.use(
     cors({
@@ -98,6 +124,17 @@ export function createApp(options: CreateAppOptions = {}): Express {
       gadSpecWorker,
       gadHuntWorker,
       gadVisionReader
+    )
+  );
+  app.use(
+    '/api/v1/dwg-gads',
+    createDwgWorkspacesRouter(
+      dwgStore,
+      dwgIngestWorker,
+      dwgDiscoveryWorker,
+      dwgExtractionWorker,
+      dwgOverlayWorker,
+      dwgRenderWorker
     )
   );
 

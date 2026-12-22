@@ -31,6 +31,7 @@ export interface SheetSideColumnProps {
   ) => void;
   onAddPage: (pageNumber: number) => void;
   onRemovePage: (pageNumber: number) => void;
+  getThumbnailUrl?: typeof getGadThumbnailUrl;
 }
 
 export const SheetSideColumn: React.FC<SheetSideColumnProps> = ({
@@ -46,6 +47,7 @@ export const SheetSideColumn: React.FC<SheetSideColumnProps> = ({
   onPreviewPage,
   onAddPage,
   onRemovePage,
+  getThumbnailUrl = getGadThumbnailUrl,
 }) => {
   const selectablePages = useMemo(() => {
     const selectedSet = new Set(selectedPages);
@@ -82,7 +84,7 @@ export const SheetSideColumn: React.FC<SheetSideColumnProps> = ({
                   title={`Click to inspect ${sideLabel} Page ${pageNum} full screen`}
                 >
                   <img
-                    src={getGadThumbnailUrl(projectId, slotKey, pageNum, cacheVersion, 'normalized')}
+                    src={getThumbnailUrl(projectId, slotKey, pageNum, cacheVersion, 'normalized')}
                     alt={`${sideLabel} Page ${pageNum}`}
                     style={styles.pageThumbImg}
                     loading="lazy"

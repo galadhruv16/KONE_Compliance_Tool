@@ -24,6 +24,8 @@ export interface ElevatorComparisonTableViewProps {
       comment?: string;
     }
   ) => Promise<void>;
+  getThumbnailUrl?: typeof getGadThumbnailUrl;
+  getOverlayUrl?: (slPageNumber: number, approvedPageNumber: number) => string;
 }
 
 const SECTION_LABELS: Record<GadTableRowSection, string> = {
@@ -54,6 +56,8 @@ export const ElevatorComparisonTableView: React.FC<ElevatorComparisonTableViewPr
   tables,
   onOpenProofViewer,
   onVerifyRow,
+  getThumbnailUrl = getGadThumbnailUrl,
+  getOverlayUrl,
 }) => {
   const [selectedElevator, setSelectedElevator] = useState<string>('ALL');
   const [statusFilter, setStatusFilter] = useState<'ALL' | GadTableRowStatus>('ALL');
@@ -146,8 +150,8 @@ export const ElevatorComparisonTableView: React.FC<ElevatorComparisonTableViewPr
     const leftPane = row.slPageNumber
       ? {
           label: `Supply-Line ${row.slSheetCode ?? ''} (p.${row.slPageNumber})`,
-          src: getGadThumbnailUrl(projectId, 'sl', row.slPageNumber, cacheVersion, 'hires'),
-          altSrc: getGadThumbnailUrl(
+          src: getThumbnailUrl(projectId, 'sl', row.slPageNumber, cacheVersion, 'hires'),
+          altSrc: getThumbnailUrl(
             projectId,
             'sl',
             row.slPageNumber,
@@ -161,14 +165,14 @@ export const ElevatorComparisonTableView: React.FC<ElevatorComparisonTableViewPr
     const rightPane = row.approvedPageNumber
       ? {
           label: `Customer-Approved ${row.approvedSheetCode ?? ''} (p.${row.approvedPageNumber})`,
-          src: getGadThumbnailUrl(
+          src: getThumbnailUrl(
             projectId,
             'approved',
             row.approvedPageNumber,
             cacheVersion,
             'hires'
           ),
-          altSrc: getGadThumbnailUrl(
+          altSrc: getThumbnailUrl(
             projectId,
             'approved',
             row.approvedPageNumber,
@@ -181,11 +185,20 @@ export const ElevatorComparisonTableView: React.FC<ElevatorComparisonTableViewPr
 
     if (!leftPane && !rightPane) return;
 
+    const overlayPane =
+      row.slPageNumber !== null && row.approvedPageNumber !== null && getOverlayUrl
+        ? {
+            label: 'CAD Diff Overlay',
+            src: getOverlayUrl(row.slPageNumber, row.approvedPageNumber),
+          }
+        : null;
+
     onOpenProofViewer({
       title: `${row.elevatorId} — ${row.parameterLabel} (${row.component})`,
       subtitle: `SL: ${row.slValue ?? '—'} vs Approved: ${row.approvedValue ?? '—'}`,
       leftPane,
       rightPane,
+      overlayPane,
       initialFocusPane: leftPane && rightPane ? 'split' : leftPane ? 'left' : 'right',
     });
   };

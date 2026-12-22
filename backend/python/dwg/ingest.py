@@ -17,6 +17,7 @@ if str(PYTHON_DIR) not in sys.path:
 from pdf_utils import emit_progress  # noqa: E402
 from dwg.converter import convert_dwg_dir_to_dxf, detect_cad_magic  # noqa: E402
 from dwg.flattener import flatten_dxf_sheet  # noqa: E402
+from dwg.renderer import render_flattened_sheet_png  # noqa: E402
 
 
 MAX_ZIP_ENTRIES = 500
@@ -277,16 +278,35 @@ def _failed_inspection_payload(page_number: int) -> Dict[str, Any]:
         "healthWarnings": [
             "DXF structure could not be read by the DWG flattener."
         ],
+        "thumbFilename": None,
     }
 
 
 def _inspect_single_dxf(args: Dict[str, Any]) -> Dict[str, Any]:
     page_number = int(args["pageNumber"])
     dxf_path = Path(str(args["dxfPath"]))
+    out_thumbs_dir = args.get("outThumbsDir")
+    render_thumbnails = bool(args.get("renderThumbnails"))
     try:
         flattened = flatten_dxf_sheet(dxf_path)
     except Exception:
         return _failed_inspection_payload(page_number)
+
+    health_warnings = list(flattened.health_warnings)
+    thumb_filename: Optional[str] = None
+    if render_thumbnails and out_thumbs_dir:
+        candidate_name = f"page_{page_number:04d}.png"
+        try:
+            render_flattened_sheet_png(
+                flattened,
+                Path(str(out_thumbs_dir)) / candidate_name,
+                max_width=720,
+            )
+            thumb_filename = candidate_name
+        except Exception:
+            health_warnings.append(
+                "Thumbnail rendering failed for this DXF sheet."
+            )
 
     visible_text_count = sum(
         1
@@ -305,7 +325,8 @@ def _inspect_single_dxf(args: Dict[str, Any]) -> Dict[str, Any]:
         "offSheetEntityCount": flattened.off_sheet_entity_count,
         "frameSource": flattened.frame_source,
         "healthStatus": flattened.health_status,
-        "healthWarnings": list(flattened.health_warnings),
+        "healthWarnings": health_warnings,
+        "thumbFilename": thumb_filename,
     }
 
 
@@ -327,6 +348,8 @@ def _apply_inspection(sheet: Dict[str, Any], inspection: Dict[str, Any]) -> None
         inspection.get("healthStatus") or "EXPLODED_OR_RASTER_UNREADABLE"
     )
     sheet["healthWarnings"] = list(inspection.get("healthWarnings") or [])
+    if "thumbFilename" in inspection:
+        sheet["thumbFilename"] = inspection.get("thumbFilename")
 
 
 def _natural_lower_name(filename: str) -> str:
@@ -531,10 +554,13 @@ def ingest_cad_slot(config: Dict[str, Any]) -> Dict[str, Any]:
                 }
             )
 
+        render_thumbnails = bool(config.get("renderThumbnails"))
         inspect_tasks = [
             {
                 "pageNumber": int(sheet["pageNumber"]),
                 "dxfPath": str(out_dxf_dir / str(sheet["storedDxfFilename"])),
+                "outThumbsDir": str(out_thumbs_dir) if render_thumbnails else None,
+                "renderThumbnails": render_thumbnails,
             }
             for sheet in sheets
             if sheet["healthStatus"] != "CONVERSION_FAILED"

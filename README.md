@@ -2,9 +2,9 @@
 
 Internal, strictly offline engineering compliance and Milestone 2 (`MS2`) verification workbench for KONE elevator documentation.
 
-From the root landing selector (`/` — *"What do you want to do?"*), engineers can launch either active workflow branch:
+From the root landing selector (`/` — *"What do you want to do?"*), active engineering focus is exclusively **GAD Comparison** (`DEC-021`):
 
-1. **Branch A — Compare KTOC Document with TDS (`/ktoc-tds`):** Isolated per-project workspace hub (`backend/ktoc_workspaces/<projectId>/`) comparing a Customer Excel Technical Data Sheet (`.xlsx` / `.xls`) against a KONE ERP KTOC order form (`.pdf`) and persisting uploaded files and comparison reports for immediate review (while keeping stateless `POST /api/v1/compliance/compare` backward-compatible).
+1. **Branch A — Compare KTOC Document with TDS (`/ktoc-tds`) *(Frozen / Dormant — `DEC-021`)*:** Retained in the codebase untouched, but excluded from active focus, code analysis, and `npm test` until explicitly reactivated by the user.
 2. **Branch B — Compare GADs (`/gads`):** End-to-end visual and structured comparison between a compiled **Supply-Line Drawing PDF** (VariPDM vector strokes / AutoCAD SHX / text) and a **Customer-Approved Drawing PDF** (native text, Adobe markups, or scanned red-pen PDFs) inside isolated local project workspaces (`backend/workspaces/<projectId>/`).
 3. **Branch C — KTOC ↔ AutoCAD Group PDFs *(Deferred / Future Phase 9)*:** Direct KTOC-to-AutoCAD drawing verification, deferred until Branch B validation is complete.
 
@@ -12,7 +12,8 @@ From the root landing selector (`/` — *"What do you want to do?"*), engineers 
 
 ## Key Features
 
-### Branch A — TDS ↔ KTOC Compliance Checker (`/ktoc-tds`)
+### Branch A — TDS ↔ KTOC Compliance Checker (`/ktoc-tds`) *(Frozen / Dormant — `DEC-021`)*
+> Excluded from active focus, analysis, and automated testing (`npm test`) until explicitly reactivated. Code remains untouched in the repository.
 - Isolated per-project workspaces (`backend/ktoc_workspaces/<projectId>/`, gitignored) preserving uploaded Excel TDS + KTOC PDF files and saved compliance reports so completed runs open immediately onto the results dashboard.
 - Dynamic multi-elevator sheet/column discovery from arbitrary customer Excel workbooks and KONE KTOC PDFs (`50 MB` upload cap per file, magic-byte validated).
 - Deterministic unit normalization and exact numeric equality checks (rejecting ranges, ambiguous aliases, and unverified units into `REVIEW_REQUIRED` / `NOT_COMPARABLE`).
@@ -93,7 +94,7 @@ KONE_Compliance_Tool/
 │   │           ├── comparison/      # MS2 classifier, actionSummaryBuilder, spec/elevator-table/floor-chart/coverage diff modules
 │   │           ├── workspace.store.ts / comparisonEngine.service.ts  # Service facades
 │   │           └── ...              # Mapping proposal, triage, workers & checklist export
-│   └── tests/                       # Node test suite (22 test files / 27 suites / 142 tests, incl. gadAdaptiveLayout.test.ts)
+│   └── tests/                       # Node test suite: npm test runs 24 files / 29 suites / 155 tests (gad*.test.ts, dwg*.test.ts, health.test.ts); 6 Branch A files excluded per DEC-021
 └── frontend/
     └── src/
         ├── App.tsx                  # Client routes: /, /gads, /gads/projects/:id, /ktoc-tds, /ktoc-tds/projects/:id
@@ -157,7 +158,7 @@ npm run setup
 # 4. Type-check and build both backend (tsc) and frontend (tsc -b && vite build)
 npm run build
 
-# 5. Run all backend automated tests (unit, Python worker & REST API integration)
+# 5. Run GAD + shared health automated tests ONLY (Branch A excluded per DEC-021)
 npm test
 
 # 6. Run offline accuracy benchmarking against an optional local eval corpus directory
@@ -171,9 +172,9 @@ npm run eval:corpus
 | Method & Path | Purpose |
 |---|---|
 | `GET /api/v1/health` | Service health check & correlation ID verification |
-| `POST /api/v1/compliance/compare` | **Branch A (Stateless):** Compare `tdsFile` (`.xlsx`/`.xls`) vs. `ktocFile` (`.pdf`) |
-| `GET/POST/DELETE /api/v1/compliance/projects` | **Branch A:** Create, list, fetch (`/:id`), or delete isolated KTOC–TDS workspaces |
-| `POST /api/v1/compliance/projects/:id/compare` | **Branch A:** Upload/reuse `tdsFile` & `ktocFile`, run comparison, and persist `report.json` |
+| `POST /api/v1/compliance/compare` | **Branch A *(Frozen / Dormant, `DEC-021`)*:** Excluded from active focus & testing |
+| `GET/POST/DELETE /api/v1/compliance/projects` | **Branch A *(Frozen / Dormant, `DEC-021`)*:** Excluded from active focus & testing |
+| `POST /api/v1/compliance/projects/:id/compare` | **Branch A *(Frozen / Dormant, `DEC-021`)*:** Excluded from active focus & testing |
 | `GET/POST/DELETE /api/v1/gads/projects` | **Branch B:** Create, list, fetch, or delete isolated GAD workspaces |
 | `POST /api/v1/gads/projects/:id/files` | Upload `slPdf` & `approvedPdf` compiled PDFs and run PyMuPDF inventory |
 | `PATCH /api/v1/gads/projects/:id/roster` | Update optional declared elevator count & G-sheet names (preserves PDFs/triage) |
@@ -212,6 +213,6 @@ npm run eval:corpus
 ## Verification Status
 
 - **`npm run build`:** Backend TypeScript (`tsc`) and Frontend (`tsc -b && vite build`, `75` modules) pass cleanly.
-- **`npm test`:** **`142 / 142` tests passing across `27 / 27` suites** in `22` test files (`fail 0`, `skipped 0`), covering Branch A (`TDS ↔ KTOC` stateless + workspaces) and hardened Branch B (`Compare GADs` V2, centralized rule pack `v1.1.0`, adaptive view-bag pipeline `gadAdaptiveLayout.test.ts`, `DEC-019` roster reconciliation/API & SSE progress streaming with `b160be7` review hardening, 4-way triage, tiled OCR, MS2 safety checks & generalization stress suite).
+- **`npm test`:** **`155 / 155` tests passing across `29 / 29` suites** in `24` test files (`fail 0`, `cancelled 0`, `skipped 0`, `todo 0`), covering **GAD comparison and shared health checks only** (`15` `gad*.test.ts`, `8` `dwg*.test.ts`, `1` `health.test.ts`). All `6` Branch A (`TDS ↔ KTOC`) test files are intentionally excluded per `DEC-021`.
 - **`npm run eval:corpus`:** Local corpus evaluation harness (`backend/scripts/evalCorpus.ts`) computes `FMR`, `Discrepancy Recall`, `Missing Rate`, `Verification Burden`, `Sheet Class Accuracy`, and runtime (exits `0` gracefully when no local `eval_corpus/` folder is present).
 - **Development Log:** See [`CHANGELOG.md`](CHANGELOG.md) for the complete chronological change history.

@@ -16,8 +16,24 @@ import {
 import { gadMs2DashboardStyles as baseStyles } from './GadMs2Dashboard.styles.js';
 import type { ProofViewerRequest } from './Ms2FindingCard.js';
 
+export type GadMs2ProjectLike = Pick<
+  GadProjectWorkspace,
+  | 'projectId'
+  | 'projectName'
+  | 'towerOrScope'
+  | 'referenceNo'
+  | 'stage'
+  | 'ms2Verdict'
+  | 'findingCounts'
+> & {
+  files?: {
+    slPdf?: GadProjectWorkspace['files']['slPdf'];
+    approvedPdf?: GadProjectWorkspace['files']['approvedPdf'];
+  };
+};
+
 export interface ActionSummaryViewProps {
-  project: GadProjectWorkspace;
+  project: GadMs2ProjectLike;
   results: GadProjectComparisonResult;
   actionSummary: GadProjectActionSummary;
   cacheVersion: string;
@@ -32,6 +48,8 @@ export interface ActionSummaryViewProps {
     }
   ) => Promise<void>;
   onOpenEmailModal: (initialOptions: ActionSummaryFilterOptions) => void;
+  getThumbnailUrl?: typeof getGadThumbnailUrl;
+  getOverlayUrl?: (slPageNumber: number, approvedPageNumber: number) => string;
 }
 
 const SUBSECTION_META: Array<{
@@ -84,6 +102,8 @@ export const ActionSummaryView: React.FC<ActionSummaryViewProps> = ({
   onOpenProofViewer,
   onVerifyRow,
   onOpenEmailModal,
+  getThumbnailUrl = getGadThumbnailUrl,
+  getOverlayUrl,
 }) => {
   const [includeMissing, setIncludeMissing] = useState<boolean>(true);
   const [includeVerification, setIncludeVerification] = useState<boolean>(false);
@@ -141,14 +161,14 @@ export const ActionSummaryView: React.FC<ActionSummaryViewProps> = ({
     const leftPane = item.slPageNumber
       ? {
           label: `Supply-Line ${item.slSheetCode ?? ''} (p.${item.slPageNumber})`,
-          src: getGadThumbnailUrl(
+          src: getThumbnailUrl(
             project.projectId,
             'sl',
             item.slPageNumber,
             cacheVersion,
             'hires'
           ),
-          altSrc: getGadThumbnailUrl(
+          altSrc: getThumbnailUrl(
             project.projectId,
             'sl',
             item.slPageNumber,
@@ -162,14 +182,14 @@ export const ActionSummaryView: React.FC<ActionSummaryViewProps> = ({
     const rightPane = item.approvedPageNumber
       ? {
           label: `Customer-Approved ${item.approvedSheetCode ?? ''} (p.${item.approvedPageNumber})`,
-          src: getGadThumbnailUrl(
+          src: getThumbnailUrl(
             project.projectId,
             'approved',
             item.approvedPageNumber,
             cacheVersion,
             'hires'
           ),
-          altSrc: getGadThumbnailUrl(
+          altSrc: getThumbnailUrl(
             project.projectId,
             'approved',
             item.approvedPageNumber,
@@ -182,12 +202,21 @@ export const ActionSummaryView: React.FC<ActionSummaryViewProps> = ({
 
     if (!leftPane && !rightPane) return;
 
+    const overlayPane =
+      item.slPageNumber !== null && item.approvedPageNumber !== null && getOverlayUrl
+        ? {
+            label: 'CAD Diff Overlay',
+            src: getOverlayUrl(item.slPageNumber, item.approvedPageNumber),
+          }
+        : null;
+
     const liftLabel = item.elevatorId === 'PROJECT_WIDE' ? 'Project-Wide' : item.elevatorId;
     onOpenProofViewer({
       title: `${liftLabel} — ${item.parameterLabel}`,
       subtitle: `SL: ${item.slValue ?? '—'} vs Approved: ${item.approvedValue ?? '—'}`,
       leftPane,
       rightPane,
+      overlayPane,
       initialFocusPane: leftPane && rightPane ? 'split' : leftPane ? 'left' : 'right',
     });
   };

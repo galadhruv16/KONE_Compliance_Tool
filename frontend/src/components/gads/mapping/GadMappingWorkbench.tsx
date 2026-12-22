@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import type { getGadThumbnailUrl } from '../../../services/gadApi.js';
 import type {
   GadElevatorMappingEntry,
   GadPageDiscovery,
@@ -28,6 +29,7 @@ export interface GadMappingWorkbenchProps {
     sheetPairs: GadSheetPairMapping[],
     lock: boolean
   ) => void;
+  getThumbnailUrl?: typeof getGadThumbnailUrl;
 }
 
 type PairFilterMode = 'ALL' | 'PAIRED' | 'UNMATCHED' | 'SPECIAL_LINKS';
@@ -41,6 +43,7 @@ export const GadMappingWorkbench: React.FC<GadMappingWorkbenchProps> = ({
   onPreviewPage,
   onPropose,
   onSave,
+  getThumbnailUrl,
 }) => {
   const [draftElevators, setDraftElevators] = useState<GadElevatorMappingEntry[]>(
     mapping.elevators
@@ -359,6 +362,7 @@ export const GadMappingWorkbench: React.FC<GadMappingWorkbenchProps> = ({
                 onLinkPage={handleLinkPage}
                 onUnlinkPage={handleUnlinkPage}
                 onPreviewPage={onPreviewPage}
+                getThumbnailUrl={getThumbnailUrl}
               />
             ))
           )}

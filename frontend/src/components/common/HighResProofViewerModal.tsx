@@ -8,12 +8,21 @@ export interface ProofPaneSource {
   altLabel?: string;
 }
 
+export interface ProofOverlayPaneSource {
+  label: string;
+  src: string;
+  legendText?: string;
+}
+
+type ProofViewMode = 'split' | 'left' | 'right' | 'overlay';
+
 interface HighResProofViewerModalProps {
   title: string;
   subtitle?: string;
   leftPane?: ProofPaneSource | null;
   rightPane?: ProofPaneSource | null;
-  initialFocusPane?: 'split' | 'left' | 'right';
+  overlayPane?: ProofOverlayPaneSource | null;
+  initialFocusPane?: ProofViewMode;
   onClose: () => void;
 }
 
@@ -24,30 +33,43 @@ export const HighResProofViewerModal: React.FC<HighResProofViewerModalProps> = (
   subtitle,
   leftPane,
   rightPane,
+  overlayPane = null,
   initialFocusPane = 'split',
   onClose,
 }) => {
   const hasBothPanes = Boolean(leftPane && rightPane);
-  const resolvedDefaultMode: 'split' | 'left' | 'right' = hasBothPanes
-    ? initialFocusPane
-    : leftPane
-      ? 'left'
-      : 'right';
+  const hasOverlayPane = Boolean(overlayPane?.src);
+  const resolvedDefaultMode: ProofViewMode =
+    initialFocusPane === 'overlay' && hasOverlayPane
+      ? 'overlay'
+      : hasBothPanes
+        ? initialFocusPane === 'overlay'
+          ? 'split'
+          : initialFocusPane
+        : leftPane
+          ? 'left'
+          : rightPane
+            ? 'right'
+            : hasOverlayPane
+              ? 'overlay'
+              : 'split';
 
-  const [viewMode, setViewMode] = useState<'split' | 'left' | 'right'>(resolvedDefaultMode);
+  const [viewMode, setViewMode] = useState<ProofViewMode>(resolvedDefaultMode);
   const [zoomPct, setZoomPct] = useState<number>(100);
   const [syncPan, setSyncPan] = useState<boolean>(true);
   const [useAltSource, setUseAltSource] = useState<boolean>(false);
   const [loadingLeft, setLoadingLeft] = useState<boolean>(Boolean(leftPane));
   const [loadingRight, setLoadingRight] = useState<boolean>(Boolean(rightPane));
+  const [loadingOverlay, setLoadingOverlay] = useState<boolean>(hasOverlayPane);
 
   const leftScrollRef = useRef<HTMLDivElement | null>(null);
   const rightScrollRef = useRef<HTMLDivElement | null>(null);
+  const overlayScrollRef = useRef<HTMLDivElement | null>(null);
   const zoomPctRef = useRef<number>(zoomPct);
   zoomPctRef.current = zoomPct;
   const syncingRef = useRef<boolean>(false);
   const dragRef = useRef<{
-    pane: 'left' | 'right';
+    pane: 'left' | 'right' | 'overlay';
     startX: number;
     startY: number;
     scrollLeft: number;
@@ -73,6 +95,7 @@ export const HighResProofViewerModal: React.FC<HighResProofViewerModalProps> = (
 
     const leftRatio = captureRatio(leftEl);
     const rightRatio = captureRatio(rightEl);
+    const overlayRatio = captureRatio(overlayScrollRef.current);
     setZoomPct(clamped);
 
     requestAnimationFrame(() => {
@@ -88,6 +111,7 @@ export const HighResProofViewerModal: React.FC<HighResProofViewerModalProps> = (
       };
       restoreRatio(leftScrollRef.current, leftRatio);
       restoreRatio(rightScrollRef.current, rightRatio);
+      restoreRatio(overlayScrollRef.current, overlayRatio);
     });
   }, []);
 
@@ -132,7 +156,10 @@ export const HighResProofViewerModal: React.FC<HighResProofViewerModalProps> = (
     [syncPan]
   );
 
-  const handleMouseDown = (pane: 'left' | 'right', e: React.MouseEvent<HTMLDivElement>) => {
+  const handleMouseDown = (
+    pane: 'left' | 'right' | 'overlay',
+    e: React.MouseEvent<HTMLDivElement>
+  ) => {
     if (zoomPct <= 100) {
       applyZoomKeepingCenter(200);
       return;
@@ -150,13 +177,20 @@ export const HighResProofViewerModal: React.FC<HighResProofViewerModalProps> = (
   const handleMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
     const drag = dragRef.current;
     if (!drag) return;
-    const el = drag.pane === 'left' ? leftScrollRef.current : rightScrollRef.current;
+    const el =
+      drag.pane === 'left'
+        ? leftScrollRef.current
+        : drag.pane === 'right'
+          ? rightScrollRef.current
+          : overlayScrollRef.current;
     if (!el) return;
     const dx = e.clientX - drag.startX;
     const dy = e.clientY - drag.startY;
     el.scrollLeft = drag.scrollLeft - dx;
     el.scrollTop = drag.scrollTop - dy;
-    mirrorScroll(drag.pane);
+    if (drag.pane === 'left' || drag.pane === 'right') {
+      mirrorScroll(drag.pane);
+    }
   };
 
   const stopDragging = () => {
@@ -171,7 +205,7 @@ export const HighResProofViewerModal: React.FC<HighResProofViewerModalProps> = (
         applyZoomKeepingCenter(zoomPctRef.current + step);
       }
     };
-    const els = [leftScrollRef.current, rightScrollRef.current].filter(
+    const els = [leftScrollRef.current, rightScrollRef.current, overlayScrollRef.current].filter(
       (el): el is HTMLDivElement => Boolean(el)
     );
     for (const el of els) {
@@ -281,38 +315,78 @@ export const HighResProofViewerModal: React.FC<HighResProofViewerModalProps> = (
           </div>
 
           <div style={styles.toolbar}>
-            {hasBothPanes && (
+            {(hasBothPanes || hasOverlayPane) && (
               <div style={styles.groupBox}>
-                <button
-                  type="button"
-                  onClick={() => setViewMode('split')}
-                  style={{
-                    ...styles.toolBtn,
-                    ...(viewMode === 'split' ? styles.toolBtnActive : {}),
-                  }}
-                >
-                  Side-by-Side
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setViewMode('left')}
-                  style={{
-                    ...styles.toolBtn,
-                    ...(viewMode === 'left' ? styles.toolBtnActive : {}),
-                  }}
-                >
-                  SL Only
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setViewMode('right')}
-                  style={{
-                    ...styles.toolBtn,
-                    ...(viewMode === 'right' ? styles.toolBtnActive : {}),
-                  }}
-                >
-                  Approved Only
-                </button>
+                {hasBothPanes && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => setViewMode('split')}
+                      style={{
+                        ...styles.toolBtn,
+                        ...(viewMode === 'split' ? styles.toolBtnActive : {}),
+                      }}
+                    >
+                      Side-by-Side
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setViewMode('left')}
+                      style={{
+                        ...styles.toolBtn,
+                        ...(viewMode === 'left' ? styles.toolBtnActive : {}),
+                      }}
+                    >
+                      SL Only
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setViewMode('right')}
+                      style={{
+                        ...styles.toolBtn,
+                        ...(viewMode === 'right' ? styles.toolBtnActive : {}),
+                      }}
+                    >
+                      Approved Only
+                    </button>
+                  </>
+                )}
+                {!hasBothPanes && leftPane && (
+                  <button
+                    type="button"
+                    onClick={() => setViewMode('left')}
+                    style={{
+                      ...styles.toolBtn,
+                      ...(viewMode === 'left' ? styles.toolBtnActive : {}),
+                    }}
+                  >
+                    SL Only
+                  </button>
+                )}
+                {!hasBothPanes && rightPane && (
+                  <button
+                    type="button"
+                    onClick={() => setViewMode('right')}
+                    style={{
+                      ...styles.toolBtn,
+                      ...(viewMode === 'right' ? styles.toolBtnActive : {}),
+                    }}
+                  >
+                    Approved Only
+                  </button>
+                )}
+                {hasOverlayPane && (
+                  <button
+                    type="button"
+                    onClick={() => setViewMode('overlay')}
+                    style={{
+                      ...styles.toolBtn,
+                      ...(viewMode === 'overlay' ? styles.toolBtnActive : {}),
+                    }}
+                  >
+                    CAD Diff Overlay
+                  </button>
+                )}
               </div>
             )}
 
@@ -397,6 +471,83 @@ export const HighResProofViewerModal: React.FC<HighResProofViewerModalProps> = (
             rightPane &&
             activeRightSrc &&
             renderPane('right', rightPane, activeRightSrc, loadingRight, setLoadingRight)}
+
+          {viewMode === 'overlay' && overlayPane && (
+            <div style={styles.paneShell}>
+              <div style={styles.paneHeader}>
+                <span style={styles.paneLabel}>{overlayPane.label}</span>
+                {loadingOverlay && (
+                  <span style={styles.loadingPill}>Rendering CAD Diff Overlay…</span>
+                )}
+              </div>
+              <div
+                style={{
+                  position: 'relative',
+                  flex: 1,
+                  minHeight: 0,
+                  display: 'flex',
+                  flexDirection: 'column',
+                }}
+              >
+                <div
+                  style={{
+                    position: 'absolute',
+                    top: '10px',
+                    left: '10px',
+                    zIndex: 2,
+                    pointerEvents: 'none',
+                    padding: '4px 10px',
+                    borderRadius: '999px',
+                    backgroundColor: 'rgba(255, 255, 255, 0.92)',
+                    border: '1px solid #CBD5E1',
+                    boxShadow: '0 2px 6px rgba(15, 23, 42, 0.12)',
+                    fontSize: '11px',
+                    fontWeight: 700,
+                    color: '#1E293B',
+                  }}
+                >
+                  {overlayPane.legendText ??
+                    'Gray: Unchanged · Red: SL Only · Blue: Approved Only'}
+                </div>
+                <div
+                  ref={overlayScrollRef}
+                  style={{
+                    ...styles.viewport,
+                    cursor: zoomPct > 100 ? 'grab' : 'zoom-in',
+                  }}
+                  onMouseDown={(e) => handleMouseDown('overlay', e)}
+                  onMouseMove={handleMouseMove}
+                  onMouseUp={stopDragging}
+                  onMouseLeave={stopDragging}
+                  title={
+                    zoomPct > 100
+                      ? 'Drag to pan • Mouse wheel to zoom'
+                      : 'Click or scroll to zoom to high resolution'
+                  }
+                >
+                  <img
+                    src={overlayPane.src}
+                    alt={overlayPane.label}
+                    draggable={false}
+                    onLoad={() => setLoadingOverlay(false)}
+                    onError={() => setLoadingOverlay(false)}
+                    style={
+                      zoomPct === 100
+                        ? styles.imgFit
+                        : {
+                            width: `${zoomPct}%`,
+                            height: 'auto',
+                            maxWidth: 'none',
+                            maxHeight: 'none',
+                            display: 'block',
+                            userSelect: 'none',
+                          }
+                    }
+                  />
+                </div>
+              </div>
+            </div>
+          )}
         </div>
 
         <div style={styles.hintFooter}>

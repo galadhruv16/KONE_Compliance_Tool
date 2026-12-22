@@ -2,6 +2,10 @@
 
 **Mandatory instructions for all AI coding agents and contributors working in this repository.**
 
+> **ACTIVE FOCUS — GAD COMPARISON ONLY (`DEC-021`, 2026-12-22):**
+> Branch A (`TDS ↔ KTOC`, `/ktoc-tds`, `/api/v1/compliance/*`, `backend/src/engine/`, `backend/src/parsers/`, `backend/src/services/compliance/`, `backend/src/services/groq/`, `backend/src/controllers/compliance*.ts`, `backend/src/routes/compliance.routes.ts`, Branch A frontend pages/services, `backend/ktoc_workspaces/`, and the 6 Branch A test files) is **FROZEN / DORMANT**.
+> Leave it in the codebase untouched. **NEVER read, analyze, audit, edit, test, include in `npm test`, or spend time verifying Branch A** until the user explicitly brings it back into focus. Entire active focus is **GAD Comparison** (`/gads` PDF and `/dwg-gads` DWG/DXF).
+
 ---
 
 ## 1. Mandatory Pre-Work: Read Documentation First
@@ -16,7 +20,7 @@ Before inspecting, modifying, or designing any feature, you **MUST** read the wo
    - `Docs/SYSTEM_DESIGN.md` — Modular monolith architecture, Node + Python worker topology, and data models.
    - `Docs/API_DESIGN.md` — REST `/api/v1` endpoint contracts, error schemas, and query variants.
    - `Docs/DOMAIN_RULES.md` — Parameter normalization, unit conversions, drawing hierarchy (`G`/`I`/`A`/`B`/`M`/`S`/`L`/Floor-Chart), and MS2 gate semantics.
-   - `Docs/DECISIONS.md` — Architecture Decision Records (`DEC-001` through `DEC-019`).
+   - `Docs/DECISIONS.md` — Architecture Decision Records (`DEC-001` through `DEC-021`; `DEC-020` reserved for `DWG_GAD_PIPELINE_PLAN.md` `TASK-12`).
    - `Docs/GUIDED_WIZARD_ROSTER_PROGRESS_PLAN.md` — Completed step-by-step plan (`Phase W1`–`Phase W7`, `DEC-019`) for the 6-page guided GAD wizard, declared elevator roster verification, and real-time progress streaming.
    - `Docs/IMPLEMENTATION_PLAN.md` — Completed phases (`1`–`8` & Dynamic V2 `8B` -> `Docs/DYNAMIC_GAD_V2_PLAN.md`), and deferred Branch C (`Phase 9`).
    - `Docs/DYNAMIC_GAD_V2_PLAN.md` — Completed step-by-step plan (`Phase V2.1`–`Phase V2.6`, `DEC-014`) for zero-hardcoding dynamic GAD extraction, position-independent equipment counts, and visual comment previews.
@@ -28,11 +32,11 @@ Before inspecting, modifying, or designing any feature, you **MUST** read the wo
 
 ## 2. Project Architecture & Implemented Workflows
 
-This repository is a strictly local/offline modular monolith supporting two active workflows (`DEC-012`):
+This repository is a strictly local/offline modular monolith whose **active focus is exclusively GAD Comparison (`DEC-021`)**:
 
-- **Branch A — Compare KTOC Document with TDS (`/ktoc-tds`, Isolated Workspaces per `DEC-017` + Stateless `/compare`):**
-  - Compares a Customer Excel TDS (`.xlsx`/`.xls`) against a KONE ERP KTOC PDF (`.pdf`) inside isolated local project workspaces at `backend/ktoc_workspaces/<projectId>/` (`GET/POST/DELETE /api/v1/compliance/projects`, `POST /api/v1/compliance/projects/:id/compare`), while preserving stateless `POST /api/v1/compliance/compare` for backward compatibility.
-  - Uses deterministic parameter mapping, unit conversion, exact normalized numeric equality, offline elevator alias resolution (`MockGroqProvider`), and persisted report dashboards.
+- **Branch A — Compare KTOC Document with TDS (`/ktoc-tds`) — FROZEN / DORMANT (`DEC-021`):**
+  - Retained in the codebase untouched for potential future reactivation.
+  - **NEVER read, analyze, audit, refactor, test, or verify Branch A** (including `backend/src/engine/`, `backend/src/parsers/`, `backend/src/services/compliance/`, `backend/src/services/groq/`, `backend/src/controllers/compliance*.ts`, `backend/src/routes/compliance.routes.ts`, Branch A frontend pages/services, `backend/ktoc_workspaces/`, and the 6 Branch A test files) until the user explicitly brings it back into focus.
 - **Branch B — Compare GADs (`/gads`, Isolated Project Workspaces per `DEC-012`):**
   - Compares two compiled multi-page PDFs (Supply-Line VariPDM PDF vs. Customer-Approved red-pen/scanned PDF) stored inside isolated per-project folders at `backend/workspaces/<projectId>/`.
   - **Pipeline stages:**
@@ -65,7 +69,7 @@ npm start            # Auto-provisions setup if needed, builds, and launches bac
 npm run dev          # Starts backend + Vite dev frontend concurrently
 npm run setup        # Installs npm dependencies + provisions backend/python/.venv + caches English RapidOCR ONNX model
 npm run build        # Type-checks and builds backend (tsc) and frontend (tsc -b && vite build)
-npm test             # Runs backend automated tests (22 test files / 27 suites / 142 tests)
+npm test             # Runs GAD + shared health tests ONLY (24 files / 29 suites / 155 tests; excludes Branch A per DEC-021)
 npm run eval:corpus  # Benchmarks offline accuracy/metrics against eval_corpus/ (or --corpus <dir>)
 ```
 
@@ -74,12 +78,12 @@ npm run eval:corpus  # Benchmarks offline accuracy/metrics against eval_corpus/ 
 ## 4. Strict Project Rules & Guardrails
 
 ### A. Protect Live Project State & User Work (CRITICAL)
-1. **Never touch `backend/workspaces/` data:** Existing workspace folders contain live engineering uploads, verified `mapping.json`, crops, and review sign-offs. Never delete, clear, overwrite, or run destructive API calls (`DELETE /projects/:id`, unrequested re-uploads) against existing user workspaces during development.
+1. **Never touch workspace data:** Existing `backend/workspaces/` (and `backend/dwg_workspaces/` if present) folders contain live engineering uploads, verified `mapping.json`, crops, and review sign-offs. Never delete, clear, overwrite, or run destructive API calls (`DELETE /projects/:id`, unrequested re-uploads) against existing user workspaces during development. Leave dormant `backend/ktoc_workspaces/` completely untouched.
 2. **Preserve running processes & local `.env`:** Leave `backend/.env`, `frontend/.env`, and any active user `npm start` processes intact unless explicitly asked to restart/reconfigure them.
 3. **No destructive Git commands:** Never run `git reset --hard`, `git clean -fdx`, `git checkout --`, or revert uncommitted user work without explicit approval. Always check `git status -s` first.
 
 ### B. Privacy, Offline Execution & Git Exclusions (Non-Negotiable)
-1. **Strictly Offline Production (`DEC-009`):** Never add cloud LLM/OCR SDKs (`groq-sdk`, Gemini, OpenAI, Anthropic, external OCR) or outbound network calls on confidential documents. Default execution must stay `OFFLINE_STRICT=true` (`OfflineRapidOcrVisionReader`, offline `MockGroqProvider`).
+1. **Strictly Offline Production (`DEC-009`):** Never add cloud LLM/OCR SDKs (`groq-sdk`, Gemini, OpenAI, Anthropic, external OCR) or outbound network calls on confidential documents. Default execution must stay `OFFLINE_STRICT=true` (`OfflineRapidOcrVisionReader`).
 2. **Never Track Private Docs, Uploads, Workspaces, or Secrets in Git:**
    - The following must **ALWAYS** remain gitignored and excluded from Git commits/pushes:
      - `Docs/` and `docs/` (private documentation, reference PDFs/PPTX)
@@ -93,15 +97,16 @@ npm run eval:corpus  # Benchmarks offline accuracy/metrics against eval_corpus/ 
 1. **Fail-Loudly Rule (`DEC-011`):** Never convert ambiguous mappings, failed OCR, or low-confidence handwriting into `MATCH`, `LOCAL_CONSTRUCTION_ONLY`, or `MS2_CLEAR`. Route uncertainty to `REVIEW_REQUIRED` / `REQUIRES_ENGINEERING_REVIEW`.
 2. **Exact Numeric & Scoped Comparisons:** Never use loose tolerance/fuzzy matches where exact normalized values are required; in Branch B, keep Layer 1 spec comparisons scoped per mapped sheet pair rather than cross-comparing unrelated sheets.
 3. **Never Bypass Errors or Hardcode Project Rules:** Never hardcode lift prefixes (`C-`, `PE`, `TE`), dates, or dimensions, and never silently swallow errors (`catch` blocks must handle or surface structured errors).
-4. **Cross-Branch Isolation (`DEC-012`):** Never let Branch B changes break Branch A (`POST /api/v1/compliance/compare` or `/ktoc-tds`).
+4. **Branch A Freeze & Zero-Analysis Rule (`DEC-021`):** Branch A (`TDS ↔ KTOC`, `/ktoc-tds`, `/api/v1/compliance/*`, and its 6 test files) is frozen/dormant. Never read, analyze, edit, test, include in `npm test`, or spend time verifying Branch A until the user explicitly brings it back into focus.
 
 ---
 
 ## 5. Required Change Discipline & Verification
 
-1. **Plan & Reuse First:** Check existing services (`backend/src/services/gads/`, `backend/python/pdf_utils.py`, `compliance.engine.ts`) before writing new helpers. Keep responsibilities cleanly separated (`routes` -> `controllers` -> `services`/`engine`/`python`).
-2. **Test Honestly Before Claiming Completion:**
-   - Run `npm run build` and `npm test` after making changes. Never skip, weaken, or delete tests to hide regressions.
+1. **Plan & Reuse First:** Check existing GAD services (`backend/src/services/gads/`, `backend/src/services/dwg/`, `backend/python/pdf_utils.py`, `backend/python/dwg/`) before writing new helpers. Keep responsibilities cleanly separated (`routes` -> `controllers` -> `services`/`python`). Do **not** inspect or analyze dormant Branch A (`DEC-021`).
+2. **Test Honestly Before Claiming Completion (GAD Only per `DEC-021`):**
+   - Run `npm run build` and `npm test` after making changes. `npm test` runs strictly `tests/gad*.test.ts tests/dwg*.test.ts tests/health.test.ts` — name new GAD tests `gad*.test.ts` or `dwg*.test.ts` so they are picked up automatically.
+   - **Never** run `node --test tests/**/*.test.ts` or execute any of the 6 excluded Branch A test files (`compliance.engine.test.ts`, `compliance.routes.test.ts`, `complianceWorkspaces.test.ts`, `excel.parser.test.ts`, `groq.service.test.ts`, `pdf.parser.test.ts`). Never skip, weaken, or delete active GAD tests to hide regressions.
    - Only report test counts, endpoints, symbols, or verification results you directly observed after your final edit.
 3. **Update Changelog & Docs After Verified Changes:**
    - Record every completed feature, bug fix, refactor, or dependency/config change in [`CHANGELOG.md`](CHANGELOG.md).
