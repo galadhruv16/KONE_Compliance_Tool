@@ -8,9 +8,12 @@ import numpy as np
 from extractors.tokens import (
     SpatialToken,
     cluster_1d_centers,
+    has_cell_ink,
     ocr_bgr_to_tokens,
+    ocr_flags,
     recrop_verify_token,
     render_crop_bgr,
+    strip_table_gridlines,
 )
 from pdf_utils import expand_lift_token_or_range
 
@@ -79,6 +82,134 @@ def _find_floor_no_headers(tokens: List[SpatialToken]) -> List[SpatialToken]:
     return sorted(anchors, key=lambda t: t.cx)
 
 
+_SERVICE_SIDE_CHAR_MAP = str.maketrans(
+    {
+        "\u00d7": "X",  # × multiplication sign (frequently emitted by PP-OCRv5 for thin CAD 'X')
+        "\u2715": "X",  # ✕ multiplication x
+        "\u2716": "X",  # ✖ heavy multiplication x
+        "\u2573": "X",  # ╳ box drawings light diagonal cross
+        "\u03a7": "X",  # Χ Greek capital Chi
+        "\u03c7": "X",  # χ Greek small chi
+        "\u0425": "X",  # Х Cyrillic capital Ha
+        "\u0445": "X",  # х Cyrillic small ha
+        "\u2013": "-",  # – en dash
+        "\u2014": "-",  # — em dash
+        "\u2212": "-",  # − minus sign
+    }
+)
+
+
+def normalize_service_side_token(raw: Optional[str]) -> Optional[str]:
+    """Normalize a Floor Chart Service Floor A/C cell token to canonical {X, N, M, E, -}."""
+    if not raw:
+        return None
+    cleaned = raw.strip().translate(_SERVICE_SIDE_CHAR_MAP).upper()
+    if cleaned in {"X", "N", "M", "E", "-"}:
+        return cleaned
+    return None
+
+
+def _crop_tight_glyph(
+    clean_bgr: np.ndarray, ink_thresh: int = 200, pad_px: int = 12
+) -> np.ndarray:
+    """Tightly crop around dark ink inside a gridline-stripped cell and add uniform white padding."""
+    gray = cv2.cvtColor(clean_bgr, cv2.COLOR_BGR2GRAY) if clean_bgr.ndim == 3 else clean_bgr
+    ys, xs = np.where(gray < ink_thresh)
+    if len(xs) == 0:
+        return clean_bgr
+    y0, y1 = int(ys.min()), int(ys.max()) + 1
+    x0, x1 = int(xs.min()), int(xs.max()) + 1
+    patch = clean_bgr[y0:y1, x0:x1]
+    return cv2.copyMakeBorder(
+        patch, pad_px, pad_px, pad_px, pad_px, cv2.BORDER_CONSTANT, value=(255, 255, 255)
+    )
+
+
+def recover_missing_service_side_cells(
+    page: fitz.Page,
+    fc: Dict[str, Any],
+    unique_rows: List[SpatialToken],
+    col_a_x: Optional[float],
+    col_c_x: Optional[float],
+    col_floor_no_x: float,
+    col_mark_x: float,
+    median_dy: float,
+    rotation_deg: int,
+    skew_deg: float,
+    ocr_engine: Any,
+) -> None:
+    """
+    Recover isolated missing Side A / Side C cells on OCR-extracted floor charts using
+    gridline stripping + tight glyph cropping + recognizer-only RapidOCR (use_det=False).
+    Never inspects an omitted opening column (col_a_x is None or col_c_x is None).
+    """
+    stops: List[Dict[str, Any]] = fc.get("stops") or []
+    if ocr_engine is None or not stops or len(stops) != len(unique_rows):
+        return
+
+    columns: List[Tuple[str, str, float]] = []
+    if col_a_x is not None:
+        columns.append(("serviceSideA", "sideAVerification", col_a_x))
+    if col_c_x is not None:
+        columns.append(("serviceSideC", "sideCVerification", col_c_x))
+    if not columns:
+        return
+
+    if col_a_x is not None and col_c_x is not None:
+        col_gap = abs(col_c_x - col_a_x)
+        half_w = min(0.012, max(0.0045, col_gap * 0.42))
+    else:
+        span = max(0.012, col_mark_x - col_floor_no_x)
+        half_w = min(0.014, max(0.005, span * 0.25))
+    half_h = min(0.010, max(0.0035, median_dy * 0.42))
+
+    recovers = 0
+    max_recovers = 30
+    for idx, stop in enumerate(stops):
+        row_y = unique_rows[idx].cy
+        for field_key, ver_key, cx in columns:
+            if stop.get(field_key) is not None:
+                continue
+            if recovers >= max_recovers:
+                stop[ver_key] = "NEEDS_VERIFICATION"
+                continue
+            recovers += 1
+            cell_box = (
+                max(0.0, cx - half_w),
+                max(0.0, row_y - half_h),
+                min(1.0, cx + half_w),
+                min(1.0, row_y + half_h),
+            )
+            cell_bgr = render_crop_bgr(
+                page, cell_box, rotation_deg, skew_deg, scale=5.0, max_side=400
+            )
+            clean_bgr, _ = strip_table_gridlines(cell_bgr)
+            if not has_cell_ink(clean_bgr, min_ratio=0.002):
+                continue
+            tight_bgr = _crop_tight_glyph(clean_bgr, ink_thresh=200, pad_px=12)
+            try:
+                with ocr_flags(ocr_engine, use_det=False, use_cls=False, use_rec=True):
+                    rec_out = ocr_engine(tight_bgr, use_det=False, use_cls=False, use_rec=True)
+            except Exception:
+                stop[ver_key] = "NEEDS_VERIFICATION"
+                continue
+            txts = getattr(rec_out, "txts", None)
+            scores = getattr(rec_out, "scores", None)
+            norm_val = normalize_service_side_token(str(txts[0])) if txts else None
+            score = (
+                float(scores[0])
+                if scores is not None and len(scores) > 0 and scores[0] is not None
+                else 0.0
+            )
+            if norm_val is not None and score >= 0.85:
+                stop[field_key] = norm_val
+            elif norm_val is not None and score >= 0.55:
+                stop[field_key] = norm_val
+                stop[ver_key] = "NEEDS_VERIFICATION"
+            else:
+                stop[ver_key] = "NEEDS_VERIFICATION"
+
+
 def verify_floor_chart_outliers(
     page: fitz.Page,
     fc: Dict[str, Any],
@@ -87,28 +218,54 @@ def verify_floor_chart_outliers(
     rotation_deg: int,
     skew_deg: float,
     ocr_engine: Any,
+    median_dy: Optional[float] = None,
 ) -> None:
     """
     Re-crop and verify anomalous or missing interfloor distances (e.g. 1993mm when median=3050mm)
-    at 4.5x DPI + CLAHE, then recompute cumulativeLevelMm & travelSumMm.
+    at 4.5x DPI + CLAHE with strict target-row Y-proximity filtering, then recompute
+    cumulativeLevelMm & travelSumMm.
     """
     stops: List[Dict[str, Any]] = fc.get("stops") or []
     if not stops or len(stops) != len(unique_rows):
         return
 
+    if median_dy is None:
+        dys = sorted(
+            abs(unique_rows[i + 1].cy - unique_rows[i].cy)
+            for i in range(len(unique_rows) - 1)
+            if abs(unique_rows[i + 1].cy - unique_rows[i].cy) > 1e-4
+        )
+        median_dy = max(0.005, min(0.08, dys[len(dys) // 2])) if dys else 0.012
+
+    floor_nos = [int(s["floorNo"]) for s in stops if s.get("floorNo") is not None]
+    max_floor_no = max(floor_nos) if floor_nos else None
+
+    def _is_top_blank_stop(i: int, st: Dict[str, Any]) -> bool:
+        if st.get("floorDistanceMm") is not None:
+            return False
+        if max_floor_no is not None and st.get("floorNo") == max_floor_no:
+            return True
+        return i == 0
+
     typical_vals = sorted(
         int(s["floorDistanceMm"])
-        for s in stops[1:]
-        if s.get("floorDistanceMm") is not None and 1500 <= int(s["floorDistanceMm"]) <= 9000
+        for i, s in enumerate(stops)
+        if not _is_top_blank_stop(i, s)
+        and s.get("floorDistanceMm") is not None
+        and 1500 <= int(s["floorDistanceMm"]) <= 9000
     )
     median_h = typical_vals[len(typical_vals) // 2] if typical_vals else 3050
     abs_devs = sorted(abs(v - median_h) for v in typical_vals)
     mad = abs_devs[len(abs_devs) // 2] if abs_devs else 0
     outlier_tol = max(1200, int(round(4.0 * mad)))
 
+    crop_half_h = max(0.010, min(0.018, 1.4 * median_dy))
+    crop_pad = max(0.004, min(0.008, 0.5 * median_dy))
+    y_tol = max(0.004, min(0.022, 0.45 * median_dy))
+
     recrops = 0
     for idx, stop in enumerate(stops):
-        if idx == 0:
+        if _is_top_blank_stop(idx, stop):
             continue
         cur = stop.get("floorDistanceMm")
         cur_int = int(cur) if cur is not None else None
@@ -123,24 +280,71 @@ def verify_floor_chart_outliers(
 
         row_y = unique_rows[idx].cy
         resolved_cleanly = False
-        if recrops < 6:
+        if recrops < 20:
             recrops += 1
             cell_box = (
                 max(0.0, dist_x - 0.025),
-                max(0.0, row_y - 0.012),
+                max(0.0, row_y - crop_half_h),
                 min(1.0, dist_x + 0.055),
-                min(1.0, row_y + 0.012),
+                min(1.0, row_y + crop_half_h),
             )
             toks = recrop_verify_token(
-                page, cell_box, rotation_deg, skew_deg, ocr_engine, try_vertical=False, pad=0.008
+                page,
+                cell_box,
+                rotation_deg,
+                skew_deg,
+                ocr_engine,
+                try_vertical=False,
+                pad=crop_pad,
             )
             cands = [
-                (int(t.text.strip()), float(getattr(t, "confidence", 0.0)))
+                (
+                    int(t.text.strip()),
+                    float(getattr(t, "confidence", 0.0)),
+                    abs(t.cy - row_y),
+                )
                 for t in toks
-                if re.fullmatch(r"\d{4,5}", t.text.strip()) and 1500 <= int(t.text.strip()) <= 15000
+                if re.fullmatch(r"\d{4,5}", t.text.strip())
+                and 1500 <= int(t.text.strip()) <= 15000
+                and abs(t.cy - row_y) <= y_tol
             ]
+            if not cands and ocr_engine is not None:
+                tight_h = min(0.010, max(0.0035, 0.44 * median_dy))
+                tight_box = (
+                    max(0.0, dist_x - 0.022),
+                    max(0.0, row_y - tight_h),
+                    min(1.0, dist_x + 0.045),
+                    min(1.0, row_y + tight_h),
+                )
+                fb_bgr = render_crop_bgr(
+                    page, tight_box, rotation_deg, skew_deg, scale=5.0, max_side=500
+                )
+                fb_clean, _ = strip_table_gridlines(fb_bgr)
+                if has_cell_ink(fb_clean, min_ratio=0.002):
+                    fb_tight = _crop_tight_glyph(fb_clean, ink_thresh=200, pad_px=12)
+                    try:
+                        with ocr_flags(ocr_engine, use_det=False, use_cls=False, use_rec=True):
+                            fb_out = ocr_engine(
+                                fb_tight, use_det=False, use_cls=False, use_rec=True
+                            )
+                        fb_txts = getattr(fb_out, "txts", None)
+                        fb_scores = getattr(fb_out, "scores", None)
+                        if fb_txts and re.fullmatch(r"\d{4,5}", str(fb_txts[0]).strip()):
+                            fb_val = int(str(fb_txts[0]).strip())
+                            fb_score = (
+                                float(fb_scores[0])
+                                if fb_scores is not None
+                                and len(fb_scores) > 0
+                                and fb_scores[0] is not None
+                                else 0.0
+                            )
+                            if 1500 <= fb_val <= 15000:
+                                cands.append((fb_val, fb_score, 0.0))
+                    except Exception:
+                        pass
+
             if cands:
-                best_val, best_score = max(cands, key=lambda x: x[1])
+                best_val, best_score, _ = max(cands, key=lambda x: x[1])
                 stop["floorDistanceMm"] = best_val
                 cur_int = best_val
                 if best_score >= 0.90 and (cur is None or best_val == int(cur)):
@@ -149,8 +353,14 @@ def verify_floor_chart_outliers(
         if not resolved_cleanly or cur_int is None or cur_int < 1800 or cur_int > 15000:
             stop["distanceVerification"] = "NEEDS_VERIFICATION"
 
+    is_ascending = (
+        len(stops) >= 2
+        and stops[0].get("floorNo") is not None
+        and stops[-1].get("floorNo") is not None
+        and int(stops[0]["floorNo"]) < int(stops[-1]["floorNo"])
+    )
     running_mm = 0
-    for stop in reversed(stops):
+    for stop in (stops if is_ascending else reversed(stops)):
         if stop["floorDistanceMm"] is not None:
             stop["cumulativeLevelMm"] = running_mm
             running_mm += stop["floorDistanceMm"]
@@ -195,12 +405,18 @@ def parse_single_floor_chart_strip(
         if t.text.strip().upper() == "C"
         and (col_floor_no_x + 0.008) <= t.cx <= (col_mark_x - 0.004)
     ]
-    col_a_x = (
-        col_a_toks[0].cx
-        if col_a_toks
-        else col_floor_no_x + (col_mark_x - col_floor_no_x) * 0.45
-    )
-    col_c_x = col_c_toks[0].cx if col_c_toks else None
+    if col_a_toks:
+        col_a_x: Optional[float] = col_a_toks[0].cx
+        has_distinct_a_col = True
+    elif col_c_toks:
+        # Single-column C-only floor chart: no A column exists on this sheet
+        col_a_x = None
+        has_distinct_a_col = False
+    else:
+        # Fallback when OCR missed the 'A' header on a single-entrance schedule
+        col_a_x = col_floor_no_x + (col_mark_x - col_floor_no_x) * 0.45
+        has_distinct_a_col = True
+    col_c_x: Optional[float] = col_c_toks[0].cx if col_c_toks else None
 
     legend_toks = [
         t
@@ -411,10 +627,11 @@ def parse_single_floor_chart_strip(
             mark_dx = min(abs(cell.x0 - col_mark_x), abs(cell.cx - mark_hdr_cx))
             dist_dx = min(abs(cell.x0 - col_dist_x), abs(cell.cx - dist_hdr_cx))
             col_dists = [
-                ("A", abs(cell.cx - col_a_x)),
                 ("MARK", mark_dx),
                 ("DIST", dist_dx),
             ]
+            if has_distinct_a_col and col_a_x is not None:
+                col_dists.append(("A", abs(cell.cx - col_a_x)))
             if has_distinct_c_col and col_c_x is not None:
                 col_dists.append(("C", abs(cell.cx - col_c_x)))
             closest_col, min_dx = min(col_dists, key=lambda item: item[1])
@@ -423,10 +640,14 @@ def parse_single_floor_chart_strip(
 
             if closest_col == "DIST" and re.match(r"^\d{3,5}$", txt):
                 distance_mm = int(txt)
-            elif closest_col == "A" and txt.upper() in {"X", "N", "M", "E", "-"}:
-                service_a = txt.upper()
-            elif closest_col == "C" and txt.upper() in {"X", "N", "M", "E", "-"}:
-                service_c = txt.upper()
+            elif closest_col == "A":
+                norm_a = normalize_service_side_token(txt)
+                if norm_a is not None:
+                    service_a = norm_a
+            elif closest_col == "C":
+                norm_c = normalize_service_side_token(txt)
+                if norm_c is not None:
+                    service_c = norm_c
             elif closest_col == "MARK" and re.match(r"^[A-Za-z0-9\-+]{1,5}$", txt):
                 floor_mark = txt.upper()
 
@@ -465,6 +686,8 @@ def parse_single_floor_chart_strip(
         "elevatorIds": strip_lifts,
         "sourcePage": page_number,
         "totalRows": len(stops),
+        "hasSideAColumn": has_distinct_a_col,
+        "hasSideCColumn": has_distinct_c_col,
         "signalizationSeries": series,
         "fixtureBindings": fixture_bindings,
         "stops": stops,
@@ -474,9 +697,29 @@ def parse_single_floor_chart_strip(
     }
     if row_verify_ctx is not None:
         v_page, v_rot, v_skew, v_ocr = row_verify_ctx
+        recover_missing_service_side_cells(
+            v_page,
+            fc_out,
+            unique_rows,
+            col_a_x if has_distinct_a_col else None,
+            col_c_x if has_distinct_c_col else None,
+            col_floor_no_x,
+            col_mark_x,
+            median_dy,
+            v_rot,
+            v_skew,
+            v_ocr,
+        )
         dist_anchor_x = col_dist_toks[0].cx if col_dist_toks else (col_dist_x + 0.015)
         verify_floor_chart_outliers(
-            v_page, fc_out, unique_rows, dist_anchor_x, v_rot, v_skew, v_ocr
+            v_page,
+            fc_out,
+            unique_rows,
+            dist_anchor_x,
+            v_rot,
+            v_skew,
+            v_ocr,
+            median_dy=median_dy,
         )
     return fc_out
 
@@ -690,7 +933,12 @@ def locate_floor_chart_strip_boxes(
             if enclosing:
                 enc = min(enclosing, key=lambda g: (g[2] - g[0]) * (g[3] - g[1]))
                 left_x = max(left_x, enc[0] - 0.025) if idx > 0 else min(left_x, max(0.0, enc[0] - 0.025))
-                right_x = min(right_x, enc[2] + 0.025) if idx + 1 < len(x_clusters) else max(right_x, min(1.0, enc[2] + 0.025))
+                if idx + 1 < len(x_clusters):
+                    right_x = min(right_x, enc[2] + 0.025)
+                elif dist_hdr_x1 > 0.0 and enc[2] >= dist_hdr_x1 - 0.005:
+                    right_x = min(1.0, enc[2] + 0.015)
+                else:
+                    right_x = max(right_x, min(1.0, enc[2] + 0.025))
                 top_y = max(0.01, min(band_y - 0.14, enc[1] - 0.08))
                 bot_y = min(next_band_y, max(band_y + 0.25, enc[3] + 0.05))
             else:
