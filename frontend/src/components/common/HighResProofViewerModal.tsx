@@ -61,6 +61,18 @@ export const HighResProofViewerModal: React.FC<HighResProofViewerModalProps> = (
   const [loadingLeft, setLoadingLeft] = useState<boolean>(Boolean(leftPane));
   const [loadingRight, setLoadingRight] = useState<boolean>(Boolean(rightPane));
   const [loadingOverlay, setLoadingOverlay] = useState<boolean>(hasOverlayPane);
+  const [errorOverlay, setErrorOverlay] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!hasOverlayPane && viewMode === 'overlay') {
+      setViewMode(resolvedDefaultMode);
+    }
+  }, [hasOverlayPane, viewMode, resolvedDefaultMode]);
+
+  useEffect(() => {
+    setLoadingOverlay(Boolean(overlayPane?.src));
+    setErrorOverlay(null);
+  }, [overlayPane?.src]);
 
   const leftScrollRef = useRef<HTMLDivElement | null>(null);
   const rightScrollRef = useRef<HTMLDivElement | null>(null);
@@ -401,7 +413,7 @@ export const HighResProofViewerModal: React.FC<HighResProofViewerModalProps> = (
               </label>
             )}
 
-            {hasAltSources && (
+            {hasAltSources && viewMode !== 'overlay' && (
               <button
                 type="button"
                 onClick={handleToggleAltSource}
@@ -525,25 +537,49 @@ export const HighResProofViewerModal: React.FC<HighResProofViewerModalProps> = (
                       : 'Click or scroll to zoom to high resolution'
                   }
                 >
-                  <img
-                    src={overlayPane.src}
-                    alt={overlayPane.label}
-                    draggable={false}
-                    onLoad={() => setLoadingOverlay(false)}
-                    onError={() => setLoadingOverlay(false)}
-                    style={
-                      zoomPct === 100
-                        ? styles.imgFit
-                        : {
-                            width: `${zoomPct}%`,
-                            height: 'auto',
-                            maxWidth: 'none',
-                            maxHeight: 'none',
-                            display: 'block',
-                            userSelect: 'none',
-                          }
-                    }
-                  />
+                  {errorOverlay ? (
+                    <div
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        height: '100%',
+                        color: '#FCA5A5',
+                        fontSize: '13px',
+                        fontWeight: 600,
+                        padding: '24px',
+                        textAlign: 'center',
+                      }}
+                    >
+                      {errorOverlay}
+                    </div>
+                  ) : (
+                    <img
+                      src={overlayPane.src}
+                      alt={overlayPane.label}
+                      draggable={false}
+                      onLoad={() => {
+                        setLoadingOverlay(false);
+                        setErrorOverlay(null);
+                      }}
+                      onError={() => {
+                        setLoadingOverlay(false);
+                        setErrorOverlay('Could not render CAD Diff Overlay for this sheet pair.');
+                      }}
+                      style={
+                        zoomPct === 100
+                          ? styles.imgFit
+                          : {
+                              width: `${zoomPct}%`,
+                              height: 'auto',
+                              maxWidth: 'none',
+                              maxHeight: 'none',
+                              display: 'block',
+                              userSelect: 'none',
+                            }
+                      }
+                    />
+                  )}
                 </div>
               </div>
             </div>

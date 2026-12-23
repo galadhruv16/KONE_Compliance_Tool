@@ -248,7 +248,7 @@ const styles: Record<string, React.CSSProperties> = {
   },
   centerWrap: {
     width: '100%',
-    maxWidth: '920px',
+    maxWidth: '1120px',
   },
   headingBlock: {
     textAlign: 'center',

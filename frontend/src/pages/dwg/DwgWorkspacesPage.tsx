@@ -14,7 +14,8 @@ interface DwgWorkspacesPageProps {
 function describeSlotSheets(metadata: DwgSlotMetadata | null): string {
   if (!metadata) return 'Not uploaded';
   const activeCount = metadata.sheets.reduce(
-    (count, sheet) => count + (sheet.effectiveSkipped ? 0 : 1),
+    (count, sheet) =>
+      count + (!sheet.effectiveSkipped && sheet.healthStatus !== 'CONVERSION_FAILED' ? 1 : 0),
     0
   );
   return `${activeCount} active / ${metadata.sheets.length} sheets`;

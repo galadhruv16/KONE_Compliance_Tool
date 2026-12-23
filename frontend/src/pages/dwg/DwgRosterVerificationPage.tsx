@@ -12,7 +12,7 @@ import type {
   DwgProjectWorkspace,
   DwgSlotKey,
 } from '../../types/dwg.js';
-import { DwgWizardLayout } from './DwgProjectSetupPage.js';
+import { DwgWizardLayout, hasActiveConvertibleSheets } from './DwgProjectSetupPage.js';
 
 interface DwgRosterVerificationPageProps {
   project: DwgProjectWorkspace;
@@ -59,6 +59,9 @@ export const DwgRosterVerificationPage: React.FC<DwgRosterVerificationPageProps>
   onSwitchMode,
 }) => {
   const verification = project.rosterVerification;
+  const bothSlotsReady =
+    hasActiveConvertibleSheets(project.files.slDwg) &&
+    hasActiveConvertibleSheets(project.files.approvedDwg);
   const showProgress = isScanningGSheets || isConfirmingRoster || isDiscoveringAndProposing;
   const { progress, elapsedSeconds } = useDwgLiveProgress(
     project.projectId,
@@ -222,7 +225,7 @@ export const DwgRosterVerificationPage: React.FC<DwgRosterVerificationPageProps>
           <div style={styles.emptyActions}>
             <button
               type="button"
-              disabled={isAnyActionRunning || !project.files.slDwg || !project.files.approvedDwg}
+              disabled={isAnyActionRunning || !bothSlotsReady}
               style={styles.primaryBtn}
               onClick={onScanGSheets}
             >
@@ -240,7 +243,7 @@ export const DwgRosterVerificationPage: React.FC<DwgRosterVerificationPageProps>
             )}
             <button
               type="button"
-              disabled={isAnyActionRunning || !project.discoverySummary}
+              disabled={isAnyActionRunning || !bothSlotsReady}
               style={styles.ghostBtn}
               onClick={onSkipToLegacyDiscovery}
             >

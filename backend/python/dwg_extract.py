@@ -5,7 +5,7 @@ import json
 import os
 from pathlib import Path
 import sys
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 PYTHON_DIR = str(Path(__file__).resolve().parent)
 if PYTHON_DIR not in sys.path:
@@ -31,7 +31,59 @@ def _write_json(payload: dict) -> None:
     sys.stdout.write(json.dumps(payload))
 
 
+def _redacted_stderr(code: str, exc: Optional[BaseException] = None) -> None:
+    if exc is None:
+        line = f"dwg_extract fatal: {code}\n"
+    else:
+        line = f"dwg_extract fatal: {code} ({type(exc).__name__})\n"
+    sys.stderr.write(line)
+    sys.stderr.flush()
+
+
+def _fallback_sheet_result(
+    task: Dict[str, Any], exc: BaseException
+) -> Tuple[str, Dict[str, Any], Dict[str, Any]]:
+    slot_key = str(task["slotKey"])
+    gad_slot = "slPdf" if slot_key == "sl" else "approvedPdf"
+    page_number = int(task["pageNumber"])
+    sheet_category = str(task.get("sheetCategory") or "UNKNOWN_NEEDS_REVIEW")
+    sheet_code = task.get("sheetCode")
+    warning = f"DXF extraction failed: {type(exc).__name__}"
+    page_result: Dict[str, Any] = {
+        "slot": gad_slot,
+        "pageNumber": page_number,
+        "sheetCategory": sheet_category,
+        "sheetCode": sheet_code,
+        "extractionMethod": "NATIVE_TEXT",
+        "specParams": [],
+        "dimensionCallouts": [],
+        "floorCharts": [],
+        "digitalAnnotations": [],
+        "landingEquipmentInventory": [],
+        "warnings": [warning],
+        "dimOcrFallbackUsed": False,
+    }
+    cad_extra: Dict[str, Any] = {
+        "pageNumber": page_number,
+        "dimensionOverrides": [],
+        "revClouds": [],
+        "freeTextNotes": [],
+        "healthStatus": "EXPLODED_OR_RASTER_UNREADABLE",
+        "healthWarnings": [warning],
+    }
+    return (slot_key, page_result, cad_extra)
+
+
 def _extract_single_sheet(task: Dict[str, Any]) -> Tuple[str, Dict[str, Any], Dict[str, Any]]:
+    try:
+        return _extract_single_sheet_unchecked(task)
+    except Exception as exc:
+        return _fallback_sheet_result(task, exc)
+
+
+def _extract_single_sheet_unchecked(
+    task: Dict[str, Any]
+) -> Tuple[str, Dict[str, Any], Dict[str, Any]]:
     slot_key = str(task["slotKey"])  # "sl" | "approved"
     gad_slot = "slPdf" if slot_key == "sl" else "approvedPdf"
     page_number = int(task["pageNumber"])
@@ -138,7 +190,10 @@ def extract_dwg_project(config: Dict[str, Any]) -> Dict[str, Any]:
     if tasks:
         if len(tasks) <= 1:
             for idx, task in enumerate(tasks):
-                slot_key, page_res, cad_extra = _extract_single_sheet(task)
+                try:
+                    slot_key, page_res, cad_extra = _extract_single_sheet(task)
+                except Exception as exc:
+                    slot_key, page_res, cad_extra = _fallback_sheet_result(task, exc)
                 if slot_key == "sl":
                     sl_pages.append(page_res)
                     sl_extras.append(cad_extra)
@@ -160,7 +215,10 @@ def extract_dwg_project(config: Dict[str, Any]) -> Dict[str, Any]:
                 completed = 0
                 for future in as_completed(futures):
                     task = futures[future]
-                    slot_key, page_res, cad_extra = future.result()
+                    try:
+                        slot_key, page_res, cad_extra = future.result()
+                    except Exception as exc:
+                        slot_key, page_res, cad_extra = _fallback_sheet_result(task, exc)
                     if slot_key == "sl":
                         sl_pages.append(page_res)
                         sl_extras.append(cad_extra)
@@ -193,6 +251,7 @@ def extract_dwg_project(config: Dict[str, Any]) -> Dict[str, Any]:
 
 def main() -> int:
     if len(sys.argv) < 3 or sys.argv[1] != "--input":
+        _redacted_stderr("INVALID_ARGS")
         _write_json(
             {
                 "ok": False,
@@ -206,6 +265,7 @@ def main() -> int:
     try:
         config = json.loads(input_path.read_text(encoding="utf-8"))
     except Exception as exc:
+        _redacted_stderr("INVALID_INPUT_JSON", exc)
         _write_json(
             {
                 "ok": False,
@@ -218,6 +278,7 @@ def main() -> int:
     try:
         result = extract_dwg_project(config)
     except Exception as exc:
+        _redacted_stderr("DWG_EXTRACT_FAILED", exc)
         _write_json(
             {
                 "ok": False,

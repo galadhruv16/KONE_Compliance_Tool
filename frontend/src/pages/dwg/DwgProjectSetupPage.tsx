@@ -18,9 +18,19 @@ const DWG_WIZARD_STEPS: Array<{
   { step: 'results', num: 6, title: 'MS2 Results', desc: 'Action summary & export' },
 ];
 
+export function hasActiveConvertibleSheets(slot?: DwgSlotMetadata | null): boolean {
+  return Boolean(
+    slot?.sheets.some((s) => !s.effectiveSkipped && s.healthStatus !== 'CONVERSION_FAILED')
+  );
+}
+
 function countActiveSheets(metadata: DwgSlotMetadata | null): number {
   if (!metadata) return 0;
-  return metadata.sheets.reduce((count, sheet) => count + (sheet.effectiveSkipped ? 0 : 1), 0);
+  return metadata.sheets.reduce(
+    (count, sheet) =>
+      count + (!sheet.effectiveSkipped && sheet.healthStatus !== 'CONVERSION_FAILED' ? 1 : 0),
+    0
+  );
 }
 
 interface DwgWizardLayoutProps {

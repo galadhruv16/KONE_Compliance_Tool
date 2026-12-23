@@ -778,21 +778,34 @@ export const GadMs2DashboardPanel: React.FC<GadMs2DashboardPanelProps> = ({
                         </td>
                         <td style={styles.td}>{alert.message}</td>
                         <td style={styles.td}>
-                          <button
-                            type="button"
-                            style={styles.compareZoomBtn}
-                            onClick={() =>
-                              openCadProof(
-                                `CAD Health Alert — ${alert.filename}`,
-                                `${alert.healthStatus} · ${alert.slot === 'sl' ? 'SL' : 'Approved'} p.${alert.pageNumber}`,
-                                alert.slot === 'sl' ? alert.pageNumber : null,
-                                alert.slot === 'approved' ? alert.pageNumber : null,
-                                alert.slot === 'sl' ? 'left' : 'right'
-                              )
-                            }
-                          >
-                            View Proof
-                          </button>
+                          {alert.healthStatus === 'CONVERSION_FAILED' ? (
+                            <span
+                              style={{
+                                fontSize: '11.5px',
+                                fontWeight: 600,
+                                color: '#64748B',
+                              }}
+                              title="Sheets that failed CAD conversion have no preview."
+                            >
+                              Preview unavailable
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              style={styles.compareZoomBtn}
+                              onClick={() =>
+                                openCadProof(
+                                  `CAD Health Alert — ${alert.filename}`,
+                                  `${alert.healthStatus} · ${alert.slot === 'sl' ? 'SL' : 'Approved'} p.${alert.pageNumber}`,
+                                  alert.slot === 'sl' ? alert.pageNumber : null,
+                                  alert.slot === 'approved' ? alert.pageNumber : null,
+                                  alert.slot === 'sl' ? 'left' : 'right'
+                                )
+                              }
+                            >
+                              View Proof
+                            </button>
+                          )}
                         </td>
                       </tr>
                     ))}
@@ -964,8 +977,19 @@ export const GadMs2DashboardPanel: React.FC<GadMs2DashboardPanelProps> = ({
             {
               ...project,
               files: {
-                slPdf: project.files?.slPdf ?? null,
-                approvedPdf: project.files?.approvedPdf ?? null,
+                slPdf:
+                  project.files?.slPdf ??
+                  (project.files?.slDwg
+                    ? { originalName: project.files.slDwg.sourceLabel || 'Supply-Line CAD' }
+                    : null),
+                approvedPdf:
+                  project.files?.approvedPdf ??
+                  (project.files?.approvedDwg
+                    ? {
+                        originalName:
+                          project.files.approvedDwg.sourceLabel || 'Customer-Approved CAD',
+                      }
+                    : null),
               },
             } as GadProjectWorkspace
           }

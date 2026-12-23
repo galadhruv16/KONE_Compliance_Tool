@@ -37,6 +37,8 @@ interface SpecEntry {
   sourceRegion: string;
   extractionMethod: string;
   verificationStatus?: string;
+  verificationNote?: string;
+  alternateValues?: string[];
   sourceView?: string | null;
 }
 
@@ -97,6 +99,7 @@ interface PageExtra {
     layer: string;
   }>;
   healthStatus: string;
+  healthWarnings: string[];
 }
 
 interface ExtractOutput {
@@ -181,6 +184,9 @@ for lbl, v1, v2, builder in rows:
         msp_g.add_text(builder, dxfattribs={"height": 3.5}).set_placement((340, y))
     y -= 14.0
 
+# Bottom-footnote builder note must NOT wipe out the G-sheet spec table
+msp_g.add_text("Note for builders:", dxfattribs={"height": 3.5}).set_placement((117.7, 89.1))
+
 # Out-of-scope sections below table (must stop before these)
 msp_g.add_text("EN81-20 Headroom clearance", dxfattribs={"height": 3.5}).set_placement((30, y - 10))
 msp_g.add_text("Travel", dxfattribs={"height": 3.5}).set_placement((30, y - 24))
@@ -238,12 +244,26 @@ dtol.render()
 # Formula (must NOT be flagged)
 dfrm = msp2.add_linear_dim(base=(2000, 4400), p1=(2000, 4400), p2=(4500, 4400), text="TH/2+SH", override={"dimtxt": 80.0})
 dfrm.render()
+# AutoCAD Dimension Text Editor MTEXT alignment wrapper (must be detected)
+do2 = msp2.add_linear_dim(base=(2000, 5600), p1=(2000, 5600), p2=(6600, 5600), text="\\\\A1;4550 PH", override={"dimtxt": 80.0})
+do2.render()
+# Annotated override (must be detected)
+do3 = msp2.add_linear_dim(base=(2000, 6600), p1=(2000, 6600), p2=(6600, 6600), text="4550 (MIN)", override={"dimtxt": 80.0})
+do3.render()
+# Comma thousands + dim code override (must be detected)
+do4 = msp2.add_linear_dim(base=(2000, 7600), p1=(2000, 7600), p2=(6600, 7600), text="4,550 PH", override={"dimtxt": 80.0})
+do4.render()
 
 # Standalone SH 6775 (valid) and false-friend '30 SH' (rejected by dimBounds)
 msp2.add_text("SH 6775", dxfattribs={"height": 100.0}).set_placement((8500, 9000))
 msp2.add_text("30 SH", dxfattribs={"height": 100.0}).set_placement((8500, 8400))
 # Exploded dimension (loose TEXT)
 msp2.add_text("2600 CH", dxfattribs={"height": 100.0}).set_placement((8500, 7800))
+# Drawing-number-like code must NOT emit top_floor_datum_e (E guard)
+msp2.add_text("T-0009440925-E-2025", dxfattribs={"height": 90.0}).set_placement((1500, 6800))
+# Abbreviation definition and code+dim note must NOT leak into freeTextNotes
+msp2.add_text("SH - SHAFT HEADROOM", dxfattribs={"height": 90.0}).set_placement((1500, 8800))
+msp2.add_text("SH 6775 mm", dxfattribs={"height": 90.0}).set_placement((1500, 8500))
 
 # REVCLOUD bulged LWPOLYLINE (8 bulged segments) enclosing note text
 pts = [
@@ -388,20 +408,36 @@ doc_i2.saveas(work / "I1.dxf")
 
       // 4. Verify manual DIMENSION override detection (ignore <>, tolerance, formula)
       const iExtra = parsed.approvedCadExtras[0];
-      assert.equal(iExtra.dimensionOverrides.length, 1);
-      const ovr = iExtra.dimensionOverrides[0];
+      assert.equal(iExtra.dimensionOverrides.length, 4);
+      const ovr = iExtra.dimensionOverrides.find((item) => item.rawText.trim() === '4550 PH');
+      assert.ok(ovr, 'Plain 4550 PH override must be detected');
       assert.equal(ovr.slot, 'approved');
       assert.equal(ovr.dimCode, 'PH');
       assert.equal(ovr.displayedValue, 4550);
       assert.equal(ovr.measuredValue, 4600);
       assert.equal(ovr.deltaMm, -50);
 
+      const mtextOvr = iExtra.dimensionOverrides.find((item) => item.rawText.includes('\\A1;'));
+      assert.ok(mtextOvr, 'MTEXT \\A1; aligned override must be detected');
+      assert.equal(mtextOvr.displayedValue, 4550);
+      assert.equal(mtextOvr.dimCode, 'PH');
+
+      const annotatedOvr = iExtra.dimensionOverrides.find((item) => item.rawText.includes('(MIN)'));
+      assert.ok(annotatedOvr, 'Annotated override 4550 (MIN) must be detected');
+      assert.equal(annotatedOvr.displayedValue, 4550);
+      assert.equal(annotatedOvr.dimCode, null);
+
+      const commaOvr = iExtra.dimensionOverrides.find((item) => item.rawText.includes('4,550 PH'));
+      assert.ok(commaOvr, 'Comma-thousands override 4,550 PH must be detected');
+      assert.equal(commaOvr.displayedValue, 4550);
+      assert.equal(commaOvr.dimCode, 'PH');
+
       // 5. Verify REVCLOUD capture with enclosed text
       assert.equal(iExtra.revClouds.length, 1);
       assert.equal(iExtra.revClouds[0].enclosedTexts.includes('REVISED PIT DOOR'), true);
       assert.equal(typeof iExtra.revClouds[0].locationLabel, 'string');
 
-      // 6. Verify free-text engineering note captured & title-block boilerplate excluded
+      // 6. Verify free-text engineering note captured & title-block/abbrev/dim noise excluded
       assert.equal(
         iExtra.freeTextNotes.some((n) => n.text.includes('One additional HLI shall be provided')),
         true
@@ -410,11 +446,28 @@ doc_i2.saveas(work / "I1.dxf")
         iExtra.freeTextNotes.some((n) => n.text.includes('ALL RIGHTS RESERVED')),
         false
       );
+      assert.equal(
+        iExtra.freeTextNotes.some((n) => n.text.includes('SHAFT HEADROOM')),
+        false,
+        'Abbreviation definitions must not leak into freeTextNotes'
+      );
+      assert.equal(
+        iExtra.freeTextNotes.some((n) => n.text.includes('SH 6775 mm')),
+        false,
+        'Code + numeric dimension notes must not leak into freeTextNotes'
+      );
 
-      // 7. Verify KDS11/KDS22 block landing inventory
+      // 6b. Drawing-number 'E' token must not produce a phantom top_floor_datum_e dimension
+      assert.equal(
+        iPage.dimensionCallouts.some((d) => d.canonicalKey === 'top_floor_datum_e'),
+        false,
+        'T-0009440925-E-2025 must not emit top_floor_datum_e'
+      );
+
+      // 7. Verify KDS11/KDS22 block landing inventory with exact counts (no HLI SHALL double-count)
       const inv = iPage.landingEquipmentInventory ?? [];
       assert.equal(inv.find((item) => item.deviceFamily === 'LCS')?.count, 1);
-      assert.ok((inv.find((item) => item.deviceFamily === 'HLI')?.count ?? 0) >= 1);
+      assert.equal(inv.find((item) => item.deviceFamily === 'HLI')?.count, 1);
     } finally {
       await fs.rm(workDir, { recursive: true, force: true });
     }
@@ -514,6 +567,17 @@ doc_d.saveas(work / "FC_DESC.dxf")
         mPage.specParams.find((p) => p.canonicalKey === 'cop_wall_position')?.rawValue,
         'Right'
       );
+      const mExtra = parsed.slCadExtras[0];
+      assert.equal(
+        mExtra.freeTextNotes.some((n) => n.text.includes('Floor Decoration')),
+        false,
+        'DESCRIPTION OF ITEMS rows must be excluded from freeTextNotes'
+      );
+      assert.equal(
+        mExtra.freeTextNotes.some((n) => n.text.includes('Granite Black')),
+        false,
+        'DESCRIPTION OF ITEMS values must be excluded from freeTextNotes'
+      );
       assert.equal(
         mPage.dimensionCallouts.find((d) => d.canonicalKey === 'car_dbg')?.numericValue,
         1850
@@ -530,7 +594,7 @@ doc_d.saveas(work / "FC_DESC.dxf")
       assert.equal(fc.stops[0].cumulativeLevelMm, 6700);
 
       // Verify missing input JSON exits 1 with structured JSON error
-      let errRes: { code?: number; stdout?: string } | null = null;
+      let errRes: { code?: number; stdout?: string; stderr?: string } | null = null;
       try {
         await execFileAsync(
           pythonExe,
@@ -538,12 +602,572 @@ doc_d.saveas(work / "FC_DESC.dxf")
           { cwd: workDir, windowsHide: true }
         );
       } catch (err) {
-        errRes = err as { code?: number; stdout?: string };
+        errRes = err as { code?: number; stdout?: string; stderr?: string };
       }
       assert.equal(errRes?.code, 1);
       const errJson = JSON.parse((errRes?.stdout ?? '').trim()) as { ok: boolean; code: string };
       assert.equal(errJson.ok, false);
       assert.equal(errJson.code, 'INVALID_INPUT_JSON');
+      assert.ok(
+        (errRes?.stderr ?? '').includes('dwg_extract fatal: INVALID_INPUT_JSON'),
+        'Fatal CLI error must emit one redacted stderr diagnostic line'
+      );
+    } finally {
+      await fs.rm(workDir, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps visible G-sheet values over WIPEOUT text, flags side-by-side conflicts, and parses unit boundaries', async () => {
+    const workDir = await fs.mkdtemp(path.join(os.tmpdir(), 'kone-dwg-extract-wipeout-'));
+    try {
+      const gDxf = path.join(workDir, 'G2.dxf');
+      await execFileAsync(
+        pythonExe,
+        [
+          '-c',
+          `
+import sys
+from pathlib import Path
+import ezdxf
+
+work = Path(sys.argv[1])
+doc = ezdxf.new("R2010")
+w, h = 841.0, 594.0
+b = doc.blocks.new("Border")
+b.add_lwpolyline([(0, 0), (w, 0), (w, h), (0, h)], close=True)
+msp = doc.modelspace()
+msp.add_blockref("Border", insert=(0, 0))
+msp.add_text("TECHNICAL SPECIFICATION FOR ELEVATOR", dxfattribs={"height": 6.0}).set_placement((30, 560))
+msp.add_text("Equipment number", dxfattribs={"height": 3.5}).set_placement((30, 520))
+msp.add_text("PE01", dxfattribs={"height": 3.5}).set_placement((160, 520))
+msp.add_text("PE02", dxfattribs={"height": 3.5}).set_placement((250, 520))
+
+msp.add_text("Safety code", dxfattribs={"height": 3.5}).set_placement((30, 506))
+msp.add_text("EN81-20", dxfattribs={"height": 3.5}).set_placement((160, 506))
+msp.add_text("EN81-20", dxfattribs={"height": 3.5}).set_placement((250, 506))
+
+msp.add_text("Kone product type", dxfattribs={"height": 3.5}).set_placement((30, 492))
+msp.add_text("MonoSpace 700", dxfattribs={"height": 3.5}).set_placement((160, 492))
+msp.add_text("MonoSpace 700", dxfattribs={"height": 3.5}).set_placement((250, 492))
+
+# Rated load: PE01 has stale WIPEOUT-occluded 1000 kg under visible 1600 kg.
+# PE02 has side-by-side 1000 kg / 1250 kg in the same cell.
+msp.add_text("Rated load", dxfattribs={"height": 3.5}).set_placement((30, 478))
+msp.add_text("1000 kg", dxfattribs={"height": 3.5}).set_placement((160, 478))
+msp.add_wipeout([(155, 472), (205, 472), (205, 485), (155, 485)])
+msp.add_text("1600 kg", dxfattribs={"height": 3.5}).set_placement((160, 478))
+msp.add_text("1000 kg", dxfattribs={"height": 3.5}).set_placement((250, 478))
+msp.add_text("1250 kg", dxfattribs={"height": 3.5}).set_placement((262, 478))
+
+msp.add_text("Travel", dxfattribs={"height": 3.5}).set_placement((30, 464))
+msp.add_text("30000 max", dxfattribs={"height": 3.5}).set_placement((160, 464))
+msp.add_text("33000 mm", dxfattribs={"height": 3.5}).set_placement((250, 464))
+
+msp.add_text("Door width", dxfattribs={"height": 3.5}).set_placement((30, 450))
+msp.add_text("900 mm", dxfattribs={"height": 3.5}).set_placement((160, 450))
+msp.add_text("1100 mm", dxfattribs={"height": 3.5}).set_placement((250, 450))
+
+# Bottom footnote must not bound the G-sheet table.
+msp.add_text("Note for builders:", dxfattribs={"height": 3.5}).set_placement((117.7, 89.1))
+doc.saveas(work / "G2.dxf")
+`,
+          workDir,
+        ],
+        { cwd: workDir, windowsHide: true }
+      );
+
+      const { parsed } = await runExtractCli(workDir, {
+        slSheets: [
+          {
+            pageNumber: 1,
+            sheetCategory: 'G_SHEET',
+            sheetCode: 'G-2',
+            subViews: ['TECH_SPEC_TABLE'],
+            elevatorIds: ['PE01', 'PE02'],
+            dxfPath: gDxf,
+          },
+        ],
+        approvedSheets: [],
+      });
+
+      const gPage = parsed.slPages[0];
+      const pe01Load = gPage.specParams.find(
+        (p) => p.canonicalKey === 'rated_load' && p.elevatorScope.includes('PE01')
+      );
+      assert.equal(pe01Load?.rawValue, '1600 kg');
+      assert.equal(pe01Load?.numericValue, 1600);
+      assert.equal(pe01Load?.unit, 'kg');
+      assert.equal(pe01Load?.verificationStatus, 'NEEDS_VERIFICATION');
+      assert.ok(pe01Load?.alternateValues?.includes('1000 kg'));
+      assert.ok(pe01Load?.verificationNote?.includes('WIPEOUT'));
+
+      const pe02Load = gPage.specParams.find(
+        (p) => p.canonicalKey === 'rated_load' && p.elevatorScope.includes('PE02')
+      );
+      assert.equal(pe02Load?.verificationStatus, 'NEEDS_VERIFICATION');
+      assert.equal(pe02Load?.rawValue, '1000 kg');
+      assert.ok(pe02Load?.alternateValues?.includes('1250 kg'));
+
+      const pe01Travel = gPage.specParams.find(
+        (p) => p.canonicalKey === 'travel' && p.elevatorScope.includes('PE01')
+      );
+      assert.equal(pe01Travel?.numericValue, 30000);
+      assert.equal(pe01Travel?.unit, null, '"30000 max" must not be parsed as 30000 m');
+
+      const pe02Travel = gPage.specParams.find(
+        (p) => p.canonicalKey === 'travel' && p.elevatorScope.includes('PE02')
+      );
+      assert.equal(pe02Travel?.numericValue, 33000);
+      assert.equal(pe02Travel?.unit, 'mm');
+
+      const { stdout: unitOut } = await execFileAsync(
+        pythonExe,
+        [
+          '-c',
+          `
+import json, sys
+sys.path.insert(0, sys.argv[1])
+from dwg.extractors import _parse_num_unit
+print(json.dumps({
+    "max": _parse_num_unit("30000 max"),
+    "spaceThousands": _parse_num_unit("1 600 kg"),
+}))
+`,
+          PYTHON_DIR,
+        ],
+        { cwd: workDir, windowsHide: true }
+      );
+      const unitParsed = JSON.parse(unitOut.trim()) as {
+        max: [number, string | null];
+        spaceThousands: [number, string];
+      };
+      assert.deepEqual(unitParsed.max, [30000, null], '"30000 max" must not parse a bogus "m" unit');
+      assert.deepEqual(unitParsed.spaceThousands, [1600, 'kg']);
+    } finally {
+      await fs.rm(workDir, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps Floor Chart top rows on A-only charts with Floor Mark C and isolates multi-strip LANDING NO columns', async () => {
+    const workDir = await fs.mkdtemp(path.join(os.tmpdir(), 'kone-dwg-extract-fc-'));
+    try {
+      const aOnlyDxf = path.join(workDir, 'FC_A.dxf');
+      const multiDxf = path.join(workDir, 'FC_MULTI.dxf');
+      await execFileAsync(
+        pythonExe,
+        [
+          '-c',
+          `
+import sys
+from pathlib import Path
+import ezdxf
+
+work = Path(sys.argv[1])
+
+def make_sheet(w=841.0, h=594.0):
+    doc = ezdxf.new("R2010")
+    b = doc.blocks.new("Border")
+    b.add_lwpolyline([(0, 0), (w, 0), (w, h), (0, h)], close=True)
+    msp = doc.modelspace()
+    msp.add_blockref("Border", insert=(0, 0))
+    return doc, msp
+
+# A-only chart whose top data row has Floor Mark "C" only 20mm below the header.
+doc_a, msp_a = make_sheet()
+msp_a.add_text("FLOOR CHART PE01", dxfattribs={"height": 6.0}).set_placement((260, 560))
+msp_a.add_text("Floor NO", dxfattribs={"height": 3.5}).set_placement((220, 520))
+msp_a.add_text("Service Floor A", dxfattribs={"height": 3.0}).set_placement((290, 520))
+msp_a.add_text("Floor Mark", dxfattribs={"height": 3.5}).set_placement((460, 520))
+msp_a.add_text("Floor Distance", dxfattribs={"height": 3.5}).set_placement((550, 520))
+for idx, (fno, mark) in enumerate([(1, "C"), (2, "1"), (3, "2"), (4, "3")]):
+    y = 500.0 - idx * 14.0
+    msp_a.add_text(str(fno), dxfattribs={"height": 3.5}).set_placement((220, y))
+    msp_a.add_text("X" if idx == 0 else "M", dxfattribs={"height": 3.5}).set_placement((290, y))
+    msp_a.add_text(mark, dxfattribs={"height": 3.5}).set_placement((460, y))
+    if idx < 3:
+        msp_a.add_text("3000", dxfattribs={"height": 3.5}).set_placement((550, y))
+doc_a.saveas(work / "FC_A.dxf")
+
+# Two side-by-side strips; strip 2's LANDING NO sits between strip 1 and strip 2 Floor NO.
+doc_m, msp_m = make_sheet(1200.0, 594.0)
+msp_m.add_text("FLOOR CHART PE01", dxfattribs={"height": 6.0}).set_placement((500, 560))
+for x, txt in [(80, "LANDING NO"), (150, "Floor NO"), (300, "Floor Mark"), (420, "Floor Distance")]:
+    msp_m.add_text(txt, dxfattribs={"height": 3.5}).set_placement((x, 520))
+for x, txt in [(500, "LANDING NO"), (580, "Floor NO"), (700, "Floor Mark"), (820, "Floor Distance")]:
+    msp_m.add_text(txt, dxfattribs={"height": 3.5}).set_placement((x, 520))
+for idx, (y, fn, mark) in enumerate([(490.0, "1", "G"), (468.0, "2", "1"), (446.0, "3", "2")]):
+    msp_m.add_text(str(900 + idx), dxfattribs={"height": 3.5}).set_placement((80, y))
+    msp_m.add_text(fn, dxfattribs={"height": 3.5}).set_placement((150, y))
+    msp_m.add_text(mark, dxfattribs={"height": 3.5}).set_placement((300, y))
+    if idx > 0:
+        msp_m.add_text("3000", dxfattribs={"height": 3.5}).set_placement((420, y))
+    msp_m.add_text(str(960 + idx), dxfattribs={"height": 3.5}).set_placement((500, y))
+    msp_m.add_text(fn, dxfattribs={"height": 3.5}).set_placement((580, y))
+    msp_m.add_text(mark, dxfattribs={"height": 3.5}).set_placement((700, y))
+    if idx > 0:
+        msp_m.add_text("3500", dxfattribs={"height": 3.5}).set_placement((820, y))
+doc_m.saveas(work / "FC_MULTI.dxf")
+`,
+          workDir,
+        ],
+        { cwd: workDir, windowsHide: true }
+      );
+
+      const { parsed } = await runExtractCli(workDir, {
+        slSheets: [
+          {
+            pageNumber: 1,
+            sheetCategory: 'FLOOR_CHART',
+            sheetCode: 'B-10',
+            subViews: ['FLOOR_CHART_SCHEDULE'],
+            elevatorIds: ['PE01'],
+            dxfPath: aOnlyDxf,
+          },
+          {
+            pageNumber: 2,
+            sheetCategory: 'FLOOR_CHART',
+            sheetCode: 'B-11',
+            subViews: ['FLOOR_CHART_SCHEDULE'],
+            elevatorIds: ['PE01'],
+            dxfPath: multiDxf,
+          },
+        ],
+        approvedSheets: [],
+      });
+
+      const fcA = parsed.slPages[0].floorCharts[0];
+      assert.ok(fcA);
+      assert.equal(fcA.totalRows, 4);
+      assert.equal(fcA.hasSideAColumn, true);
+      assert.equal(fcA.hasSideCColumn, false);
+      assert.equal(fcA.stops[0].floorNo, 1);
+      assert.equal(fcA.stops[0].floorMark, 'C');
+      assert.equal(fcA.stops[0].serviceSideA, 'X');
+      assert.equal(fcA.stops[0].serviceSideC, null);
+      assert.equal(fcA.travelSumMm, 9000);
+
+      const multi = parsed.slPages[1].floorCharts;
+      assert.equal(multi.length, 2);
+      assert.equal(multi[0].totalRows, 3);
+      assert.equal(multi[0].travelSumMm, 6000);
+      assert.equal(multi[0].stops[0].floorNo, 1);
+      assert.equal(multi[0].stops[0].floorDistanceMm, null);
+      assert.equal(
+        multi[0].stops.some((s) => s.floorDistanceMm === 960),
+        false,
+        "Strip 2's LANDING NO must not bleed into Strip 1"
+      );
+      assert.equal(multi[1].totalRows, 3);
+      assert.equal(multi[1].travelSumMm, 7000);
+    } finally {
+      await fs.rm(workDir, { recursive: true, force: true });
+    }
+  });
+
+  it('computes local car-plan COP Position as Right/VERIFIED on multi-view sheets', async () => {
+    const workDir = await fs.mkdtemp(path.join(os.tmpdir(), 'kone-dwg-extract-cop-'));
+    try {
+      const copDxf = path.join(workDir, 'M2.dxf');
+      await execFileAsync(
+        pythonExe,
+        [
+          '-c',
+          `
+import sys
+from pathlib import Path
+import ezdxf
+
+work = Path(sys.argv[1])
+doc = ezdxf.new("R2010")
+w, h = 841.0, 594.0
+b = doc.blocks.new("Border")
+b.add_lwpolyline([(0, 0), (w, 0), (w, h), (0, h)], close=True)
+msp = doc.modelspace()
+msp.add_blockref("Border", insert=(0, 0))
+
+# Car plan on the left (nx ~ 0.10..0.35), with COP near the right car wall.
+msp.add_text("CAR AND SHAFT PLAN", dxfattribs={"height": 4.0}).set_placement((100, 450))
+msp.add_line((84, 200), (294, 200))
+msp.add_line((84, 400), (294, 400))
+msp.add_line((84, 200), (84, 400))
+msp.add_line((294, 200), (294, 400))
+msp.add_text("COP", dxfattribs={"height": 3.5}).set_placement((290, 300))
+
+# Tall section view and title block on the right bias a whole-sheet average far right.
+msp.add_text("LIFT SECTION VIEW", dxfattribs={"height": 4.0}).set_placement((520, 500))
+for offset in [0, 60, 120, 180, 240]:
+    x = 500 + offset
+    msp.add_line((x, 120), (x, 420))
+for offset in [0, 80, 160, 240]:
+    y = 120 + offset
+    msp.add_line((500, y), (760, y))
+for offset in [0, 40]:
+    msp.add_line((760 + offset, 50), (760 + offset, 150))
+    msp.add_line((700, 50 + offset), (820, 50 + offset))
+doc.saveas(work / "M2.dxf")
+`,
+          workDir,
+        ],
+        { cwd: workDir, windowsHide: true }
+      );
+
+      const { parsed } = await runExtractCli(workDir, {
+        slSheets: [
+          {
+            pageNumber: 1,
+            sheetCategory: 'CAR_INTERIOR_DRAWING',
+            sheetCode: 'M-2',
+            subViews: ['CAR_INTERIOR_ITEMS', 'CAR_SHAFT_PLAN'],
+            elevatorIds: ['PE01'],
+            dxfPath: copDxf,
+          },
+        ],
+        approvedSheets: [],
+      });
+
+      const cop = parsed.slPages[0].specParams.find(
+        (p) => p.canonicalKey === 'cop_wall_position'
+      );
+      assert.ok(cop, 'COP Position must be extracted');
+      assert.equal(cop.rawValue, 'Right');
+      assert.equal(cop.verificationStatus, 'VERIFIED');
+      assert.equal(cop.verificationNote, undefined);
+    } finally {
+      await fs.rm(workDir, { recursive: true, force: true });
+    }
+  });
+
+  it('isolates a corrupt sibling DXF so healthy sheets still extract cleanly', async () => {
+    const workDir = await fs.mkdtemp(path.join(os.tmpdir(), 'kone-dwg-extract-corrupt-'));
+    try {
+      const healthyDxf = path.join(workDir, 'healthy.dxf');
+      const corruptDxf = path.join(workDir, 'corrupt.dxf');
+      await execFileAsync(
+        pythonExe,
+        [
+          '-c',
+          `
+import sys
+from pathlib import Path
+import ezdxf
+
+doc = ezdxf.new("R2010")
+w, h = 841.0, 594.0
+b = doc.blocks.new("Border")
+b.add_lwpolyline([(0, 0), (w, 0), (w, h), (0, h)], close=True)
+msp = doc.modelspace()
+msp.add_blockref("Border", insert=(0, 0))
+msp.add_text("SH 6775", dxfattribs={"height": 3.5}).set_placement((420, 500))
+doc.saveas(sys.argv[1])
+`,
+          healthyDxf,
+        ],
+        { cwd: workDir, windowsHide: true }
+      );
+      await fs.writeFile(corruptDxf, 'this is not a valid DXF file', 'utf8');
+
+      const { parsed } = await runExtractCli(workDir, {
+        slSheets: [
+          {
+            pageNumber: 1,
+            sheetCategory: 'I_SHEET',
+            sheetCode: 'I-1',
+            subViews: ['LIFT_SECTION_VIEW'],
+            elevatorIds: ['PE01'],
+            dxfPath: healthyDxf,
+          },
+          {
+            pageNumber: 2,
+            sheetCategory: 'I_SHEET',
+            sheetCode: 'I-2',
+            subViews: ['LIFT_SECTION_VIEW'],
+            elevatorIds: ['PE01'],
+            dxfPath: corruptDxf,
+          },
+        ],
+        approvedSheets: [],
+      });
+
+      assert.equal(parsed.ok, true);
+      assert.equal(parsed.slPages.length, 2);
+      const healthyPage = parsed.slPages.find((p) => p.pageNumber === 1);
+      assert.ok(healthyPage);
+      assert.equal(
+        healthyPage.dimensionCallouts.find((d) => d.canonicalKey === 'shaft_headroom_sh')?.numericValue,
+        6775
+      );
+      const failedPage = parsed.slPages.find((p) => p.pageNumber === 2);
+      assert.ok(failedPage);
+      assert.equal(
+        failedPage.warnings.some((warning) => warning.includes('DXF extraction failed:')),
+        true
+      );
+      assert.equal(failedPage.specParams.length, 0);
+      const failedExtra = parsed.slCadExtras.find((extra) => extra.pageNumber === 2);
+      assert.equal(failedExtra?.healthStatus, 'EXPLODED_OR_RASTER_UNREADABLE');
+      assert.equal(
+        failedExtra?.healthWarnings.some((warning) => warning.includes('DXF extraction failed:')),
+        true
+      );
+    } finally {
+      await fs.rm(workDir, { recursive: true, force: true });
+    }
+  });
+
+  it('guards _parse_num_unit backtracking, braced MTEXT overrides, INSUNITS=5 mm delta, wide Floor Distance, far COP, and dense clustering speed', async () => {
+    const workDir = await fs.mkdtemp(path.join(os.tmpdir(), 'kone-dwg-ext-rev-'));
+    try {
+      const pyScript = `
+import json, sys, time
+from pathlib import Path
+import ezdxf
+sys.path.insert(0, ${JSON.stringify(PYTHON_DIR)})
+from dwg.flattener import DwgDimensionAtom, DwgLineSeg, DwgTextAtom, FlattenedDwgSheet, flatten_dxf_sheet
+from dwg.extractors import _local_car_plan_cluster, _parse_num_unit, extract_dwg_floor_charts, extract_dwg_msl_and_landing
+from dwg.cad_signals import detect_dimension_overrides
+
+work = Path(sys.argv[1])
+
+# 1. _parse_num_unit backtracking checks
+num_cases = {
+    "1600x1400": _parse_num_unit("1600x1400"),
+    "900x2100": _parse_num_unit("900x2100"),
+    "24persons": _parse_num_unit("24persons"),
+    "2500mmx2000mm": _parse_num_unit("2500mmx2000mm"),
+    "30000 max": _parse_num_unit("30000 max"),
+    "1 600 kg": _parse_num_unit("1 600 kg"),
+}
+
+# 2. Braced MTEXT overrides + INSUNITS=5 mm override not scaled 10x
+fake_sheet = FlattenedDwgSheet(
+    dxf_path="syn.dxf",
+    dwg_version="AC1032",
+    insunits=5,
+    layout_names=[],
+    frame_bbox=(0.0, 0.0, 841.0, 594.0),
+    frame_source="BLOCK:Border",
+    text_atoms=[],
+    paper_space_texts=[],
+    lines=[],
+    dimensions=[
+        DwgDimensionAtom(raw_text="{" + chr(92) + "A1;4550 (MIN)}", display_text="", measured_value=4600.0, nx=0.2, ny=0.2, layer="0", block_path=""),
+        DwgDimensionAtom(raw_text="{" + chr(92) + "H1.0x;" + chr(92) + "C1;4550}", display_text="", measured_value=4600.0, nx=0.3, ny=0.2, layer="0", block_path=""),
+        DwgDimensionAtom(raw_text="1400", display_text="1400", measured_value=1500.0, nx=0.4, ny=0.2, layer="0", block_path=""),
+    ],
+    insert_blocks=[],
+    revclouds=[],
+    off_sheet_entity_count=0,
+    raster_underlay_count=0,
+    unresolved_xrefs=[],
+    health_status="HEALTHY",
+    health_warnings=[],
+)
+ovrs = detect_dimension_overrides(fake_sheet, "approved", 1, "I-1")
+
+# 3. Wide single-strip Floor Chart preserving right-aligned Floor Distance at dist_hdr.nx + 0.05
+doc_fc = ezdxf.new("R2010")
+w, h = 841.0, 594.0
+b = doc_fc.blocks.new("Border")
+b.add_lwpolyline([(0, 0), (w, 0), (w, h), (0, h)], close=True)
+msp = doc_fc.modelspace()
+msp.add_blockref("Border", insert=(0, 0))
+def put(txt, nx, ny):
+    msp.add_text(txt, dxfattribs={"height": 2.5}).set_placement((nx * w, (1.0 - ny) * h))
+put("Floor NO", 0.15, 0.20)
+put("A", 0.22, 0.20)
+put("Floor Mark", 0.28, 0.20)
+put("Floor Distance", 0.36, 0.20)
+put("2", 0.15, 0.26)
+put("X", 0.22, 0.26)
+put("1", 0.28, 0.26)
+put("1", 0.15, 0.31)
+put("M", 0.22, 0.31)
+put("G", 0.28, 0.31)
+put("3500", 0.41, 0.31)
+p_fc = work / "wide_fc.dxf"
+doc_fc.saveas(p_fc)
+fcs = extract_dwg_floor_charts(flatten_dxf_sheet(p_fc), 1, ["PE01"], sheet_category="FLOOR_CHART", sub_views=["FLOOR_CHART_SCHEDULE"])
+
+# 4. Far-outside COP (0.35 away from cluster) must be NEEDS_VERIFICATION
+far_sheet = FlattenedDwgSheet(
+    dxf_path="far.dxf",
+    dwg_version="AC1032",
+    insunits=4,
+    layout_names=[],
+    frame_bbox=(0.0, 0.0, 841.0, 594.0),
+    frame_source="BLOCK:Border",
+    text_atoms=[
+        DwgTextAtom("COP", "COP", "TEXT", 450, 300, 0.50, 0.50, 0.005, 0.0, "0", "", True, False, None),
+    ],
+    paper_space_texts=[],
+    lines=[
+        DwgLineSeg(0.10, 0.40, 0.20, 0.40, "0"),
+        DwgLineSeg(0.20, 0.40, 0.20, 0.60, "0"),
+        DwgLineSeg(0.20, 0.60, 0.10, 0.60, "0"),
+        DwgLineSeg(0.10, 0.60, 0.10, 0.40, "0"),
+    ],
+    dimensions=[],
+    insert_blocks=[],
+    revclouds=[],
+    off_sheet_entity_count=0,
+    raster_underlay_count=0,
+    unresolved_xrefs=[],
+    health_status="HEALTHY",
+    health_warnings=[],
+)
+far_params, _ = extract_dwg_msl_and_landing(far_sheet, 1, ["PE01"], sheet_category="COP_DRAWING", sub_views=["COP_PANEL_VIEW"])
+cop_param = next((p for p in far_params if p.get("canonicalKey") == "cop_wall_position"), None)
+
+# 5. Dense 5,000-line cluster timing (< 4000ms under parallel load; idle ~392ms)
+dense_lines = [
+    DwgLineSeg(0.10 + (i % 100) * 0.007, 0.10 + (i // 100) * 0.015, 0.105 + (i % 100) * 0.007, 0.10 + (i // 100) * 0.015, "0")
+    for i in range(5000)
+]
+dense_sheet = FlattenedDwgSheet(
+    dxf_path="dense.dxf", dwg_version="AC1032", insunits=4, layout_names=[],
+    frame_bbox=(0.0, 0.0, 841.0, 594.0), frame_source="BLOCK:Border",
+    text_atoms=[], paper_space_texts=[], lines=dense_lines, dimensions=[],
+    insert_blocks=[], revclouds=[], off_sheet_entity_count=0, raster_underlay_count=0,
+    unresolved_xrefs=[], health_status="HEALTHY", health_warnings=[],
+)
+t0 = time.perf_counter()
+_local_car_plan_cluster(dense_sheet, 0.45, 0.45)
+cluster_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+
+print(json.dumps({
+    "numCases": {k: [v[0], v[1]] for k, v in num_cases.items()},
+    "ovrs": [{"raw": o["rawText"], "disp": o["displayedValue"], "meas": o["measuredValue"], "delta": o["deltaMm"]} for o in ovrs],
+    "travelSumMm": fcs[0]["travelSumMm"] if fcs else None,
+    "copVerif": cop_param["verificationStatus"] if cop_param else None,
+    "clusterMs": cluster_ms,
+}))
+`;
+      const { stdout } = await execFileAsync(pythonExe, ['-c', pyScript, workDir], {
+        cwd: PYTHON_DIR,
+        env: { ...process.env, PYTHONUNBUFFERED: '1' },
+        windowsHide: true,
+      });
+      const res = JSON.parse(String(stdout).trim()) as {
+        numCases: Record<string, [number | null, string | null]>;
+        ovrs: Array<{ raw: string; disp: number; meas: number; delta: number }>;
+        travelSumMm: number | null;
+        copVerif: string | null;
+        clusterMs: number;
+      };
+      assert.deepEqual(res.numCases['1600x1400'], [1600, null]);
+      assert.deepEqual(res.numCases['900x2100'], [900, null]);
+      assert.deepEqual(res.numCases['24persons'], [24, null]);
+      assert.deepEqual(res.numCases['2500mmx2000mm'], [2500, null]);
+      assert.deepEqual(res.numCases['30000 max'], [30000, null]);
+      assert.deepEqual(res.numCases['1 600 kg'], [1600, 'kg']);
+      assert.equal(res.ovrs.length, 3);
+      assert.equal(res.ovrs[0]?.disp, 4550);
+      assert.equal(res.ovrs[1]?.disp, 4550);
+      assert.equal(res.ovrs[2]?.meas, 1500);
+      assert.equal(res.ovrs[2]?.delta, -100);
+      assert.equal(res.travelSumMm, 3500);
+      assert.equal(res.copVerif, 'NEEDS_VERIFICATION');
+      assert.ok(res.clusterMs < 4000, `Expected < 4000ms under parallel load, got ${res.clusterMs}ms`);
     } finally {
       await fs.rm(workDir, { recursive: true, force: true });
     }

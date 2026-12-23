@@ -21,6 +21,7 @@ import {
   PythonWorkerError,
   PythonWorkerProgressEvent,
   runPythonWorkerJson,
+  sanitizeWorkerText,
 } from '../gads/pythonWorker.js';
 
 const PYTHON_DIR = path.resolve(__dirname, '../../../python');
@@ -169,13 +170,23 @@ export class PythonDwgIngestWorker implements DwgIngestWorker {
     return withTempJsonConfig('dwg-ingest', input, async (configPath) => {
       const res = await runPythonWorkerJson<
         { ok: boolean; code?: string; message?: string } & Partial<DwgIngestResult>
-      >(this.scriptPath, ['--input', configPath], INGEST_TIMEOUT_MS, onProgress);
+      >(this.scriptPath, ['--input', configPath], INGEST_TIMEOUT_MS, onProgress, undefined, {
+        acceptJsonOnNonZeroExit: true,
+      });
 
       if (!res.ok) {
         const code = res.code ?? 'DWG_INGEST_FAILED';
-        const message = res.message ?? 'CAD ingest failed.';
-        if (code === 'NO_VALID_CAD_FILES' || code === 'INVALID_ZIP_ARCHIVE') {
+        const message = sanitizeWorkerText(res.message ?? '') || 'CAD ingest failed.';
+        if (
+          code === 'NO_VALID_CAD_FILES' ||
+          code === 'INVALID_ZIP_ARCHIVE' ||
+          code === 'ZIP_LIMIT_EXCEEDED' ||
+          code === 'ZIP_SIZE_EXCEEDED'
+        ) {
           throw new PdfValidationError(code, message, 400);
+        }
+        if (code === 'ODA_CONVERTER_UNAVAILABLE') {
+          throw new PdfValidationError(code, message, 503);
         }
         throw new PythonWorkerError(code, message, 500);
       }
@@ -201,12 +212,14 @@ export class PythonDwgDiscoveryWorker implements DwgDiscoveryWorker {
     return withTempJsonConfig('dwg-discover', input, async (configPath) => {
       const res = await runPythonWorkerJson<
         { ok: boolean; code?: string; message?: string } & Partial<DwgDiscoverResult>
-      >(this.scriptPath, ['--input', configPath], DISCOVERY_TIMEOUT_MS, onProgress);
+      >(this.scriptPath, ['--input', configPath], DISCOVERY_TIMEOUT_MS, onProgress, undefined, {
+        acceptJsonOnNonZeroExit: true,
+      });
 
       if (!res.ok) {
         throw new PythonWorkerError(
           res.code ?? 'DWG_DISCOVERY_FAILED',
-          res.message ?? 'DWG sheet discovery failed.',
+          sanitizeWorkerText(res.message ?? '') || 'DWG sheet discovery failed.',
           500
         );
       }
@@ -229,12 +242,14 @@ export class PythonDwgExtractionWorker implements DwgExtractionWorker {
     return withTempJsonConfig('dwg-extract', input, async (configPath) => {
       const res = await runPythonWorkerJson<
         { ok: boolean; code?: string; message?: string } & Partial<DwgExtractResult>
-      >(this.scriptPath, ['--input', configPath], EXTRACTION_TIMEOUT_MS, onProgress);
+      >(this.scriptPath, ['--input', configPath], EXTRACTION_TIMEOUT_MS, onProgress, undefined, {
+        acceptJsonOnNonZeroExit: true,
+      });
 
       if (!res.ok) {
         throw new PythonWorkerError(
           res.code ?? 'DWG_EXTRACT_FAILED',
-          res.message ?? 'DWG extraction failed.',
+          sanitizeWorkerText(res.message ?? '') || 'DWG extraction failed.',
           500
         );
       }
@@ -265,12 +280,14 @@ export class PythonDwgOverlayWorker implements DwgOverlayWorker {
     ];
     const res = await runPythonWorkerJson<
       { ok: boolean; code?: string; message?: string } & Partial<DwgOverlayResult>
-    >(this.scriptPath, args, OVERLAY_TIMEOUT_MS);
+    >(this.scriptPath, args, OVERLAY_TIMEOUT_MS, undefined, undefined, {
+      acceptJsonOnNonZeroExit: true,
+    });
 
     if (!res.ok) {
       throw new PythonWorkerError(
         res.code ?? 'DWG_OVERLAY_FAILED',
-        res.message ?? 'DWG vector overlay generation failed.',
+        sanitizeWorkerText(res.message ?? '') || 'DWG vector overlay generation failed.',
         500
       );
     }
@@ -300,12 +317,14 @@ export class PythonDwgRenderWorker implements DwgRenderWorker {
     ];
     const res = await runPythonWorkerJson<
       { ok: boolean; code?: string; message?: string } & Partial<DwgRenderResult>
-    >(this.scriptPath, args, RENDER_TIMEOUT_MS);
+    >(this.scriptPath, args, RENDER_TIMEOUT_MS, undefined, undefined, {
+      acceptJsonOnNonZeroExit: true,
+    });
 
     if (!res.ok) {
       throw new PythonWorkerError(
         res.code ?? 'DWG_RENDER_FAILED',
-        res.message ?? 'DWG page rendering failed.',
+        sanitizeWorkerText(res.message ?? '') || 'DWG page rendering failed.',
         500
       );
     }

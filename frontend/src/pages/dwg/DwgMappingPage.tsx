@@ -13,7 +13,7 @@ import type {
   DwgProjectWorkspace,
   DwgSlotKey,
 } from '../../types/dwg.js';
-import { DwgWizardLayout } from './DwgProjectSetupPage.js';
+import { DwgWizardLayout, hasActiveConvertibleSheets } from './DwgProjectSetupPage.js';
 
 interface DwgMappingPageProps {
   project: DwgProjectWorkspace;
@@ -55,6 +55,9 @@ export const DwgMappingPage: React.FC<DwgMappingPageProps> = ({
   onSwitchMode,
 }) => {
   const isBusy = isDiscoveringAndProposing || isProposing || isSaving;
+  const bothSlotsReady =
+    hasActiveConvertibleSheets(project.files.slDwg) &&
+    hasActiveConvertibleSheets(project.files.approvedDwg);
   const { progress, elapsedSeconds } = useDwgLiveProgress(
     project.projectId,
     isDiscoveringAndProposing,
@@ -153,11 +156,11 @@ export const DwgMappingPage: React.FC<DwgMappingPageProps> = ({
         <div style={styles.emptyCard}>
           <h2 style={styles.emptyTitle}>No Sheet Mapping Generated Yet</h2>
           <p style={styles.emptyText}>
-            {project.discoverySummary
+            {bothSlotsReady
               ? 'Run full CAD sheet discovery and generate proposed Supply-Line ↔ Customer-Approved sheet pairs.'
               : 'Upload and triage both CAD drawing bundles on Step 2 before running full sheet discovery.'}
           </p>
-          {project.discoverySummary ? (
+          {bothSlotsReady ? (
             <button
               type="button"
               disabled={isBusy}

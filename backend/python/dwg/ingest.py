@@ -549,7 +549,7 @@ def ingest_cad_slot(config: Dict[str, Any]) -> Dict[str, Any]:
                     "suspectedDuplicate": False,
                     "duplicateReason": None,
                     "thumbFilename": None,
-                    "effectiveSkipped": False,
+                    "effectiveSkipped": conversion_failed,
                     "manualOverride": None,
                 }
             )

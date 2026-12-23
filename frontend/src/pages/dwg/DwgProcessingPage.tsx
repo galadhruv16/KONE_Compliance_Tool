@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   GadLiveProgressPanel,
   GadProgressPhaseItem,
@@ -43,6 +43,46 @@ export const DwgProcessingPage: React.FC<DwgProcessingPageProps> = ({
     isAnalyzing,
     ['EXTRACT_AND_COMPARE']
   );
+  const [monotonicState, setMonotonicState] = useState({
+    maxPct: 0,
+    sawApproved: false,
+    sawCompare: false,
+    sawDone: false,
+  });
+
+  useEffect(() => {
+    setMonotonicState({ maxPct: 0, sawApproved: false, sawCompare: false, sawDone: false });
+  }, [project.projectId, rerunRequested]);
+
+  useEffect(() => {
+    if (!isAnalyzing && progress?.status !== 'COMPLETED') return;
+    const pct = progress?.status === 'COMPLETED' ? 100 : (progress?.percent ?? 0);
+    const phase = progress?.phase ?? '';
+    setMonotonicState((prev) => {
+      const nextMaxPct = Math.max(prev.maxPct, pct);
+      const nextSawApproved = prev.sawApproved || phase === 'EXTRACT_APPROVED_PAGE';
+      const nextSawCompare = prev.sawCompare || phase === 'COMPARE' || nextMaxPct >= 85;
+      const nextSawDone =
+        prev.sawDone ||
+        progress?.status === 'COMPLETED' ||
+        phase === 'DONE' ||
+        nextMaxPct >= 100;
+      if (
+        nextMaxPct === prev.maxPct &&
+        nextSawApproved === prev.sawApproved &&
+        nextSawCompare === prev.sawCompare &&
+        nextSawDone === prev.sawDone
+      ) {
+        return prev;
+      }
+      return {
+        maxPct: nextMaxPct,
+        sawApproved: nextSawApproved,
+        sawCompare: nextSawCompare,
+        sawDone: nextSawDone,
+      };
+    });
+  }, [isAnalyzing, progress?.status, progress?.percent, progress?.phase]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -66,6 +106,7 @@ export const DwgProcessingPage: React.FC<DwgProcessingPageProps> = ({
     const key = project.projectId;
     if (activeAnalyzeRequests.has(key)) return;
     activeAnalyzeRequests.add(key);
+    setMonotonicState({ maxPct: 0, sawApproved: false, sawCompare: false, sawDone: false });
     try {
       const res = await onRunAnalyze();
       if (res && mountedRef.current) {
@@ -90,31 +131,43 @@ export const DwgProcessingPage: React.FC<DwgProcessingPageProps> = ({
   }, [project.projectId, rerunRequested, shouldAutoStart, analyzeError]);
 
   const phases = useMemo<GadProgressPhaseItem[]>(() => {
-    const pct = progress?.status === 'COMPLETED' ? 100 : (progress?.percent ?? 0);
+    const pct = monotonicState.maxPct;
     const phase = progress?.phase ?? '';
+    const inCompare = monotonicState.sawCompare || phase === 'COMPARE' || pct >= 85;
+    const isDone =
+      monotonicState.sawDone ||
+      progress?.status === 'COMPLETED' ||
+      phase === 'DONE' ||
+      pct >= 100;
+    const isExtracting = !inCompare && !isDone && (isAnalyzing || pct > 0);
     return [
       {
         label: 'Supply-Line CAD Spec & Dimension Extraction',
-        done: pct >= 45 || phase === 'EXTRACT_APPROVED_PAGE' || phase === 'COMPARE_FLEET' || phase === 'BUILD_SUMMARY' || phase === 'DONE',
-        active: pct < 45 && (phase === 'EXTRACT_SL_PAGE' || phase === 'STARTING' || isAnalyzing),
+        done: inCompare || isDone,
+        active: isExtracting,
       },
       {
         label: 'Customer-Approved CAD Spec & Dimension Extraction',
-        done: pct >= 85 || phase === 'COMPARE_FLEET' || phase === 'BUILD_SUMMARY' || phase === 'DONE',
-        active: (pct >= 45 && pct < 85) || phase === 'EXTRACT_APPROVED_PAGE',
+        done: inCompare || isDone,
+        active:
+          isExtracting &&
+          (monotonicState.sawApproved ||
+            phase === 'EXTRACT_APPROVED_PAGE' ||
+            pct >= 45 ||
+            isAnalyzing),
       },
       {
         label: 'Floor-Chart & Fleet Comparison',
-        done: pct >= 95 || phase === 'BUILD_SUMMARY' || phase === 'DONE',
-        active: (pct >= 85 && pct < 95) || phase === 'COMPARE_FLEET',
+        done: isDone,
+        active: inCompare && !isDone,
       },
       {
         label: 'MS2 Gate Verdict & Action Summary',
-        done: pct >= 100 || phase === 'DONE',
-        active: (pct >= 95 && pct < 100) || phase === 'BUILD_SUMMARY',
+        done: isDone,
+        active: !isDone && pct >= 95,
       },
     ];
-  }, [progress, isAnalyzing]);
+  }, [monotonicState, progress?.phase, progress?.status, isAnalyzing]);
 
   return (
     <DwgWizardLayout

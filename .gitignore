@@ -82,3 +82,7 @@ reports/
 *.pptx
 *.ppt
 *.zip
+
+# Local scratch / verification reports
+Dwg_implementation_report.MD
+VERIFICATION_REPORT.md

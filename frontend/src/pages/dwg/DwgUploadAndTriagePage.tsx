@@ -53,7 +53,11 @@ const HEALTH_DESCRIPTIONS: Record<DwgSheetHealthStatus, string> = {
 };
 
 function countActiveSheets(sheets: DwgSheetInventoryItem[]): number {
-  return sheets.reduce((count, sheet) => count + (sheet.effectiveSkipped ? 0 : 1), 0);
+  return sheets.reduce(
+    (count, sheet) =>
+      count + (!sheet.effectiveSkipped && sheet.healthStatus !== 'CONVERSION_FAILED' ? 1 : 0),
+    0
+  );
 }
 
 interface DwgUploadBayProps {
@@ -300,7 +304,9 @@ const DwgUploadBay: React.FC<DwgUploadBayProps> = ({
                       : '#B91C1C';
                   const duplicateTitle =
                     sheet.duplicateReason || 'Potential duplicate sheet detected during ingest.';
-                  const isSkipped = sheet.effectiveSkipped;
+                  const isConversionFailed = sheet.healthStatus === 'CONVERSION_FAILED';
+                  const hasPreview = Boolean(sheet.thumbFilename) && !isConversionFailed;
+                  const isSkipped = sheet.effectiveSkipped || isConversionFailed;
                   const cardBorderColor = isSkipped
                     ? '#FDE68A'
                     : sheet.healthStatus !== 'HEALTHY'
@@ -321,31 +327,45 @@ const DwgUploadBay: React.FC<DwgUploadBayProps> = ({
                         borderColor: cardBorderColor,
                       }}
                     >
-                      <button
-                        type="button"
-                        style={styles.thumbImgBtn}
-                        title={`Inspect ${sheet.originalFilename || `Page ${sheet.pageNumber}`} in Hi-Res viewer`}
-                        onClick={() => onPreviewPage(slotKey, sheet.pageNumber)}
-                      >
-                        <div style={styles.thumbImgWrap}>
-                          <img
-                            src={getDwgThumbnailUrl(
-                              projectId,
-                              slotKey,
-                              sheet.pageNumber,
-                              cacheVersion,
-                              'raw'
-                            )}
-                            alt={`${title} Page ${sheet.pageNumber} - ${sheet.originalFilename}`}
-                            style={styles.thumbImg}
-                            loading="lazy"
-                          />
+                      {hasPreview ? (
+                        <button
+                          type="button"
+                          style={styles.thumbImgBtn}
+                          title={`Inspect ${sheet.originalFilename || `Page ${sheet.pageNumber}`} in Hi-Res viewer`}
+                          onClick={() => onPreviewPage(slotKey, sheet.pageNumber)}
+                        >
+                          <div style={styles.thumbImgWrap}>
+                            <img
+                              src={getDwgThumbnailUrl(
+                                projectId,
+                                slotKey,
+                                sheet.pageNumber,
+                                cacheVersion,
+                                'raw'
+                              )}
+                              alt={`${title} Page ${sheet.pageNumber} - ${sheet.originalFilename}`}
+                              style={styles.thumbImg}
+                              loading="lazy"
+                            />
+                          </div>
+                        </button>
+                      ) : (
+                        <div style={localStyles.previewPlaceholder}>
+                          <span style={localStyles.previewPlaceholderText}>
+                            {isConversionFailed
+                              ? 'Preview unavailable (conversion failed)'
+                              : 'Preview unavailable'}
+                          </span>
                         </div>
-                      </button>
+                      )}
 
                       <div style={styles.thumbCaption}>
                         <span style={styles.thumbPageNum}>Page {sheet.pageNumber}</span>
-                        {isSkipped && <span style={localStyles.skippedTag}>Skipped</span>}
+                        {isSkipped && (
+                          <span style={localStyles.skippedTag}>
+                            {isConversionFailed ? 'Failed' : 'Skipped'}
+                          </span>
+                        )}
                       </div>
 
                       <div
@@ -397,31 +417,40 @@ const DwgUploadBay: React.FC<DwgUploadBayProps> = ({
                       )}
 
                       <div style={localStyles.sheetActionRow}>
-                        <button
-                          type="button"
-                          disabled={isBusy}
-                          title={
-                            isSkipped
-                              ? 'Include this sheet in CAD extraction and comparison'
-                              : 'Skip this sheet from CAD extraction and comparison'
-                          }
-                          style={{
-                            ...(isSkipped
-                              ? localStyles.includeBtn
-                              : {
-                                  ...styles.miniBtnSkip,
-                                  width: '100%',
-                                  padding: '4px 8px',
-                                  fontSize: '11px',
-                                  borderRadius: '5px',
-                                }),
-                            opacity: isBusy ? 0.55 : 1,
-                            cursor: isBusy ? 'not-allowed' : 'pointer',
-                          }}
-                          onClick={() => onToggleSheetSkip(slot, sheet.pageNumber, !isSkipped)}
-                        >
-                          {isSkipped ? 'Include' : 'Skip'}
-                        </button>
+                        {isConversionFailed ? (
+                          <span
+                            style={localStyles.excludedFailedPill}
+                            title="Sheets that failed CAD conversion cannot be included in comparison."
+                          >
+                            Excluded (failed)
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            title={
+                              isSkipped
+                                ? 'Include this sheet in CAD extraction and comparison'
+                                : 'Skip this sheet from CAD extraction and comparison'
+                            }
+                            style={{
+                              ...(isSkipped
+                                ? localStyles.includeBtn
+                                : {
+                                    ...styles.miniBtnSkip,
+                                    width: '100%',
+                                    padding: '4px 8px',
+                                    fontSize: '11px',
+                                    borderRadius: '5px',
+                                  }),
+                              opacity: isBusy ? 0.55 : 1,
+                              cursor: isBusy ? 'not-allowed' : 'pointer',
+                            }}
+                            onClick={() => onToggleSheetSkip(slot, sheet.pageNumber, !isSkipped)}
+                          >
+                            {isSkipped ? 'Include' : 'Skip'}
+                          </button>
+                        )}
                       </div>
                     </div>
                   );
@@ -893,6 +922,37 @@ const localStyles: Record<string, React.CSSProperties> = {
     display: 'flex',
     gap: '4px',
     marginTop: '2px',
+  },
+  previewPlaceholder: {
+    width: '100%',
+    aspectRatio: '4 / 3',
+    borderRadius: '6px',
+    border: '1px dashed #CBD5E1',
+    backgroundColor: '#F1F5F9',
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: '10px',
+    textAlign: 'center',
+    boxSizing: 'border-box',
+  },
+  previewPlaceholderText: {
+    fontSize: '11px',
+    fontWeight: 600,
+    color: '#64748B',
+    lineHeight: '1.35',
+  },
+  excludedFailedPill: {
+    width: '100%',
+    textAlign: 'center',
+    fontSize: '11px',
+    fontWeight: 600,
+    padding: '4px 8px',
+    borderRadius: '5px',
+    border: '1px solid #E2E8F0',
+    backgroundColor: '#F1F5F9',
+    color: '#64748B',
+    boxSizing: 'border-box',
   },
   includeBtn: {
     width: '100%',

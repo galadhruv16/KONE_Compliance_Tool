@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, as_completed
 import os
 from pathlib import Path
 import re
@@ -15,21 +15,31 @@ from dwg.flattener import DwgTextAtom, FlattenedDwgSheet, flatten_dxf_sheet
 from pdf_utils import (
     NON_LIFT_TOKENS,
     _ALPHA_LEFT_SKIP,
+    _BAD_LIFT_SUBSTRINGS,
+    _HYPHEN_SPACE_PAT,
+    _LIFT_RANGE_PAT,
+    _LIFT_SINGLE_PAT,
     _LONG_MP_TOKEN_PAT,
     _LONG_T_TOKEN_PAT,
+    _NON_LIFT_COMPOUND_PAT,
     _NON_LIFT_PREFIX_PAT,
+    _OCR_SLIP_GENERAL_ZERO_PAT,
+    _OCR_SLIP_PE_BRACKET_PAT,
+    _OCR_SLIP_PE_ZERO_PAT,
+    _OCR_SLIP_ZERO_I_PAT,
     canonicalize_lift_display,
     emit_progress,
-    expand_lift_token_or_range,
     lift_canonical_key,
 )
 from rule_pack import get_cover_page_exclusions, get_view_signatures
 
 
 _SI_UNIT_PREFIXES = frozenset({"MM", "CM", "KG", "KN", "HZ"})
-_SHORTHAND_RANGE_RE = re.compile(
-    r"\b([A-Za-z]\d{1,2}-[A-Za-z]{1,4})(\d{1,2})\s*[-~]\s*(\d{1,2})(?![A-Za-z0-9-])"
+_CROSS_REF_TECH_SPEC_RE = re.compile(
+    r"(?:see|refer(?:\s+to)?|as\s+per)\s+technical\s+specification[^\n.]*",
+    re.IGNORECASE,
 )
+_MTEXT_FORMAT_RE = re.compile(r"\{|\}|\\P|\\[LlOoKk~]|\\[A-Za-z][^;\r\n{}\\]*;")
 _DOT_RANGE_RE = re.compile(
     r"\b((?:[A-Za-z]\d{1,2}-)?[A-Za-z]{1,4}\d{1,3})\s*\.{2,3}\s*((?:[A-Za-z]\d{1,2}-)?[A-Za-z]{1,4}\d{1,3})\b"
 )
@@ -45,6 +55,7 @@ _PAGE_OF_RE = re.compile(r"\bPage\s+(\d{1,3}\s+of\s+\d{1,3})\b", re.IGNORECASE)
 _SHEET_PAREN_LABEL_RE = re.compile(r"\b(\d{1,3}\s*\(\s*\d{1,3}\s*\))")
 _REV_TAG_RE = re.compile(r"\b(?:REV(?:ISION)?\s*[:\-]?\s*)?(R\d{1,2})(?!\.\d)\b", re.IGNORECASE)
 _SAP_4_RE = re.compile(r"(?<![A-Za-z0-9-])(4\d{7})(?![A-Za-z0-9-])")
+_SAP_8_RE = re.compile(r"(?<![A-Za-z0-9-])(\d{8})(?![A-Za-z0-9-])")
 
 _ABBREV_HEADER_RE = re.compile(
     r"^\s*abbreviations(?:\s+used)?\s*:?|\babbreviations\s*:|\babbreviations\s+used\b",
@@ -99,8 +110,9 @@ _EQUIP_STOP_KEYWORDS = (
     "guide rail force",
 )
 _BUILDER_NOTE_STOP_RE = re.compile(
-    r"(?:important\s+information\s+for\s+builders|all\s+the\s+items|see\s+technical\s+specification|"
-    r"refer\s+technical\s+specification|rated\s+load|rated\s+speed|safety\s+code|kone\s+product\s+type)",
+    r"(?:important\s+information\s+for\s+builders|all\s+the\s+items|"
+    r"(?:see|refer(?:\s+to)?|as\s+per)\s+technical\s+specification|"
+    r"rated\s+load|rated\s+speed|safety\s+code|kone\s+product\s+type)",
     re.IGNORECASE,
 )
 _EXCEPTION_RE = re.compile(
@@ -129,8 +141,8 @@ _SHEET_CODE_CATEGORY_MAP = {
     "I": "I_SHEET",
     "A": "LAYOUT_A_SHEET",
     "B": "LAYOUT_B_SHEET",
-    "M": "COP_DRAWING",
-    "S": "CAR_INTERIOR_DRAWING",
+    "M": "CAR_INTERIOR_DRAWING",
+    "S": "COP_DRAWING",
     "L": "LANDING_DRAWING",
 }
 _SHEET_CATEGORIES = (
@@ -143,6 +155,16 @@ _SHEET_CATEGORIES = (
     "CAR_INTERIOR_DRAWING",
     "COP_DRAWING",
 )
+_DEFAULT_CATEGORY_SUBVIEW: Dict[str, str] = {
+    "G_SHEET": "TECH_SPEC_TABLE",
+    "I_SHEET": "CAR_SHAFT_SECTION",
+    "LAYOUT_A_SHEET": "AUTHORITY_CLEARANCE_TABLE",
+    "LAYOUT_B_SHEET": "BUILDER_PIT_FORCES",
+    "FLOOR_CHART": "FLOOR_CHART_SCHEDULE",
+    "LANDING_DRAWING": "LANDING_OPENING_VIEW",
+    "CAR_INTERIOR_DRAWING": "CAR_INTERIOR_ITEMS",
+    "COP_DRAWING": "COP_PANEL_VIEW",
+}
 _BLOCK_SUBVIEW_HINTS = (
     ("shaft_toppitsectionview", "LIFT_SECTION_VIEW"),
     ("plan_carandwellplan", "CAR_SHAFT_PLAN"),
@@ -161,7 +183,8 @@ _TB_UMBRELLA_PATTERNS = frozenset(
     }
 )
 _INLINE_LIFT_SAP_4_RE = re.compile(
-    r"\b((?:[A-Z]{1,3}\d{0,2}\s*[- ]\s*)?[A-Z]{1,4}\s*0?\d{1,2})\s*(?:\(\s*|\s*[:\-]\s*|\s+)(4\d{7})(?!\d)\s*\)?",
+    r"\b((?:[A-Z]{1,3}\d{0,2}\s*[- ]\s*)?[A-Z]{1,4}\s*0?\d{1,2})\s*"
+    r"(?:\(\s*(4\d{7})\s*\)|:\s*(4\d{7})(?!\d)|-\s*(4\d{7})(?!\d))",
     re.IGNORECASE,
 )
 
@@ -193,58 +216,56 @@ def _is_valid_dwg_lift_token(token: str) -> bool:
 
 
 def expand_dwg_lift_ranges(raw: str) -> List[str]:
-    """Expand DWG shorthand numeric-suffix ranges and standard lift ranges into canonical IDs."""
+    """Expand standard/shorthand lift ranges and single tokens in source order."""
     if not raw:
         return []
     cleaned = raw.replace("–", "-").replace("—", "-").replace("−", "-")
     cleaned = _DOT_RANGE_RE.sub(r"\1-\2", cleaned)
+    cleaned = _OCR_SLIP_PE_BRACKET_PAT.sub("PE", cleaned)
+    cleaned = _OCR_SLIP_PE_ZERO_PAT.sub("0", cleaned)
+    cleaned = _OCR_SLIP_GENERAL_ZERO_PAT.sub(r"\g<1>0\g<2>", cleaned)
+    cleaned = _OCR_SLIP_ZERO_I_PAT.sub(r"\g<1>1\g<2>", cleaned)
+    cleaned = _HYPHEN_SPACE_PAT.sub(r"\1-\2", cleaned)
 
-    shorthand_expanded: List[str] = []
+    events: List[Tuple[int, int, List[str]]] = []
+    covered_spans: List[Tuple[int, int]] = []
+    for m in _LIFT_RANGE_PAT.finditer(cleaned):
+        tower_prefix = (m.group(1) or "").upper()
+        alpha_left = (m.group(2) or "").upper()
+        num_left_str = m.group(3)
+        alpha_right = (m.group(4) or alpha_left).upper()
+        num_right_str = m.group(5)
+        if alpha_left != alpha_right:
+            continue
+        if alpha_left in _ALPHA_LEFT_SKIP or alpha_left in _SI_UNIT_PREFIXES:
+            continue
+        start_num = int(num_left_str)
+        end_num = int(num_right_str)
+        if start_num == 0 or not (1 <= (end_num - start_num) <= 24):
+            continue
+        pad_width = max(len(num_left_str), len(num_right_str))
+        tokens = [
+            f"{tower_prefix}{alpha_left}{str(num).zfill(pad_width)}"
+            for num in range(start_num, end_num + 1)
+        ]
+        events.append((m.start(), m.end(), tokens))
+        covered_spans.append((m.start(), m.end()))
 
-    def _replace_shorthand(match: re.Match[str]) -> str:
-        prefix = match.group(1).upper()
-        start_str = match.group(2)
-        end_str = match.group(3)
-        start_num = int(start_str)
-        end_num = int(end_str)
-        tail_alpha = prefix.split("-", 1)[1] if "-" in prefix else prefix
-        if tail_alpha in _SI_UNIT_PREFIXES or tail_alpha in _ALPHA_LEFT_SKIP:
-            return match.group(0)
-        if start_num >= 1 and start_num < end_num and (end_num - start_num) <= 30:
-            pad_width = len(start_str)
-            items = [
-                f"{prefix}{str(num).zfill(pad_width)}"
-                for num in range(start_num, end_num + 1)
-            ]
-            shorthand_expanded.extend(items)
-            return " ".join(items)
-        return match.group(0)
-
-    rewritten = _SHORTHAND_RANGE_RE.sub(_replace_shorthand, cleaned)
-    candidates: List[str] = expand_lift_token_or_range(rewritten)
-    if shorthand_expanded:
-        ordered: List[str] = []
-        # Re-read rewritten tokens in source order so mixed shorthand + standard tokens stay ordered.
-        merged_pool = list(candidates)
-        for tok in shorthand_expanded:
-            if tok not in merged_pool:
-                merged_pool.append(tok)
-        pool_set = {canonicalize_lift_display(tok) for tok in merged_pool if tok}
-        for tok in re.findall(r"\b[A-Za-z0-9]+(?:-[A-Za-z0-9]+)?\b", rewritten):
-            canon = canonicalize_lift_display(tok)
-            if canon in pool_set and canon not in ordered:
-                ordered.append(canon)
-        for tok in merged_pool:
-            canon = canonicalize_lift_display(tok)
-            if canon and canon not in ordered:
-                ordered.append(canon)
-        candidates = ordered
+    for m in _LIFT_SINGLE_PAT.finditer(cleaned):
+        if any(start < m.end() and m.start() < end for start, end in covered_spans):
+            continue
+        events.append((m.start(), m.end(), [m.group(0)]))
 
     result: List[str] = []
-    for raw_tok in candidates:
-        canon = canonicalize_lift_display(raw_tok)
-        if _is_valid_dwg_lift_token(canon) and canon not in result:
-            result.append(canon)
+    for _, _, tokens in sorted(events, key=lambda item: item[0]):
+        for raw_tok in tokens:
+            canon = canonicalize_lift_display(raw_tok)
+            if not canon or any(bad in canon for bad in _BAD_LIFT_SUBSTRINGS):
+                continue
+            if _NON_LIFT_COMPOUND_PAT.match(canon):
+                continue
+            if _is_valid_dwg_lift_token(canon) and canon not in result:
+                result.append(canon)
 
     prefixed_suffixes = {item.split("-", 1)[1] for item in result if "-" in item}
     return [item for item in result if "-" in item or item not in prefixed_suffixes]
@@ -297,7 +318,7 @@ def strip_abbrev_blocks(texts: List[str]) -> List[str]:
                 in_abbrev = True
                 abbrev_chars = len(stripped)
                 continue
-            if _ABBREV_KEYWORD_DEF_RE.match(stripped) or _ABBREV_DEF_LINE_RE.match(stripped):
+            if _ABBREV_KEYWORD_DEF_RE.match(stripped):
                 continue
             if stripped:
                 out.append(stripped)
@@ -316,7 +337,7 @@ def _group_atoms_into_lines(
     if use_raw_y:
         ys = [float(a.y) for a in visible]
         y_span = max(ys) - min(ys) if len(ys) > 1 else 0.0
-        tol = y_tol if y_tol is not None else max(2.0, 0.005 * y_span)
+        tol = y_tol if y_tol is not None else max(1e-3, 0.005 * y_span)
         ordered = sorted(visible, key=lambda a: (-float(a.y), float(a.x)))
         get_y = lambda a: float(a.y)
         get_x = lambda a: float(a.x)
@@ -376,24 +397,87 @@ def _partition_sheet_texts(
     return tb_texts, body_texts, paper_lines
 
 
-def detect_sub_views_from_sheet(sheet: FlattenedDwgSheet, sanitized_text: str) -> List[str]:
-    """Detect semantic sub-views from declarative rule-pack viewSignatures and optional block names."""
+def _strip_cross_ref_notes(text: str) -> str:
+    return _CROSS_REF_TECH_SPEC_RE.sub(" ", text or "")
+
+
+def _has_floor_chart_table_headers(tb_text: str, body_text: str) -> bool:
+    tb_lower = (tb_text or "").lower()
+    body_lower = (body_text or "").lower()
+    all_lower = f"{tb_lower}\n{body_lower}"
+    has_fc_no_hdr = bool(_FLOOR_CHART_NO_RE.search(all_lower))
+    has_fc_mark_hdr = bool(_FLOOR_CHART_MARK_RE.search(all_lower))
+    has_fc_dist_hdr = bool(_FLOOR_CHART_DIST_RE.search(all_lower))
+    has_fc_kds = bool(re.search(r"\b(?:kds|kss|ksc)[0-9o]{2,3}\b", all_lower))
+    fc_signals = 0
+    for pat in (
+        r"fl[o0][oe]r\s*m[ao]rk",
+        r"fl[o0][oe]r\s*d[il]s",
+        r"served\s*side",
+        r"serv[il]ce\s*(?:fl|a\b)",
+        r"landing\s*call\s*and",
+        r"\b(?:kds|kss|ksc)[0-9o]{2,3}\b",
+        r"\bhli[-–]?h\b",
+        r"\blcs\d\b",
+    ):
+        if re.search(pat, body_lower):
+            fc_signals += 1
+    return (
+        has_fc_no_hdr and (has_fc_mark_hdr or has_fc_dist_hdr or has_fc_kds)
+    ) or fc_signals >= 3
+
+
+def _contains_gsheet_cue(text: str) -> bool:
+    cleaned = _MTEXT_FORMAT_RE.sub(" ", text or "")
+    cleaned = _strip_cross_ref_notes(cleaned)
+    cleaned = re.sub(r"\s+", " ", cleaned).lower()
+    return (
+        "technical specification" in cleaned
+        or "kone product type" in cleaned
+        or ("rated load" in cleaned and "rated speed" in cleaned)
+        or "general drawing" in cleaned
+    )
+
+
+def detect_sub_views_from_sheet(
+    sheet: FlattenedDwgSheet,
+    tb_lines: Sequence[str],
+    body_lines: Sequence[str],
+) -> List[str]:
+    """Detect semantic sub-views with umbrella title-block separation and I-sheet guards."""
     views: List[str] = []
 
     def _add(tag: str) -> None:
         if tag not in views:
             views.append(tag)
 
-    text_val = sanitized_text or ""
+    tb_text = _strip_cross_ref_notes("\n".join(tb_lines or []))
+    body_text = _strip_cross_ref_notes("\n".join(body_lines or []))
+    all_text = f"{tb_text}\n{body_text}"
+    tb_low = tb_text.lower()
+    body_low = body_text.lower()
+    all_low = all_text.lower()
+
     sigs = get_view_signatures()
     for tag, sig in sigs.items():
-        if any(re.search(ep, text_val, re.IGNORECASE) for ep in sig.get("excludePatterns", [])):
+        if any(re.search(ep, all_low, re.IGNORECASE) for ep in sig.get("excludePatterns", [])):
             continue
-        hits = sum(
-            1 for pat in sig.get("patterns", []) if re.search(pat, text_val, re.IGNORECASE)
-        )
+        hits = 0
+        for pat in sig.get("patterns", []):
+            if re.search(pat, body_low, re.IGNORECASE):
+                hits += 1
+            elif pat not in _TB_UMBRELLA_PATTERNS and re.search(pat, tb_low, re.IGNORECASE):
+                hits += 1
         if hits >= int(sig.get("minHits", 1)):
             _add(tag)
+
+    if _has_floor_chart_table_headers(tb_low, body_low):
+        fc_sig = sigs.get("FLOOR_CHART_SCHEDULE", {})
+        if not any(
+            re.search(ep, all_low, re.IGNORECASE)
+            for ep in fc_sig.get("excludePatterns", [])
+        ):
+            _add("FLOOR_CHART_SCHEDULE")
 
     for ins in sheet.insert_blocks:
         name_low = (ins.name or "").lower()
@@ -401,7 +485,67 @@ def detect_sub_views_from_sheet(sheet: FlattenedDwgSheet, sanitized_text: str) -
             if hint in name_low:
                 _add(tag)
 
+    if "CAR_SHAFT_SECTION" in views:
+        section_guard_views = {
+            "AUTHORITY_CLEARANCE_TABLE",
+            "BUILDER_PIT_FORCES",
+            "BUILDER_GUIDE_RAILS",
+            "REACTION_LOADS_PIT",
+            "REACTION_LOADS_MR",
+            "LANDING_OPENING_VIEW",
+            "FLOOR_CHART_SCHEDULE",
+            "CAR_INTERIOR_ITEMS",
+            "COP_PANEL_VIEW",
+            "MACHINE_ROOM_PLAN",
+            "SHAFT_OVERVIEW",
+            "HOOK_TERRACE_PLAN",
+        }
+        has_explicit_i_cue = (
+            "CAR_SHAFT_PLAN" in views
+            or "LIFT_SECTION_VIEW" in views
+            or bool(
+                re.search(
+                    r"(?:car\s+(?:and|&)\s+shaft|pit\s+and\s+top\s+clearances?|"
+                    r"top\s+clearances?|pit\s+clearances?|plumb[il]ng)",
+                    body_low,
+                    re.IGNORECASE,
+                )
+            )
+        )
+        if any(view in section_guard_views for view in views) and not has_explicit_i_cue:
+            views.remove("CAR_SHAFT_SECTION")
+
+    car_section_sig = sigs.get("CAR_SHAFT_SECTION", {})
+    if ("CAR_SHAFT_PLAN" in views or "LIFT_SECTION_VIEW" in views) and not any(
+        re.search(ep, all_low, re.IGNORECASE)
+        for ep in car_section_sig.get("excludePatterns", [])
+    ):
+        _add("CAR_SHAFT_SECTION")
+
     return views
+
+
+def _sheet_code_in_text(sheet_code: str, text: str) -> bool:
+    if not sheet_code or not text:
+        return False
+    m = re.match(r"^\s*([A-Za-z])\s*[-_]?\s*(\d{1,3})\s*$", sheet_code)
+    if not m:
+        return bool(
+            re.search(
+                rf"(?<![A-Za-z0-9]){re.escape(sheet_code)}(?![A-Za-z0-9])",
+                text,
+                re.IGNORECASE,
+            )
+        )
+    letter = m.group(1)
+    number = m.group(2)
+    return bool(
+        re.search(
+            rf"(?<![A-Za-z0-9]){letter}\s*[-_]?\s*{number}(?![A-Za-z0-9])",
+            text,
+            re.IGNORECASE,
+        )
+    )
 
 
 def _extract_dwg_drawing_and_sheet_code(
@@ -436,9 +580,22 @@ def _extract_dwg_drawing_and_sheet_code(
     if clf_drg:
         drawing_number = clf_drg
     if clf_code:
-        sheet_code = clf_code
-        from_tb = bool(tb_joined.strip())
-        return drawing_number, sheet_code, from_tb
+        explicit_sheet_header = bool(
+            re.search(
+                r"\bSheet\s*(?:No\.?|Code)?\s*[:\-]?\s*[GABIMSL]-?\d{1,2}\b",
+                tb_joined,
+                re.IGNORECASE,
+            )
+        )
+        bare_floor_chart_fallback = (
+            _has_floor_chart_table_headers(tb_joined, all_joined)
+            and not clf_drg
+            and not explicit_sheet_header
+        )
+        if not bare_floor_chart_fallback:
+            sheet_code = clf_code
+            from_tb = _sheet_code_in_text(clf_code, tb_joined)
+            return drawing_number, sheet_code, from_tb
 
     if not sheet_code:
         sheet_code = extract_filename_sheet_code(original_filename)
@@ -469,13 +626,18 @@ def _slice_until_equip_stop(lines: List[str], start_idx: int, max_len: int = 6) 
     sliced = [lines[start_idx]]
     for j in range(start_idx + 1, min(len(lines), start_idx + max_len)):
         low = lines[j].lower()
-        if any(kw in low for kw in _EQUIP_STOP_KEYWORDS):
+        if _EQUIP_NUM_LABEL_RE.search(lines[j]) or any(
+            kw in low for kw in _EQUIP_STOP_KEYWORDS
+        ):
             break
         sliced.append(lines[j])
     return sliced
 
 
 def _extract_equipment_raw_and_lifts(lines_src: List[str]) -> Tuple[Optional[str], List[str]]:
+    raw_parts: List[str] = []
+    lifts: List[str] = []
+    sap_parts: List[str] = []
     for idx, line in enumerate(lines_src):
         m_lbl = _EQUIP_NUM_LABEL_RE.search(line)
         if not m_lbl:
@@ -484,25 +646,25 @@ def _extract_equipment_raw_and_lifts(lines_src: List[str]) -> Tuple[Optional[str
         # Bound before builder notes on the same row.
         after_lbl = _BUILDER_NOTE_STOP_RE.split(after_lbl, maxsplit=1)[0].strip()
         segments = [seg for seg in [after_lbl] + _slice_until_equip_stop(lines_src, idx, 5)[1:] if seg]
-        raw_parts: List[str] = []
-        lifts: List[str] = []
         for seg in segments:
             seg_clean = _BUILDER_NOTE_STOP_RE.split(seg, maxsplit=1)[0].strip()
             if not seg_clean:
                 continue
+            for m_sap in _SAP_4_RE.finditer(seg_clean):
+                sap_id = m_sap.group(1)
+                if sap_id not in sap_parts:
+                    sap_parts.append(sap_id)
             seg_lifts = expand_dwg_lift_ranges(seg_clean)
             if seg_lifts:
-                raw_parts.append(seg_clean)
+                if seg_clean not in raw_parts:
+                    raw_parts.append(seg_clean)
                 for lid in seg_lifts:
                     if lid not in lifts:
                         lifts.append(lid)
-        if lifts:
-            return ", ".join(raw_parts), lifts
-        if segments:
-            # Preserve SAP-only raw value if present.
-            saps = [m.group(1) for seg in segments for m in _SAP_4_RE.finditer(seg)]
-            if saps:
-                return ", ".join(dict.fromkeys(saps)), []
+    if lifts:
+        return ", ".join(raw_parts), lifts
+    if sap_parts:
+        return ", ".join(sap_parts), []
     return None, []
 
 
@@ -531,31 +693,38 @@ def _extract_similar_and_exceptions(lines: List[str]) -> Tuple[List[Dict[str, An
         if not line:
             continue
         low = line.lower()
+        lifts = expand_dwg_lift_ranges(line)
+        has_explicit_mirror_view = bool(
+            re.search(r"\bmirror\s+(?:view|image|layout)\b", low, re.IGNORECASE)
+        )
 
-        if "mirror" in low:
-            _add_rule("MIRROR", line)
-        elif "all elevators have this same view" in low or "all elevator" in low or "same view" in low:
-            _add_rule("ALL_ELEVATORS_SAME", line)
-        elif "similar" in low or "same as" in low:
-            lifts = expand_dwg_lift_ranges(line)
+        if "similar" in low or "same as" in low:
             primary: Optional[str] = None
             m_pair = re.search(
-                r"\b([A-Za-z0-9-]{2,14})\s+(?:is\s+)?similar(?:\s+elevator)?\s+(?:of|to)\s+(.+)$",
+                r"\b([A-Za-z0-9-]{2,14})\s+(?:is\s+)?"
+                r"(similar(?:\s+elevator)?\s+(?:of|to)|same\s+as)\s+(.+)$",
                 line,
                 re.IGNORECASE,
             )
             if m_pair:
                 left_id = canonicalize_lift_display(m_pair.group(1))
-                right_lifts = expand_dwg_lift_ranges(m_pair.group(2))
-                if " of " in low or "same as" in low:
+                rel_low = m_pair.group(2).lower()
+                right_lifts = expand_dwg_lift_ranges(m_pair.group(3))
+                if rel_low.endswith(" of") or "same as" in rel_low:
                     primary = right_lifts[0] if right_lifts else (lifts[-1] if lifts else None)
                 else:
                     primary = left_id if left_id in lifts else (lifts[0] if lifts else None)
             elif lifts:
                 primary = lifts[0]
             _add_rule("SIMILAR_TO", line, primary=primary)
+        elif "mirror" in low:
+            if lifts or has_explicit_mirror_view:
+                _add_rule("MIRROR", line)
+        elif "all elevators have this same view" in low or "all elevator" in low or "same view" in low:
+            _add_rule("ALL_ELEVATORS_SAME", line)
         elif "typical" in low:
-            _add_rule("TYPICAL_FOR", line)
+            if lifts or has_explicit_mirror_view:
+                _add_rule("TYPICAL_FOR", line)
 
         if _EXCEPTION_RE.search(line) and len(line) >= 6:
             clipped = line[:160]
@@ -576,15 +745,13 @@ def _classify_dwg_sheet(
     tb_low = tb_clean.lower()
     body_low = "\n".join(body_lines).lower()
     all_low = f"{tb_low}\n{body_low}"
+    all_low_clean = _strip_cross_ref_notes(all_low)
 
-    has_fc_table_headers = bool(
-        _FLOOR_CHART_NO_RE.search(all_low)
-        and (_FLOOR_CHART_MARK_RE.search(all_low) or _FLOOR_CHART_DIST_RE.search(all_low))
-    )
+    has_fc_table_headers = _has_floor_chart_table_headers(tb_low, body_low)
     has_spec_table = (
-        "technical specification for elevator" in all_low
-        or ("rated load" in all_low and "rated speed" in all_low)
-        or "kone product type" in all_low
+        "technical specification for elevator" in all_low_clean
+        or ("rated load" in all_low_clean and "rated speed" in all_low_clean)
+        or "kone product type" in all_low_clean
     )
 
     if not has_spec_table and not has_fc_table_headers and "floor chart" not in all_low:
@@ -774,9 +941,12 @@ def _extract_sap_map_from_lines(lines: List[str], detected_lifts: List[str]) -> 
 
     for line in lines:
         for m in _INLINE_LIFT_SAP_4_RE.finditer(line):
+            sap_match = m.group(2) or m.group(3) or m.group(4)
+            if not sap_match:
+                continue
             canon = canonicalize_lift_display(m.group(1))
             if _is_valid_dwg_lift_token(canon) and canon not in sap_map:
-                sap_map[canon] = m.group(2)
+                sap_map[canon] = sap_match
 
     all_saps = list(dict.fromkeys(m.group(1) for line in lines for m in _SAP_4_RE.finditer(line)))
     if detected_lifts and all_saps:
@@ -810,7 +980,7 @@ def _discover_single_dxf_internal(cfg: Dict[str, Any]) -> Tuple[Dict[str, Any], 
         original_filename,
     )
     revision_tag, sheet_page_label = _extract_rev_and_page_label(tb_lines)
-    sub_views = detect_sub_views_from_sheet(sheet, all_joined)
+    sub_views = detect_sub_views_from_sheet(sheet, tb_lines, body_lines)
 
     sheet_category, discovery_mode, confidence, reasons = _classify_dwg_sheet(
         tb_lines,
@@ -819,6 +989,12 @@ def _discover_single_dxf_internal(cfg: Dict[str, Any]) -> Tuple[Dict[str, Any], 
         sheet_code_from_tb,
         sub_views,
     )
+    if sheet_category == "UNKNOWN_NEEDS_REVIEW":
+        sub_views = [view for view in sub_views if view == "BRACKET_DETAIL"]
+    elif not sub_views:
+        default_subview = _DEFAULT_CATEGORY_SUBVIEW.get(sheet_category)
+        if default_subview:
+            sub_views.append(default_subview)
     if paper_lines:
         reasons.append("Harvested title-block metadata from Paper Space layout(s)")
     if not sheet_code_from_tb and sheet_code:
@@ -840,32 +1016,44 @@ def _discover_single_dxf_internal(cfg: Dict[str, Any]) -> Tuple[Dict[str, Any], 
                     if lid not in spec_hdr_lifts:
                         spec_hdr_lifts.append(lid)
 
+    has_diagram_view = (
+        sheet_category
+        in {
+            "I_SHEET",
+            "LAYOUT_A_SHEET",
+            "LAYOUT_B_SHEET",
+            "CAR_INTERIOR_DRAWING",
+            "COP_DRAWING",
+            "LANDING_DRAWING",
+            "FLOOR_CHART",
+        }
+        or bool(set(sub_views) - {"TECH_SPEC_TABLE", "BRACKET_DETAIL"})
+    )
     caption_lifts: List[str] = []
-    for line in body_lines:
-        if _CAPTION_KW_RE.search(line):
-            for lid in expand_dwg_lift_ranges(line):
-                if lid not in caption_lifts:
-                    caption_lifts.append(lid)
+    if has_diagram_view:
+        for line in body_lines:
+            if _CAPTION_KW_RE.search(line):
+                for lid in expand_dwg_lift_ranges(line):
+                    if lid not in caption_lifts:
+                        caption_lifts.append(lid)
 
     def _extend_unique(dst: List[str], src: Sequence[str]) -> None:
         for item in src:
             if item and item not in dst:
                 dst.append(item)
 
+    scoped_lifts: List[str] = []
+    _extend_unique(scoped_lifts, body_equip_lifts)
+    _extend_unique(scoped_lifts, spec_hdr_lifts)
+    _extend_unique(scoped_lifts, caption_lifts)
+    for rule in similar_rules:
+        _extend_unique(scoped_lifts, rule.get("coveredLiftIds") or [])
+
     contract_elevator_ids: List[str] = []
     _extend_unique(contract_elevator_ids, tb_equip_lifts)
-    _extend_unique(contract_elevator_ids, body_equip_lifts)
-    _extend_unique(contract_elevator_ids, spec_hdr_lifts)
-    for rule in similar_rules:
-        _extend_unique(contract_elevator_ids, rule.get("coveredLiftIds") or [])
+    _extend_unique(contract_elevator_ids, scoped_lifts)
 
-    elevator_ids: List[str] = []
-    _extend_unique(elevator_ids, tb_equip_lifts)
-    _extend_unique(elevator_ids, body_equip_lifts)
-    _extend_unique(elevator_ids, spec_hdr_lifts)
-    _extend_unique(elevator_ids, caption_lifts)
-    for rule in similar_rules:
-        _extend_unique(elevator_ids, rule.get("coveredLiftIds") or [])
+    elevator_ids: List[str] = list(scoped_lifts) if scoped_lifts else list(tb_equip_lifts)
 
     # Blank title block / Floor Chart fallback: scan sanitized body lines for lift IDs & ranges.
     if not elevator_ids:
@@ -901,6 +1089,40 @@ def _discover_single_dxf_internal(cfg: Dict[str, Any]) -> Tuple[Dict[str, Any], 
                     locked_contract.append(res)
                 elif not res and tok not in filtered_out:
                     filtered_out.append(tok)
+
+            body_sap_pairs: List[Tuple[str, str]] = []
+            for m_sap in _SAP_8_RE.finditer(body_equip_raw or ""):
+                sap_id = m_sap.group(1)
+                res = resolve_confirmed(sap_id)
+                if res and (res, sap_id) not in body_sap_pairs:
+                    body_sap_pairs.append((res, sap_id))
+
+            tb_sap_pairs: List[Tuple[str, str]] = []
+            for source in (tb_equip_raw or "", tb_joined):
+                for m_sap in _SAP_8_RE.finditer(source):
+                    sap_id = m_sap.group(1)
+                    res = resolve_confirmed(sap_id)
+                    if res and (res, sap_id) not in tb_sap_pairs:
+                        tb_sap_pairs.append((res, sap_id))
+
+            for res, _ in body_sap_pairs:
+                if res not in locked_elev:
+                    locked_elev.append(res)
+                if res not in locked_contract:
+                    locked_contract.append(res)
+
+            for res, _ in tb_sap_pairs:
+                if res not in locked_contract:
+                    locked_contract.append(res)
+            if not locked_elev:
+                for res, _ in tb_sap_pairs:
+                    if res not in locked_elev:
+                        locked_elev.append(res)
+
+            sap_resolved_pairs: List[Tuple[str, str]] = body_sap_pairs + [
+                pair for pair in tb_sap_pairs if pair not in body_sap_pairs
+            ]
+
             for rule in similar_rules:
                 if rule.get("coveredLiftIds"):
                     resolved_cov: List[str] = []
@@ -916,6 +1138,8 @@ def _discover_single_dxf_internal(cfg: Dict[str, Any]) -> Tuple[Dict[str, Any], 
                 res = resolve_confirmed(lift_id)
                 if res:
                     resolved_saps.setdefault(res, sap_id)
+            for res, sap_id in sap_resolved_pairs:
+                resolved_saps.setdefault(res, sap_id)
             sap_by_elevator = resolved_saps
             elevator_ids = locked_elev
             contract_elevator_ids = locked_contract
@@ -957,10 +1181,46 @@ def _discover_single_dxf_internal(cfg: Dict[str, Any]) -> Tuple[Dict[str, Any], 
     return discovery, sap_by_elevator, all_lines
 
 
+def _safe_page_number(value: Any, fallback: int = 0) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return fallback
+
+
+def _failure_exception_name(exc: BaseException) -> str:
+    return type(exc).__name__ or "Exception"
+
+
+def _failed_discovery_payload(page_number: Any, exc: BaseException) -> Dict[str, Any]:
+    return {
+        "pageNumber": _safe_page_number(page_number),
+        "sheetCategory": "UNKNOWN_NEEDS_REVIEW",
+        "sheetCode": None,
+        "drawingNumber": None,
+        "revisionTag": None,
+        "sheetPageLabel": None,
+        "towerOrGroupTags": [],
+        "equipmentRaw": None,
+        "elevatorIds": [],
+        "contractElevatorIds": [],
+        "subViews": [],
+        "discoveryMode": "CONTENT_DRIVEN",
+        "similarToRules": [],
+        "exceptionNotes": [f"Discovery failed: {_failure_exception_name(exc)}"],
+        "sourceMethod": "NATIVE_AND_SHX",
+        "confidence": 0.0,
+        "reasons": ["Discovery failed; sheet routed to engineering review"],
+    }
+
+
 def discover_single_dxf_sheet(cfg: Dict[str, Any]) -> Dict[str, Any]:
     """Discover sheet classification, metadata, lift ownership, and rules for one DXF sheet."""
-    discovery, _, _ = _discover_single_dxf_internal(cfg)
-    return discovery
+    try:
+        discovery, _, _ = _discover_single_dxf_internal(cfg)
+        return discovery
+    except Exception as exc:
+        return _failed_discovery_payload(cfg.get("pageNumber"), exc)
 
 
 def _quick_is_gsheet_candidate(sheet_cfg: Dict[str, Any]) -> bool:
@@ -975,15 +1235,19 @@ def _quick_is_gsheet_candidate(sheet_cfg: Dict[str, Any]) -> bool:
         return False
     try:
         raw_bytes = dxf_path.read_bytes()
+        decoded = raw_bytes.decode("latin-1", errors="ignore")
+        if _contains_gsheet_cue(decoded):
+            return True
         if raw_bytes.startswith(b"AutoCAD Binary DXF"):
             sheet = flatten_dxf_sheet(dxf_path)
-            joined = "\n".join(a.text for a in sheet.text_atoms if a.in_frame and not a.occluded_by_wipeout)
-            joined += "\n" + "\n".join(a.text for a in sheet.paper_space_texts if not a.occluded_by_wipeout)
-            low = re.sub(r"(?:see|refer)\s+technical\s+specification[^\n.]*", " ", joined, flags=re.IGNORECASE).lower()
-        else:
-            decoded = raw_bytes.decode("latin-1", errors="ignore")
-            low = re.sub(r"(?:see|refer)\s+technical\s+specification[^\n.]*", " ", decoded, flags=re.IGNORECASE).lower()
-        return "technical specification" in low or "kone product type" in low
+            joined = "\n".join(
+                a.text for a in sheet.text_atoms if a.in_frame and not a.occluded_by_wipeout
+            )
+            joined += "\n" + "\n".join(
+                a.text for a in sheet.paper_space_texts if not a.occluded_by_wipeout
+            )
+            return _contains_gsheet_cue(joined)
+        return False
     except Exception:
         return False
 
@@ -1013,45 +1277,61 @@ def run_dwg_discovery(config: Dict[str, Any]) -> Dict[str, Any]:
                 candidates.append(item)
 
         raw_results: List[Tuple[Dict[str, Any], Dict[str, str], List[str]]] = []
+        probe_failures: List[Tuple[int, str]] = []
         total_cand = max(1, len(candidates))
         if len(candidates) <= 1:
             for idx, item in enumerate(candidates):
-                res = _discover_gsheet_worker(item)
-                raw_results.append(res)
+                page_num = _safe_page_number(item.get("pageNumber"))
+                try:
+                    res = _discover_gsheet_worker(item)
+                except Exception as exc:
+                    probe_failures.append((page_num, _failure_exception_name(exc)))
+                    res = None
+                else:
+                    raw_results.append(res)
                 emit_progress(
                     "GSHEET_PROBE_PAGE",
                     idx + 1,
                     total_cand,
                     f"Scanned G-sheet candidate {idx + 1} of {len(candidates)}.",
-                    page_number=int(item["pageNumber"]),
-                    sheet_code=res[0].get("sheetCode"),
+                    page_number=page_num,
+                    sheet_code=res[0].get("sheetCode") if res else None,
                 )
         else:
             max_workers = min(4, os.cpu_count() or 2)
             with ProcessPoolExecutor(max_workers=max_workers) as executor:
-                for idx, (item, res) in enumerate(
-                    zip(candidates, executor.map(_discover_gsheet_worker, candidates))
-                ):
-                    raw_results.append(res)
+                future_map = {
+                    executor.submit(_discover_gsheet_worker, item): item
+                    for item in candidates
+                }
+                completed = 0
+                for future in as_completed(future_map):
+                    item = future_map[future]
+                    page_num = _safe_page_number(item.get("pageNumber"))
+                    completed += 1
+                    try:
+                        res = future.result()
+                    except Exception as exc:
+                        probe_failures.append((page_num, _failure_exception_name(exc)))
+                        res = None
+                    else:
+                        raw_results.append(res)
                     emit_progress(
                         "GSHEET_PROBE_PAGE",
-                        idx + 1,
+                        completed,
                         total_cand,
-                        f"Scanned G-sheet candidate {idx + 1} of {len(candidates)}.",
-                        page_number=int(item["pageNumber"]),
-                        sheet_code=res[0].get("sheetCode"),
+                        f"Scanned G-sheet candidate {completed} of {len(candidates)}.",
+                        page_number=page_num,
+                        sheet_code=res[0].get("sheetCode") if res else None,
                     )
 
         g_sheet_pages: List[Dict[str, Any]] = []
         detected_elevators: List[str] = []
         sap_by_elevator: Dict[str, str] = {}
-        for discovery, local_saps, all_lines in sorted(raw_results, key=lambda r: int(r[0]["pageNumber"])):
-            cleaned_all = re.sub(
-                r"(?:see|refer)\s+technical\s+specification[^\n.]*",
-                " ",
-                "\n".join(all_lines),
-                flags=re.IGNORECASE,
-            ).lower()
+        for discovery, local_saps, all_lines in sorted(
+            raw_results, key=lambda r: _safe_page_number(r[0].get("pageNumber"))
+        ):
+            cleaned_all = _strip_cross_ref_notes("\n".join(all_lines)).lower()
             is_g_sheet = (
                 discovery["sheetCategory"] == "G_SHEET"
                 or "TECH_SPEC_TABLE" in (discovery.get("subViews") or [])
@@ -1069,7 +1349,7 @@ def run_dwg_discovery(config: Dict[str, Any]) -> Dict[str, Any]:
 
             page_lifts = list(discovery.get("elevatorIds") or [])
             probe_page: Dict[str, Any] = {
-                "pageNumber": int(discovery["pageNumber"]),
+                "pageNumber": _safe_page_number(discovery.get("pageNumber")),
                 "sheetCode": discovery["sheetCode"],
                 "drawingNumber": discovery["drawingNumber"],
                 "equipmentRaw": discovery["equipmentRaw"],
@@ -1086,7 +1366,10 @@ def run_dwg_discovery(config: Dict[str, Any]) -> Dict[str, Any]:
             for lid, sap_id in local_saps.items():
                 sap_by_elevator.setdefault(lid, sap_id)
 
-        warnings: List[str] = []
+        warnings: List[str] = [
+            f"Discovery failed on page {page_num} ({exc_name}); sheet skipped."
+            for page_num, exc_name in sorted(probe_failures, key=lambda item: item[0])
+        ]
         if not g_sheet_pages:
             warnings.append("No G-Sheet (Technical Specification) DXF sheet was detected in this packet.")
         elif not detected_elevators:
@@ -1112,29 +1395,43 @@ def run_dwg_discovery(config: Dict[str, Any]) -> Dict[str, Any]:
     total_work = max(1, len(work_items))
     if len(work_items) <= 1:
         for idx, item in enumerate(work_items):
-            res = _discover_full_worker(item)
+            try:
+                res = _discover_full_worker(item)
+            except Exception as exc:
+                res = _failed_discovery_payload(item.get("pageNumber"), exc)
             discoveries.append(res)
             emit_progress(
                 "DISCOVER_PAGE",
                 idx + 1,
                 total_work,
                 f"Discovered DXF sheet {idx + 1} of {len(work_items)}.",
-                page_number=int(res["pageNumber"]),
+                page_number=_safe_page_number(res.get("pageNumber")),
                 sheet_code=res.get("sheetCode"),
             )
     else:
         max_workers = min(4, os.cpu_count() or 2)
         with ProcessPoolExecutor(max_workers=max_workers) as executor:
-            for idx, res in enumerate(executor.map(_discover_full_worker, work_items)):
+            future_map = {
+                executor.submit(_discover_full_worker, item): item
+                for item in work_items
+            }
+            completed = 0
+            for future in as_completed(future_map):
+                item = future_map[future]
+                completed += 1
+                try:
+                    res = future.result()
+                except Exception as exc:
+                    res = _failed_discovery_payload(item.get("pageNumber"), exc)
                 discoveries.append(res)
                 emit_progress(
                     "DISCOVER_PAGE",
-                    idx + 1,
+                    completed,
                     total_work,
-                    f"Discovered DXF sheet {idx + 1} of {len(work_items)}.",
-                    page_number=int(res["pageNumber"]),
+                    f"Discovered DXF sheet {completed} of {len(work_items)}.",
+                    page_number=_safe_page_number(res.get("pageNumber")),
                     sheet_code=res.get("sheetCode"),
                 )
 
-    discoveries.sort(key=lambda item: int(item["pageNumber"]))
+    discoveries.sort(key=lambda item: _safe_page_number(item.get("pageNumber")))
     return {"ok": True, "pages": discoveries}

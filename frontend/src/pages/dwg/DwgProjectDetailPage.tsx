@@ -257,7 +257,7 @@ export const DwgProjectDetailPage: React.FC<DwgProjectDetailPageProps> = ({
             mapping={mapping}
             cacheVersion={cacheVersion}
             hasResults={hasResults}
-            isProposing={false}
+            isProposing={isDiscoveringAndProposing}
             isSaving={isSavingMapping}
             isDiscoveringAndProposing={isDiscoveringAndProposing}
             actionError={actionError}
@@ -313,7 +313,7 @@ export const DwgProjectDetailPage: React.FC<DwgProjectDetailPageProps> = ({
       {previewModal && previewPane && (
         <HighResProofViewerModal
           title={previewTitle}
-          subtitle={`${project.projectName} • 2600px Hi-Res CAD Inspection`}
+          subtitle={`${project.projectName} • 2200px Hi-Res CAD Inspection`}
           leftPane={previewModal.slotKey === 'sl' ? previewPane : null}
           rightPane={previewModal.slotKey === 'approved' ? previewPane : null}
           initialFocusPane={previewModal.slotKey === 'sl' ? 'left' : 'right'}

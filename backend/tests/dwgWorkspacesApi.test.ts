@@ -8,6 +8,9 @@ import request from 'supertest';
 import { createApp } from '../src/app.js';
 import { GadWorkspaceStore } from '../src/services/gads/workspace.store.js';
 import { DwgWorkspaceStore } from '../src/services/dwg/dwgWorkspace.store.js';
+import { PdfValidationError } from '../src/services/gads/pdfInventory.service.js';
+import { PythonWorkerError } from '../src/services/gads/pythonWorker.js';
+import { PythonDwgIngestWorker } from '../src/services/dwg/dwgWorkers.service.js';
 import type {
   DwgDiscoveryWorker,
   DwgExtractionWorker,
@@ -88,6 +91,37 @@ function binaryParser(
   const chunks: Buffer[] = [];
   res.on('data', (chunk: Buffer) => chunks.push(chunk));
   res.on('end', () => callback(null, Buffer.concat(chunks)));
+}
+
+function makeNoopDwgWorkers() {
+  const discoveryWorker: DwgDiscoveryWorker = {
+    async discover() {
+      return {};
+    },
+  };
+  const extractionWorker: DwgExtractionWorker = {
+    async extract() {
+      return { slPages: [], approvedPages: [], slCadExtras: [], approvedCadExtras: [] };
+    },
+  };
+  const overlayWorker: DwgOverlayWorker = {
+    async renderOverlay() {
+      return {
+        width: 0,
+        height: 0,
+        samePixels: 0,
+        onlySlPixels: 0,
+        onlyApprovedPixels: 0,
+        diffRatio: 0,
+      };
+    },
+  };
+  const renderWorker: DwgRenderWorker = {
+    async renderPage(input) {
+      return { width: 0, height: 0, outputPath: input.outPngPath };
+    },
+  };
+  return { discoveryWorker, extractionWorker, overlayWorker, renderWorker };
 }
 
 describe('DWG Workspaces REST API (/api/v1/dwg-gads)', () => {
@@ -519,6 +553,437 @@ describe('DWG Workspaces REST API (/api/v1/dwg-gads)', () => {
       await assert.rejects(() => fs.access(capturedTemps[0]!));
     } finally {
       await fs.rm(tempGadDir, { recursive: true, force: true });
+      await fs.rm(tempDwgDir, { recursive: true, force: true });
+    }
+  });
+
+  it('propagates INVALID_ZIP_ARCHIVE as HTTP 400 from the real Python ingest worker and cleans temp files', async () => {
+    const tempGadDir = await fs.mkdtemp(path.join(os.tmpdir(), 'kone-api-gad-zip-'));
+    const tempDwgDir = await fs.mkdtemp(path.join(os.tmpdir(), 'kone-api-dwg-zip-'));
+    const capturedTemps: string[] = [];
+    const realIngest = new PythonDwgIngestWorker();
+    const capturingIngest: DwgIngestWorker = {
+      ingestSlot(input, onProgress) {
+        for (const file of input.uploadedFiles) capturedTemps.push(file.tempPath);
+        return realIngest.ingestSlot(input, onProgress);
+      },
+    };
+    const noops = makeNoopDwgWorkers();
+    const app = createApp({
+      gadWorkspaceStore: new GadWorkspaceStore(tempGadDir),
+      dwgWorkspaceStore: new DwgWorkspaceStore(tempDwgDir),
+      dwgIngestWorker: capturingIngest,
+      dwgDiscoveryWorker: noops.discoveryWorker,
+      dwgExtractionWorker: noops.extractionWorker,
+      dwgOverlayWorker: noops.overlayWorker,
+      dwgRenderWorker: noops.renderWorker,
+    });
+
+    try {
+      const createRes = await request(app)
+        .post('/api/v1/dwg-gads/projects')
+        .send({ projectName: 'Corrupt Zip Test' })
+        .expect(201);
+      const projectId = createRes.body.data.project.projectId as string;
+
+      const uploadRes = await request(app)
+        .post(`/api/v1/dwg-gads/projects/${projectId}/files`)
+        .attach('slFiles', Buffer.from('not a zip archive', 'utf8'), 'corrupt.zip')
+        .expect(400);
+      assert.equal(uploadRes.body.success, false);
+      assert.equal(uploadRes.body.error.code, 'INVALID_ZIP_ARCHIVE');
+      assert.ok(typeof uploadRes.body.error.message === 'string');
+      assert.ok(uploadRes.body.error.message.length > 0);
+
+      assert.equal(capturedTemps.length, 1);
+      await assert.rejects(() => fs.access(capturedTemps[0]!));
+
+      const progressRes = await request(app)
+        .get(`/api/v1/dwg-gads/projects/${projectId}/progress`)
+        .expect(200);
+      assert.equal(progressRes.body.data.progress.status, 'FAILED');
+      assert.equal(progressRes.body.data.progress.error.code, 'INVALID_ZIP_ARCHIVE');
+
+      const filesEntries = await fs.readdir(path.join(tempDwgDir, projectId, 'files'));
+      assert.deepEqual(
+        filesEntries.filter((name) => /\.(tmp|bak)$/.test(name)),
+        []
+      );
+      const pagesEntries = await fs.readdir(path.join(tempDwgDir, projectId, 'pages'));
+      assert.deepEqual(
+        pagesEntries.filter((name) => /\.(tmp|bak)$/.test(name)),
+        []
+      );
+    } finally {
+      await fs.rm(tempGadDir, { recursive: true, force: true });
+      await fs.rm(tempDwgDir, { recursive: true, force: true });
+    }
+  });
+
+  it('maps ODA_CONVERTER_UNAVAILABLE to HTTP 503 and preserves the progress error', async () => {
+    const tempGadDir = await fs.mkdtemp(path.join(os.tmpdir(), 'kone-api-gad-oda-'));
+    const tempDwgDir = await fs.mkdtemp(path.join(os.tmpdir(), 'kone-api-dwg-oda-'));
+    const noops = makeNoopDwgWorkers();
+    const odaError = new PdfValidationError(
+      'ODA_CONVERTER_UNAVAILABLE',
+      'ODA File Converter is not installed on this workstation.',
+      503
+    );
+    const ingestWorker: DwgIngestWorker = {
+      async ingestSlot() {
+        throw odaError;
+      },
+    };
+    const app = createApp({
+      gadWorkspaceStore: new GadWorkspaceStore(tempGadDir),
+      dwgWorkspaceStore: new DwgWorkspaceStore(tempDwgDir),
+      dwgIngestWorker: ingestWorker,
+      dwgDiscoveryWorker: noops.discoveryWorker,
+      dwgExtractionWorker: noops.extractionWorker,
+      dwgOverlayWorker: noops.overlayWorker,
+      dwgRenderWorker: noops.renderWorker,
+    });
+
+    try {
+      const createRes = await request(app)
+        .post('/api/v1/dwg-gads/projects')
+        .send({ projectName: 'ODA Unavailable Test' })
+        .expect(201);
+      const projectId = createRes.body.data.project.projectId as string;
+
+      const uploadRes = await request(app)
+        .post(`/api/v1/dwg-gads/projects/${projectId}/files`)
+        .attach('slFiles', Buffer.from('AC1024 synthetic dwg', 'utf8'), 'T-100-B-1.dwg')
+        .expect(503);
+      assert.equal(uploadRes.body.success, false);
+      assert.equal(uploadRes.body.error.code, 'ODA_CONVERTER_UNAVAILABLE');
+      assert.equal(
+        uploadRes.body.error.message,
+        'ODA File Converter is not installed on this workstation.'
+      );
+
+      const progressRes = await request(app)
+        .get(`/api/v1/dwg-gads/projects/${projectId}/progress`)
+        .expect(200);
+      assert.equal(progressRes.body.data.progress.status, 'FAILED');
+      assert.equal(progressRes.body.data.progress.error.code, 'ODA_CONVERTER_UNAVAILABLE');
+      assert.equal(
+        progressRes.body.data.progress.error.message,
+        'ODA File Converter is not installed on this workstation.'
+      );
+    } finally {
+      await fs.rm(tempGadDir, { recursive: true, force: true });
+      await fs.rm(tempDwgDir, { recursive: true, force: true });
+    }
+  });
+
+  it('propagates PythonWorkerError HTTP status and exact code', async () => {
+    const tempGadDir = await fs.mkdtemp(path.join(os.tmpdir(), 'kone-api-gad-timeout-'));
+    const tempDwgDir = await fs.mkdtemp(path.join(os.tmpdir(), 'kone-api-dwg-timeout-'));
+    const noops = makeNoopDwgWorkers();
+    const ingestWorker: DwgIngestWorker = {
+      async ingestSlot() {
+        throw new PythonWorkerError(
+          'PDF_WORKER_TIMEOUT',
+          'Local Python worker (dwg_ingest.py) timed out after 300s.',
+          504
+        );
+      },
+    };
+    const app = createApp({
+      gadWorkspaceStore: new GadWorkspaceStore(tempGadDir),
+      dwgWorkspaceStore: new DwgWorkspaceStore(tempDwgDir),
+      dwgIngestWorker: ingestWorker,
+      dwgDiscoveryWorker: noops.discoveryWorker,
+      dwgExtractionWorker: noops.extractionWorker,
+      dwgOverlayWorker: noops.overlayWorker,
+      dwgRenderWorker: noops.renderWorker,
+    });
+
+    try {
+      const createRes = await request(app)
+        .post('/api/v1/dwg-gads/projects')
+        .send({ projectName: 'Worker Timeout Test' })
+        .expect(201);
+      const projectId = createRes.body.data.project.projectId as string;
+
+      const uploadRes = await request(app)
+        .post(`/api/v1/dwg-gads/projects/${projectId}/files`)
+        .attach('slFiles', Buffer.from('0\nSECTION\n2\nHEADER\n0\nENDSEC\n0\nEOF\n', 'utf8'), 'T-100-G-1.dxf')
+        .expect(504);
+      assert.equal(uploadRes.body.success, false);
+      assert.equal(uploadRes.body.error.code, 'PDF_WORKER_TIMEOUT');
+      assert.match(uploadRes.body.error.message, /timed out/i);
+
+      const progressRes = await request(app)
+        .get(`/api/v1/dwg-gads/projects/${projectId}/progress`)
+        .expect(200);
+      assert.equal(progressRes.body.data.progress.status, 'FAILED');
+      assert.equal(progressRes.body.data.progress.error.code, 'PDF_WORKER_TIMEOUT');
+    } finally {
+      await fs.rm(tempGadDir, { recursive: true, force: true });
+      await fs.rm(tempDwgDir, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps the previous slot DXF, thumbnail, and metadata intact after a failed re-upload', async () => {
+    const tempGadDir = await fs.mkdtemp(path.join(os.tmpdir(), 'kone-api-gad-reupload-'));
+    const tempDwgDir = await fs.mkdtemp(path.join(os.tmpdir(), 'kone-api-dwg-reupload-'));
+    const noops = makeNoopDwgWorkers();
+    let failUpload = false;
+    const ingestWorker: DwgIngestWorker = {
+      async ingestSlot(input) {
+        await fs.mkdir(input.outDxfDir, { recursive: true });
+        await fs.mkdir(input.outThumbsDir, { recursive: true });
+        if (failUpload) {
+          await fs.writeFile(path.join(input.outDxfDir, 'sheet_0001.dxf'), 'REPLACED_DXF', 'utf8');
+          await fs.writeFile(path.join(input.outThumbsDir, 'page_0001.png'), 'REPLACED_THUMB', 'utf8');
+          throw new PythonWorkerError(
+            'ODA_CONVERTER_UNAVAILABLE',
+            'ODA File Converter failed during conversion.',
+            503
+          );
+        }
+        await fs.writeFile(path.join(input.outDxfDir, 'sheet_0001.dxf'), 'ORIGINAL_DXF', 'utf8');
+        await fs.writeFile(path.join(input.outThumbsDir, 'page_0001.png'), MIN_PNG);
+        return {
+          uploadKind: 'MULTI_FILE',
+          totalFilesReceived: input.uploadedFiles.length,
+          activeSheetCount: 1,
+          ignoredFiles: [],
+          sheets: [makeSheet(1, 'T-100-G-1.dxf')],
+        };
+      },
+    };
+    const app = createApp({
+      gadWorkspaceStore: new GadWorkspaceStore(tempGadDir),
+      dwgWorkspaceStore: new DwgWorkspaceStore(tempDwgDir),
+      dwgIngestWorker: ingestWorker,
+      dwgDiscoveryWorker: noops.discoveryWorker,
+      dwgExtractionWorker: noops.extractionWorker,
+      dwgOverlayWorker: noops.overlayWorker,
+      dwgRenderWorker: noops.renderWorker,
+    });
+
+    try {
+      const createRes = await request(app)
+        .post('/api/v1/dwg-gads/projects')
+        .send({ projectName: 'Reupload Atomic Test' })
+        .expect(201);
+      const projectId = createRes.body.data.project.projectId as string;
+      const dxfBuf = Buffer.from('0\nSECTION\n2\nHEADER\n0\nENDSEC\n0\nEOF\n', 'utf8');
+
+      const firstRes = await request(app)
+        .post(`/api/v1/dwg-gads/projects/${projectId}/files`)
+        .attach('slFiles', dxfBuf, 'T-100-G-1.dxf')
+        .expect(200);
+      const originalMeta = firstRes.body.data.project.files.slDwg;
+      assert.equal(originalMeta.sheets[0].originalFilename, 'T-100-G-1.dxf');
+
+      failUpload = true;
+      const failedRes = await request(app)
+        .post(`/api/v1/dwg-gads/projects/${projectId}/files`)
+        .attach('slFiles', dxfBuf, 'T-100-G-2.dxf')
+        .expect(503);
+      assert.equal(failedRes.body.error.code, 'ODA_CONVERTER_UNAVAILABLE');
+
+      const afterRes = await request(app)
+        .get(`/api/v1/dwg-gads/projects/${projectId}`)
+        .expect(200);
+      assert.deepEqual(afterRes.body.data.project.files.slDwg, originalMeta);
+
+      const projectDir = path.join(tempDwgDir, projectId);
+      const dxfContent = await fs.readFile(
+        path.join(projectDir, 'files', 'sl_dxf', 'sheet_0001.dxf'),
+        'utf8'
+      );
+      assert.equal(dxfContent, 'ORIGINAL_DXF');
+
+      const thumbRes = await request(app)
+        .get(`/api/v1/dwg-gads/projects/${projectId}/files/sl/pages/1/thumbnail`)
+        .buffer(true)
+        .parse(binaryParser)
+        .expect(200)
+        .expect('Content-Type', /image\/png/);
+      assert.deepEqual(thumbRes.body as Buffer, MIN_PNG);
+
+      const filesEntries = await fs.readdir(path.join(projectDir, 'files'));
+      assert.deepEqual(
+        filesEntries.filter((name) => /\.(tmp|bak)$/.test(name)),
+        []
+      );
+      const pagesEntries = await fs.readdir(path.join(projectDir, 'pages'));
+      assert.deepEqual(
+        pagesEntries.filter((name) => /\.(tmp|bak)$/.test(name)),
+        []
+      );
+    } finally {
+      await fs.rm(tempGadDir, { recursive: true, force: true });
+      await fs.rm(tempDwgDir, { recursive: true, force: true });
+    }
+  });
+
+  it('guards resolveThumbnailPath slotKey, rejects mid-render stale cache commits (409), and avoids resurrecting deleted project dirs', async () => {
+    const tempDwgDir = await fs.mkdtemp(path.join(os.tmpdir(), 'kone-dwg-ver021-'));
+    const store = new DwgWorkspaceStore(tempDwgDir);
+
+    try {
+      const proj = await store.createProject({ projectName: 'Cache Race Guard' });
+      const projectId = proj.projectId;
+
+      // 1. Invalid slotKey guard on resolveThumbnailPath
+      await assert.rejects(
+        () =>
+          store.resolveThumbnailPath(
+            projectId,
+            'evil' as unknown as 'sl' | 'approved',
+            1,
+            'raw'
+          ),
+        (err: unknown) => {
+          const e = err as { code?: string; httpStatus?: number };
+          return e.code === 'INVALID_SLOT' && e.httpStatus === 400;
+        }
+      );
+
+      // Seed initial upload
+      const dxfPath = path.join(tempDwgDir, 'seed.dxf');
+      await fs.writeFile(dxfPath, 'SEED_DXF', 'utf8');
+      const seedIngest: DwgIngestWorker = {
+        async ingestSlot(input) {
+          await fs.writeFile(path.join(input.outFilesDir, 'sheet_0001.dwg'), 'DWG', 'utf8');
+          await fs.writeFile(path.join(input.outDxfDir, 'sheet_0001.dxf'), 'DXF', 'utf8');
+          await fs.writeFile(path.join(input.outThumbsDir, 'page_0001.png'), MIN_PNG);
+          return {
+            uploadKind: 'MULTI_FILE',
+            totalFilesReceived: 1,
+            activeSheetCount: 1,
+            ignoredFiles: [],
+            sheets: [
+              {
+                sheetIndex: 0,
+                pageNumber: 1,
+                originalFilename: 'T-100-G-1.dxf',
+                relativePath: 'T-100-G-1.dxf',
+                storedDwgFilename: null,
+                storedDxfFilename: 'sheet_0001.dxf',
+                sizeBytes: 8,
+                sourceFormat: 'DXF',
+                dwgVersion: 'ASCII',
+                layoutNames: [],
+                insunits: 4,
+                visibleTextCount: 10,
+                vectorLineCount: 10,
+                dimensionCount: 0,
+                rasterUnderlayCount: 0,
+                unresolvedXrefs: [],
+                offSheetEntityCount: 0,
+                frameSource: 'BLOCK:Border',
+                healthStatus: 'HEALTHY',
+                healthWarnings: [],
+                suspectedDuplicate: false,
+                duplicateReason: null,
+                thumbFilename: 'page_0001.png',
+                effectiveSkipped: false,
+                manualOverride: null,
+              },
+            ],
+          };
+        },
+      };
+      await store.uploadSlotBundle(
+        projectId,
+        'slDwg',
+        [{ tempPath: dxfPath, originalName: 'T-100-G-1.dxf' }],
+        'MULTI_FILE',
+        'seed',
+        seedIngest
+      );
+
+      // 2. Mid-render re-upload invalidates stale Hi-Res render (409 WORKSPACE_STALE)
+      let renderStarted!: () => void;
+      const startedPromise = new Promise<void>((r) => {
+        renderStarted = r;
+      });
+      let releaseRender!: () => void;
+      const gatePromise = new Promise<void>((r) => {
+        releaseRender = r;
+      });
+      const slowRender: DwgRenderWorker = {
+        async renderPage(input) {
+          await fs.writeFile(input.outPngPath, MIN_PNG);
+          renderStarted();
+          await gatePromise;
+          return { width: 1, height: 1, outputPath: input.outPngPath };
+        },
+      };
+
+      const staleRenderPromise = store.ensureHiResPageImage(projectId, 'sl', 1, slowRender);
+      await startedPromise;
+      await store.uploadSlotBundle(
+        projectId,
+        'slDwg',
+        [{ tempPath: dxfPath, originalName: 'T-100-G-1.dxf' }],
+        'MULTI_FILE',
+        'reupload',
+        seedIngest
+      );
+      releaseRender();
+
+      await assert.rejects(
+        () => staleRenderPromise,
+        (err: unknown) => {
+          const e = err as { code?: string; httpStatus?: number };
+          return e.code === 'WORKSPACE_STALE' && e.httpStatus === 409;
+        }
+      );
+
+      // 3. Concurrent deleteProject during in-flight render does not resurrect projectDir
+      const proj2 = await store.createProject({ projectName: 'Delete Race Guard' });
+      const project2Id = proj2.projectId;
+      const project2Dir = path.join(tempDwgDir, project2Id);
+      await store.uploadSlotBundle(
+        project2Id,
+        'slDwg',
+        [{ tempPath: dxfPath, originalName: 'T-100-G-1.dxf' }],
+        'MULTI_FILE',
+        'seed2',
+        seedIngest
+      );
+      let delStarted!: () => void;
+      const delStartedPromise = new Promise<void>((r) => {
+        delStarted = r;
+      });
+      let delRelease!: () => void;
+      const delGatePromise = new Promise<void>((r) => {
+        delRelease = r;
+      });
+      const delSlowRender: DwgRenderWorker = {
+        async renderPage(input) {
+          await fs.writeFile(input.outPngPath, MIN_PNG);
+          delStarted();
+          await delGatePromise;
+          return { width: 1, height: 1, outputPath: input.outPngPath };
+        },
+      };
+      const delRenderPromise = store.ensureHiResPageImage(project2Id, 'sl', 1, delSlowRender);
+      await delStartedPromise;
+      await store.deleteProject(project2Id);
+      delRelease();
+
+      await assert.rejects(
+        () => delRenderPromise,
+        (err: unknown) => {
+          const e = err as { code?: string; name?: string };
+          return e.code === 'PROJECT_NOT_FOUND' && e.name === 'ProjectNotFoundError';
+        }
+      );
+      const resurrected = await fs
+        .access(project2Dir)
+        .then(() => true)
+        .catch(() => false);
+      assert.equal(resurrected, false);
+    } finally {
       await fs.rm(tempDwgDir, { recursive: true, force: true });
     }
   });

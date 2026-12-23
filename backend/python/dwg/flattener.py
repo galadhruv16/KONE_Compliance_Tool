@@ -827,6 +827,40 @@ def _clip_segment(
     )
 
 
+def _safe_dimension_length_factor(entity: Any) -> float:
+    candidates: List[Any] = []
+    try:
+        override = entity.override()
+        if override is not None:
+            getter = getattr(override, "get", None)
+            if callable(getter):
+                candidates.append(getter("dimlfac"))
+            attribs = getattr(override, "dimstyle_attribs", None)
+            if isinstance(attribs, dict):
+                candidates.append(attribs.get("dimlfac"))
+    except Exception:
+        pass
+    try:
+        style_name = entity.dxf.get("dimstyle", None)
+        doc = getattr(entity, "doc", None)
+        if style_name and doc is not None:
+            style = doc.dimstyles.get(style_name)
+            if style is not None:
+                candidates.append(style.dxf.get("dimlfac", None))
+    except Exception:
+        pass
+    for raw in candidates:
+        if raw is None:
+            continue
+        try:
+            factor = float(raw)
+        except Exception:
+            continue
+        if math.isfinite(factor) and factor > 0.0:
+            return factor
+    return 1.0
+
+
 def _safe_dimension_measurement(entity: Any) -> Optional[float]:
     try:
         measurement = entity.get_measurement()
@@ -843,6 +877,11 @@ def _safe_dimension_measurement(entity: Any) -> Optional[float]:
             value = float(measurement)
     except Exception:
         return None
+    if not math.isfinite(value):
+        return None
+    factor = _safe_dimension_length_factor(entity)
+    if factor != 1.0:
+        value *= factor
     if not math.isfinite(value):
         return None
     return value

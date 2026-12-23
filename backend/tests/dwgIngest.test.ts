@@ -364,4 +364,67 @@ with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
       await fs.rm(workDir, { recursive: true, force: true });
     }
   });
+
+  it('marks CONVERSION_FAILED sheets effectiveSkipped and excludes them from activeSheetCount', async () => {
+    const workDir = await fs.mkdtemp(
+      path.join(os.tmpdir(), 'kone-dwg-ingest-conv-fail-')
+    );
+    try {
+      const fakeDwgPath = path.join(workDir, 'T-100-B-1.dwg');
+      await fs.writeFile(fakeDwgPath, Buffer.from('AC1024 synthetic dwg payload', 'latin1'));
+      const configPath = path.join(workDir, 'conv-config.json');
+      await fs.writeFile(
+        configPath,
+        JSON.stringify({
+          slot: 'slDwg',
+          uploadedFiles: [{ tempPath: fakeDwgPath, originalName: 'T-100-B-1.dwg' }],
+          outFilesDir: path.join(workDir, 'files'),
+          outDxfDir: path.join(workDir, 'dxf'),
+          outThumbsDir: path.join(workDir, 'thumbs'),
+          renderThumbnails: true,
+        }),
+        'utf8'
+      );
+      const script = `
+import json
+import sys
+from pathlib import Path
+
+python_dir = Path(sys.argv[1])
+config_path = Path(sys.argv[2])
+sys.path.insert(0, str(python_dir))
+import dwg.ingest as ingest_mod
+
+ingest_mod.convert_dwg_dir_to_dxf = lambda in_dir, out_dir: {}
+result = ingest_mod.ingest_cad_slot(json.loads(config_path.read_text(encoding="utf-8")))
+print(json.dumps(result))
+`;
+      const { stdout } = await execFileAsync(
+        pythonExe,
+        ['-c', script, PYTHON_DIR, configPath],
+        {
+          cwd: workDir,
+          env: { ...process.env, PYTHONUNBUFFERED: '1' },
+          windowsHide: true,
+        }
+      );
+      const jsonLine = stdout
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter((line) => line.startsWith('{'))
+        .pop();
+      assert.ok(jsonLine, 'Expected JSON ingest result on stdout');
+      const parsed = JSON.parse(jsonLine) as IngestOutput;
+      assert.equal(parsed.ok, true);
+      assert.equal(parsed.activeSheetCount, 0);
+      assert.equal(parsed.sheets?.length, 1);
+      const sheet = parsed.sheets![0]!;
+      assert.equal(sheet.sourceFormat, 'DWG');
+      assert.equal(sheet.healthStatus, 'CONVERSION_FAILED');
+      assert.equal(sheet.effectiveSkipped, true);
+      assert.equal(sheet.storedDxfFilename, null);
+    } finally {
+      await fs.rm(workDir, { recursive: true, force: true });
+    }
+  });
 });

@@ -12,7 +12,8 @@ from dwg.renderer import render_flattened_sheet_png  # noqa: E402
 
 
 def _write_json(payload: dict) -> None:
-    sys.stdout.write(json.dumps(payload))
+    sys.stdout.write(json.dumps(payload) + "\n")
+    sys.stdout.flush()
 
 
 class _JsonArgumentParser(argparse.ArgumentParser):

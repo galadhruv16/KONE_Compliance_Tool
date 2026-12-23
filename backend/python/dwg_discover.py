@@ -12,30 +12,39 @@ if SCRIPT_DIR not in sys.path:
 from dwg.discovery import run_dwg_discovery  # noqa: E402
 
 
+def _write_json(payload: dict) -> None:
+    sys.stdout.write(json.dumps(payload) + "\n")
+    sys.stdout.flush()
+
+
+class _JsonArgumentParser(argparse.ArgumentParser):
+    def error(self, message: str) -> None:
+        raise ValueError(message)
+
+
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Native DWG/DXF sheet discovery worker.")
+    parser = _JsonArgumentParser(description="Native DWG/DXF sheet discovery worker.")
     parser.add_argument("--input", required=True, help="Path to JSON input config file.")
-    args = parser.parse_args()
+    try:
+        args = parser.parse_args()
+    except Exception as exc:
+        _write_json({"ok": False, "code": "INVALID_ARGUMENTS", "message": str(exc)})
+        return 1
 
     try:
         config_path = Path(args.input)
         config = json.loads(config_path.read_text(encoding="utf-8"))
         result = run_dwg_discovery(config)
-        sys.stdout.write(json.dumps(result) + "\n")
-        sys.stdout.flush()
+        _write_json(result)
         return 0
     except Exception as exc:
-        sys.stdout.write(
-            json.dumps(
-                {
-                    "ok": False,
-                    "code": "DWG_DISCOVERY_FAILED",
-                    "message": str(exc),
-                }
-            )
-            + "\n"
+        _write_json(
+            {
+                "ok": False,
+                "code": "DWG_DISCOVERY_FAILED",
+                "message": str(exc),
+            }
         )
-        sys.stdout.flush()
         return 1
 
 

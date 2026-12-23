@@ -1,5 +1,6 @@
 import type {
   GadComparisonFinding,
+  GadMs2Classification,
   GadPageDiscovery,
   GadProjectMapping,
   GadSheetPairMapping,
@@ -30,6 +31,12 @@ const ALERT_HEALTH_STATUSES = new Set<DwgSheetHealthStatus>([
   'UNRESOLVED_XREF',
   'CONVERSION_FAILED',
 ]);
+
+const MS2_SEVERITY_RANK: Record<GadMs2Classification, number> = {
+  SUPPLY_LINE_IMPACT: 3,
+  REQUIRES_ENGINEERING_REVIEW: 2,
+  LOCAL_CONSTRUCTION_ONLY: 1,
+};
 
 function normalizeNoteText(raw: string): string {
   return raw
@@ -152,7 +159,10 @@ export function diffFreeTextNotesForPair(
     usedApp.add(cand.ai);
     const s = slNotes[cand.si]!;
     const a = appNotes[cand.ai]!;
-    const classification = classifyMarkupTextMs2(a.entry.text);
+    const slCls = classifyMarkupTextMs2(s.entry.text);
+    const appCls = classifyMarkupTextMs2(a.entry.text);
+    const classification =
+      MS2_SEVERITY_RANK[slCls] >= MS2_SEVERITY_RANK[appCls] ? slCls : appCls;
     diffs.push({
       signalId: `dwg_note_${pair.pairId}_${seq++}`,
       changeKind: 'MODIFIED',
@@ -221,10 +231,25 @@ function findSheetDiscovery(
 
 function resolveElevatorIdsForPage(
   discovery: GadPageDiscovery[],
+  mapping: GadProjectMapping,
+  slot: DwgSlotKey,
   pageNumber: number
 ): string[] {
   const disc = findSheetDiscovery(discovery, pageNumber);
-  return disc && disc.elevatorIds.length > 0 ? [...disc.elevatorIds] : ['GROUP'];
+  if (disc && disc.elevatorIds.length > 0) {
+    return [...disc.elevatorIds];
+  }
+  const mappedElevators = new Set<string>();
+  for (const pair of mapping.sheetPairs) {
+    if (pair.resolutionStatus === 'INTENTIONALLY_OMITTED') continue;
+    const pages = slot === 'sl' ? pair.slPageNumbers : pair.approvedPageNumbers;
+    if (!pages.includes(pageNumber)) continue;
+    for (const eid of pair.coveredElevators) {
+      const trimmed = eid.trim();
+      if (trimmed) mappedElevators.add(trimmed);
+    }
+  }
+  return mappedElevators.size > 0 ? Array.from(mappedElevators) : ['GROUP'];
 }
 
 export function runDwgDeterministicComparison(input: {
@@ -283,11 +308,21 @@ export function runDwgDeterministicComparison(input: {
   };
 
   for (const sheet of slSheets) {
-    if (sheet.effectiveSkipped) continue;
+    if (
+      sheet.effectiveSkipped &&
+      (sheet.healthStatus !== 'CONVERSION_FAILED' || sheet.manualOverride === 'SKIP')
+    ) {
+      continue;
+    }
     addHealthAlert('sl', sheet.pageNumber, sheet.originalFilename, sheet.healthStatus, sheet.healthWarnings);
   }
   for (const sheet of approvedSheets) {
-    if (sheet.effectiveSkipped) continue;
+    if (
+      sheet.effectiveSkipped &&
+      (sheet.healthStatus !== 'CONVERSION_FAILED' || sheet.manualOverride === 'SKIP')
+    ) {
+      continue;
+    }
     addHealthAlert('approved', sheet.pageNumber, sheet.originalFilename, sheet.healthStatus, sheet.healthWarnings);
   }
 
@@ -337,7 +372,7 @@ export function runDwgDeterministicComparison(input: {
       findingId: `dwg-ovr-${ovr.signalId}`,
       layer: 'MARKUP_OR_COVERAGE',
       classification: 'REQUIRES_ENGINEERING_REVIEW',
-      elevatorIds: resolveElevatorIdsForPage(discList, ovr.pageNumber),
+      elevatorIds: resolveElevatorIdsForPage(discList, mapping, ovr.slot, ovr.pageNumber),
       sheetCategory: disc?.sheetCategory ?? 'UNKNOWN_NEEDS_REVIEW',
       sheetCode: ovr.sheetCode ?? disc?.sheetCode ?? null,
       slPageNumber: ovr.slot === 'sl' ? ovr.pageNumber : null,
@@ -364,7 +399,7 @@ export function runDwgDeterministicComparison(input: {
       findingId: `dwg-rc-${rc.signalId}`,
       layer: 'MARKUP_OR_COVERAGE',
       classification: 'REQUIRES_ENGINEERING_REVIEW',
-      elevatorIds: resolveElevatorIdsForPage(discList, rc.pageNumber),
+      elevatorIds: resolveElevatorIdsForPage(discList, mapping, rc.slot, rc.pageNumber),
       sheetCategory: disc?.sheetCategory ?? 'UNKNOWN_NEEDS_REVIEW',
       sheetCode: rc.sheetCode ?? disc?.sheetCode ?? null,
       slPageNumber: rc.slot === 'sl' ? rc.pageNumber : null,
@@ -418,7 +453,7 @@ export function runDwgDeterministicComparison(input: {
       findingId: `dwg-health-${alert.slot}-p${alert.pageNumber}-${alert.healthStatus}`,
       layer: 'MARKUP_OR_COVERAGE',
       classification: 'REQUIRES_ENGINEERING_REVIEW',
-      elevatorIds: resolveElevatorIdsForPage(discList, alert.pageNumber),
+      elevatorIds: resolveElevatorIdsForPage(discList, mapping, alert.slot, alert.pageNumber),
       sheetCategory: disc?.sheetCategory ?? 'UNKNOWN_NEEDS_REVIEW',
       sheetCode: disc?.sheetCode ?? null,
       slPageNumber: alert.slot === 'sl' ? alert.pageNumber : null,

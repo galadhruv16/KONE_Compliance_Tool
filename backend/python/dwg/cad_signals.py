@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import re
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -8,16 +9,35 @@ from dwg.flattener import FlattenedDwgSheet
 
 
 _TOLERANCE_OR_FORMULA_RE = re.compile(
-    r"(\\S[^;]*;|\\A\d+;|"
+    r"(\\S[^;]*;|"
     r"\b(?:TH|SH|PH|CH|WW|WD|BB|DD|LL|HH|LR|HR|DBG)\s*[/+\-*]\s*(?:\d+|TH|SH|PH|CH)|"
     r"^\s*[+-]\d+(?:\.\d+)?\s*$|"
     r"^\s*[+-]\d+(?:\.\d+)?\s*/\s*[+-]\d+(?:\.\d+)?\s*$)",
     re.IGNORECASE,
 )
 
-_PURE_NUM_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*(?:mm)?\s*$", re.IGNORECASE)
+_PURE_NUM_RE = re.compile(
+    r"^\s*(\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?)(?:\.(\d+))?\s*(?:mm)?\s*$",
+    re.IGNORECASE,
+)
+_LEADING_NUM_RE = re.compile(
+    r"^\s*(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d+))?\b", re.IGNORECASE
+)
+_NON_NUMERIC_LABEL_RE = re.compile(
+    r"^\s*\(?\s*(?:EQ\.?|VARIES|NTS|TBD)\s*\)?\s*$", re.IGNORECASE
+)
 _PURE_DIM_NOTE_RE = re.compile(
     r"^\s*\d[\d,.\s]*(?:mm|m|kg|kN)?\s*(?:SH|PH|CH|E|HT|BB|DD|WW|WD|LL|HH|LR|HR|DBG|TRAVEL)?\s*$",
+    re.IGNORECASE,
+)
+_CODE_DIM_NOTE_RE = re.compile(
+    r"^\s*(?:WW|WD|BB|DD|D0|D1|DBG|LL|HH|LR|HR|CH|CL|PH|SH|HT|E|TRAVEL(?:\s+HEIGHT)?)"
+    r"\s*[:=]?\s*\d[\d,.\s]*(?:mm|m|kg|kN)?\s*$",
+    re.IGNORECASE,
+)
+_ABBREV_DEF_NOTE_RE = re.compile(
+    r"^\s*(?:WW|WD|BB|DD|D0|D1|DBG|LL|HH|LR|HR|CH|CL|PH|SH|H|COP|LOP|LCS|HLI|KDS|"
+    r"FFL|SSL|OC|MR|MRL|E|HT|TH|TRAVEL)\s*[-–:=]\s*\S+",
     re.IGNORECASE,
 )
 _NOISE_NOTE_RE = re.compile(
@@ -28,25 +48,65 @@ _NOISE_NOTE_RE = re.compile(
 _NOTE_SOURCES = frozenset({"TEXT", "MTEXT", "MLEADER"})
 
 
+def _strip_mtext_wrappers(text: str) -> str:
+    """Strip benign MTEXT alignment/style wrappers while preserving override text."""
+    cleaned = str(text or "")
+    cleaned = re.sub(r"\\P", " ", cleaned, flags=re.IGNORECASE)
+    cleaned = cleaned.replace("\\~", " ")
+    cleaned = re.sub(r"\\[ACFHQTWf][^;]*;", "", cleaned)
+    cleaned = cleaned.replace("{", "").replace("}", "")
+    return re.sub(r"\s+", " ", cleaned).strip()
+
+
 def _parse_override_value_and_code(
     display_text: str,
     raw_text: str,
 ) -> Tuple[Optional[float], Optional[str]]:
-    for candidate in (display_text, raw_text):
-        text = (candidate or "").strip()
+    candidates = (
+        display_text,
+        _strip_mtext_wrappers(raw_text),
+    )
+    for candidate in candidates:
+        text = _strip_mtext_wrappers(candidate or "").strip()
         if not text:
+            continue
+        if _NON_NUMERIC_LABEL_RE.match(text):
             continue
         pairs = _parse_dim_pairs(text)
         if pairs:
             code, val = pairs[0]
             return (val, code)
-        m_num = _PURE_NUM_RE.match(text.replace(",", ""))
+        clean_num = text.replace(",", "")
+        m_num = _PURE_NUM_RE.match(clean_num)
         if m_num:
             try:
-                return (float(m_num.group(1)), None)
+                whole = m_num.group(1).replace(",", "")
+                frac = m_num.group(2)
+                return (float(f"{whole}.{frac}" if frac else whole), None)
+            except ValueError:
+                continue
+        m_lead = _LEADING_NUM_RE.match(text)
+        if m_lead:
+            try:
+                whole = m_lead.group(1).replace(",", "")
+                frac = m_lead.group(2)
+                return (float(f"{whole}.{frac}" if frac else whole), None)
             except ValueError:
                 continue
     return (None, None)
+
+
+def _insunits_scale_to_mm(sheet: FlattenedDwgSheet, measured: float) -> float:
+    """Best-effort $INSUNITS scaling only when geometry is clearly in cm/m rather than mm."""
+    units = getattr(sheet, "insunits", None)
+    magnitude = abs(float(measured))
+    if not math.isfinite(magnitude) or magnitude <= 0.0:
+        return 1.0
+    if units == 5 and magnitude < 2000.0:
+        return 10.0
+    if units == 6 and magnitude < 100.0:
+        return 1000.0
+    return 1.0
 
 
 def detect_dimension_overrides(
@@ -73,6 +133,13 @@ def detect_dimension_overrides(
         measured = float(dim.measured_value)
         if abs(displayed_val - measured) <= max(2.0, 0.005 * abs(measured)):
             continue
+        scale = _insunits_scale_to_mm(sheet, measured)
+        if scale != 1.0:
+            scaled_measured = measured * scale
+            if abs(displayed_val - scaled_measured) <= max(2.0, 0.005 * abs(scaled_measured)):
+                continue
+            if abs(displayed_val - scaled_measured) < abs(displayed_val - measured):
+                measured = scaled_measured
 
         pad = 0.018
         rect = [
@@ -177,6 +244,10 @@ def extract_free_text_notes(
         if len(re.findall(r"[A-Za-z]", cleaned)) < 2:
             continue
         if _PURE_DIM_NOTE_RE.match(cleaned):
+            continue
+        if _CODE_DIM_NOTE_RE.match(cleaned):
+            continue
+        if _ABBREV_DEF_NOTE_RE.match(cleaned):
             continue
         if _NOISE_NOTE_RE.search(cleaned):
             continue

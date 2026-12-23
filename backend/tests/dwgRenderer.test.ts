@@ -112,6 +112,9 @@ doc.saveas(out)
           darkPixels: number;
           hasHorizTextInk: boolean;
           hasRot90Ink: boolean;
+          hasRot270Ink: boolean;
+          rightBorderInk: number;
+          bottomBorderInk: number;
           innerRenderMs: number;
         }>(
           `
@@ -129,6 +132,10 @@ dark = int(np.sum(gray < 180))
 horiz_roi = gray[int(h * 0.10):int(h * 0.22), int(w * 0.05):int(w * 0.35)]
 # 90 deg text near x=760 in 841mm sheet -> right area (nx ~= 0.90)
 rot_roi = gray[int(h * 0.40):int(h * 0.85), int(w * 0.87):int(w * 0.93)]
+# 270 deg text near x=790, y=420 in 841x594 sheet
+rot270_roi = gray[int(h * 0.18):int(h * 0.62), int(w * 0.92):int(w * 0.98)]
+right_border_ink = int(np.sum(gray[:, w - 1] < 180))
+bottom_border_ink = int(np.sum(gray[h - 1, :] < 180))
 sheet = flatten_dxf_sheet(Path(sys.argv[2]))
 bench_out = Path(sys.argv[1]).with_name(f"bench_{sys.argv[3]}.png")
 t0 = time.perf_counter()
@@ -140,6 +147,9 @@ print(json.dumps({
     "darkPixels": dark,
     "hasHorizTextInk": bool(np.sum(horiz_roi < 180) > 20),
     "hasRot90Ink": bool(np.sum(rot_roi < 180) > 20),
+    "hasRot270Ink": bool(np.sum(rot270_roi < 180) > 20),
+    "rightBorderInk": right_border_ink,
+    "bottomBorderInk": bottom_border_ink,
     "innerRenderMs": round(inner_ms, 1),
 }))
 `,
@@ -154,6 +164,15 @@ print(json.dumps({
         assert.ok(stats.darkPixels > 500, `Expected non-zero dark ink pixels, got ${stats.darkPixels}`);
         assert.equal(stats.hasHorizTextInk, true);
         assert.equal(stats.hasRot90Ink, true);
+        assert.equal(stats.hasRot270Ink, true);
+        assert.ok(
+          stats.rightBorderInk > 0,
+          `Right outer border x === w-1 must contain ink, got ${stats.rightBorderInk}`
+        );
+        assert.ok(
+          stats.bottomBorderInk > 0,
+          `Bottom outer border y === h-1 must contain ink, got ${stats.bottomBorderInk}`
+        );
       }
     } finally {
       await fs.rm(workDir, { recursive: true, force: true });

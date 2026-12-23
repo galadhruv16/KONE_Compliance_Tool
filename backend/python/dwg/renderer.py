@@ -53,10 +53,10 @@ def render_binary_ink_mask(
     cv_line = cv2.line
     for seg in sheet.lines:
         try:
-            x0 = int(seg.nx0 * w)
-            y0 = int(seg.ny0 * h)
-            x1 = int(seg.nx1 * w)
-            y1 = int(seg.ny1 * h)
+            x0 = max(0, min(w - 1, int(round(seg.nx0 * (w - 1)))))
+            y0 = max(0, min(h - 1, int(round(seg.ny0 * (h - 1)))))
+            x1 = max(0, min(w - 1, int(round(seg.nx1 * (w - 1)))))
+            y1 = max(0, min(h - 1, int(round(seg.ny1 * (h - 1)))))
             cv_line(mask, (x0, y0), (x1, y1), 255, lw, line_aa)
         except Exception:
             continue

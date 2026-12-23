@@ -175,6 +175,7 @@ export function useDwgProjectWorkspace(projectId: string) {
     setUploadPercent(0);
     setSlotErrors((prev) => ({ ...prev, [slot]: null }));
     setActionError(null);
+    setAnalyzeError(null);
 
     try {
       const updated = await uploadDwgSlotFilesWithProgress(
@@ -225,6 +226,7 @@ export function useDwgProjectWorkspace(projectId: string) {
     const targetId = projectId;
     setIsUpdatingPage(true);
     setActionError(null);
+    setAnalyzeError(null);
     try {
       const updated = await updateDwgSheetOverride(targetId, {
         slot,
@@ -251,6 +253,7 @@ export function useDwgProjectWorkspace(projectId: string) {
     const targetId = projectId;
     setIsScanningGSheets(true);
     setActionError(null);
+    setAnalyzeError(null);
     try {
       const updated = await scanDwgGSheetsForRoster(targetId);
       if (!isCurrent(targetId)) return null;
@@ -277,6 +280,7 @@ export function useDwgProjectWorkspace(projectId: string) {
     const targetId = projectId;
     setIsConfirmingRoster(true);
     setActionError(null);
+    setAnalyzeError(null);
     try {
       const confirmed = await confirmDwgRoster(targetId, decisions);
       if (!isCurrent(targetId)) return null;
@@ -314,6 +318,7 @@ export function useDwgProjectWorkspace(projectId: string) {
     const targetId = projectId;
     setIsDiscoveringAndProposing(true);
     setActionError(null);
+    setAnalyzeError(null);
     try {
       const res = await discoverAndProposeDwgMapping(targetId);
       if (!isCurrent(targetId)) return null;
@@ -342,6 +347,7 @@ export function useDwgProjectWorkspace(projectId: string) {
     const targetId = projectId;
     setIsSavingMapping(true);
     setActionError(null);
+    setAnalyzeError(null);
     try {
       const res = await saveDwgMapping(targetId, { elevators, sheetPairs, lock });
       if (!isCurrent(targetId)) return null;

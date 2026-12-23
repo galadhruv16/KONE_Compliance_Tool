@@ -264,7 +264,8 @@ export const Ms2FindingCard: React.FC<Ms2FindingCardProps> = ({
         <div style={styles.proofSection}>
           <div style={styles.proofTopRow}>
             <span style={styles.proofSectionHint}>
-              Visual Proof Preview — click either image to open 2600px Hi-Res side-by-side zoom
+              Visual Proof Preview — click either image to open{' '}
+              {getOverlayUrl ? '2200px Hi-Res CAD' : '2600px Hi-Res'} side-by-side zoom
             </span>
             <button
               type="button"

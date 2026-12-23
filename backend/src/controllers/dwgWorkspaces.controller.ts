@@ -25,6 +25,10 @@ import type {
 } from '../services/dwg/dwgWorkers.service.js';
 import { handleKnownWorkspaceError, sendPngFile } from './gads/errorMapper.js';
 import {
+  PythonWorkerError,
+  sanitizeWorkerText,
+} from '../services/gads/pythonWorker.js';
+import {
   ConfirmRosterSchema,
   CreateProjectSchema,
   DeclaredRosterSchema,
@@ -66,7 +70,10 @@ function adaptDwgWorkspaceForExport(project: DwgProjectWorkspace): GadProjectWor
         effectiveRotationDeg: 0,
         skewDeg: 0,
         confidence: 1,
-        reasons: s.healthWarnings.length > 0 ? s.healthWarnings : ['Skipped CAD sheet'],
+        reasons:
+          s.healthWarnings.length > 0
+            ? s.healthWarnings
+            : [s.duplicateReason || 'Skipped CAD sheet'],
         normThumbFilename: s.thumbFilename ?? '',
       }));
 
@@ -117,6 +124,29 @@ function buildSourceLabel(files: Express.Multer.File[]): string {
   return `${files.length} CAD file(s)`;
 }
 
+function handleDwgWorkspaceError(err: unknown, req: Request, res: Response): boolean {
+  if (handleKnownWorkspaceError(err, req, res)) return true;
+  if (err instanceof PythonWorkerError) {
+    logger.warn('DWG Python worker error', {
+      event: 'dwg.workspace.worker_error',
+      correlationId: req.correlationId,
+      projectId: req.params.projectId,
+      code: err.code,
+      httpStatus: err.httpStatus,
+    });
+    res.status(err.httpStatus).json({
+      success: false,
+      error: {
+        code: err.code,
+        message: sanitizeWorkerText(err.message),
+        correlationId: req.correlationId,
+      },
+    });
+    return true;
+  }
+  return false;
+}
+
 async function cleanupMulterFiles(files: Express.Multer.File[]): Promise<void> {
   await Promise.all(
     files.map((file) =>
@@ -149,7 +179,7 @@ export function createDwgWorkspacesController(
           data: { projects },
         });
       } catch (err) {
-        if (handleKnownWorkspaceError(err, req, res)) return;
+        if (handleDwgWorkspaceError(err, req, res)) return;
         next(err);
       }
     },
@@ -188,7 +218,7 @@ export function createDwgWorkspacesController(
           data: { project },
         });
       } catch (err) {
-        if (handleKnownWorkspaceError(err, req, res)) return;
+        if (handleDwgWorkspaceError(err, req, res)) return;
         next(err);
       }
     },
@@ -212,7 +242,7 @@ export function createDwgWorkspacesController(
           data: { project },
         });
       } catch (err) {
-        if (handleKnownWorkspaceError(err, req, res)) return;
+        if (handleDwgWorkspaceError(err, req, res)) return;
         next(err);
       }
     },
@@ -235,7 +265,7 @@ export function createDwgWorkspacesController(
           data: { deleted: true, projectId: req.params.projectId },
         });
       } catch (err) {
-        if (handleKnownWorkspaceError(err, req, res)) return;
+        if (handleDwgWorkspaceError(err, req, res)) return;
         next(err);
       }
     },
@@ -315,7 +345,7 @@ export function createDwgWorkspacesController(
         });
       } catch (err) {
         await cleanupOnce();
-        if (handleKnownWorkspaceError(err, req, res)) return;
+        if (handleDwgWorkspaceError(err, req, res)) return;
         next(err);
       } finally {
         await cleanupOnce();
@@ -357,7 +387,7 @@ export function createDwgWorkspacesController(
           data: { project },
         });
       } catch (err) {
-        if (handleKnownWorkspaceError(err, req, res)) return;
+        if (handleDwgWorkspaceError(err, req, res)) return;
         next(err);
       }
     },
@@ -396,7 +426,7 @@ export function createDwgWorkspacesController(
           data: { project },
         });
       } catch (err) {
-        if (handleKnownWorkspaceError(err, req, res)) return;
+        if (handleDwgWorkspaceError(err, req, res)) return;
         next(err);
       }
     },
@@ -426,7 +456,7 @@ export function createDwgWorkspacesController(
           data: { project, rosterVerification },
         });
       } catch (err) {
-        if (handleKnownWorkspaceError(err, req, res)) return;
+        if (handleDwgWorkspaceError(err, req, res)) return;
         next(err);
       }
     },
@@ -464,7 +494,7 @@ export function createDwgWorkspacesController(
           data: { project },
         });
       } catch (err) {
-        if (handleKnownWorkspaceError(err, req, res)) return;
+        if (handleDwgWorkspaceError(err, req, res)) return;
         next(err);
       }
     },
@@ -482,7 +512,7 @@ export function createDwgWorkspacesController(
           data: { progress },
         });
       } catch (err) {
-        if (handleKnownWorkspaceError(err, req, res)) return;
+        if (handleDwgWorkspaceError(err, req, res)) return;
         next(err);
       }
     },
@@ -548,7 +578,7 @@ export function createDwgWorkspacesController(
         res.on('close', cleanup);
         res.on('error', cleanup);
       } catch (err) {
-        if (handleKnownWorkspaceError(err, req, res)) return;
+        if (handleDwgWorkspaceError(err, req, res)) return;
         next(err);
       }
     },
@@ -577,7 +607,7 @@ export function createDwgWorkspacesController(
           data: { project, mapping },
         });
       } catch (err) {
-        if (handleKnownWorkspaceError(err, req, res)) return;
+        if (handleDwgWorkspaceError(err, req, res)) return;
         next(err);
       }
     },
@@ -602,7 +632,7 @@ export function createDwgWorkspacesController(
           data: { mapping },
         });
       } catch (err) {
-        if (handleKnownWorkspaceError(err, req, res)) return;
+        if (handleDwgWorkspaceError(err, req, res)) return;
         next(err);
       }
     },
@@ -623,12 +653,11 @@ export function createDwgWorkspacesController(
           return;
         }
 
-        const existing = await store.getMapping(req.params.projectId);
         const now = new Date().toISOString();
         const nextMapping: GadProjectMapping = {
-          version: (existing?.version ?? 0) + 1,
+          version: 0,
           locked: parsed.data.lock,
-          generatedAt: existing?.generatedAt ?? now,
+          generatedAt: now,
           lockedAt: parsed.data.lock ? now : null,
           elevators: parsed.data.elevators,
           sheetPairs: parsed.data.sheetPairs,
@@ -654,7 +683,7 @@ export function createDwgWorkspacesController(
           data: { project, mapping },
         });
       } catch (err) {
-        if (handleKnownWorkspaceError(err, req, res)) return;
+        if (handleDwgWorkspaceError(err, req, res)) return;
         next(err);
       }
     },
@@ -684,7 +713,7 @@ export function createDwgWorkspacesController(
           data: { project, extraction, results },
         });
       } catch (err) {
-        if (handleKnownWorkspaceError(err, req, res)) return;
+        if (handleDwgWorkspaceError(err, req, res)) return;
         next(err);
       }
     },
@@ -708,7 +737,7 @@ export function createDwgWorkspacesController(
           data: { extraction },
         });
       } catch (err) {
-        if (handleKnownWorkspaceError(err, req, res)) return;
+        if (handleDwgWorkspaceError(err, req, res)) return;
         next(err);
       }
     },
@@ -732,7 +761,7 @@ export function createDwgWorkspacesController(
           data: { results },
         });
       } catch (err) {
-        if (handleKnownWorkspaceError(err, req, res)) return;
+        if (handleDwgWorkspaceError(err, req, res)) return;
         next(err);
       }
     },
@@ -772,7 +801,7 @@ export function createDwgWorkspacesController(
           data: { project, results },
         });
       } catch (err) {
-        if (handleKnownWorkspaceError(err, req, res)) return;
+        if (handleDwgWorkspaceError(err, req, res)) return;
         next(err);
       }
     },
@@ -812,7 +841,7 @@ export function createDwgWorkspacesController(
           data: { project, results },
         });
       } catch (err) {
-        if (handleKnownWorkspaceError(err, req, res)) return;
+        if (handleDwgWorkspaceError(err, req, res)) return;
         next(err);
       }
     },
@@ -883,7 +912,7 @@ export function createDwgWorkspacesController(
         );
         res.status(200).send(xlsxBuffer);
       } catch (err) {
-        if (handleKnownWorkspaceError(err, req, res)) return;
+        if (handleDwgWorkspaceError(err, req, res)) return;
         next(err);
       }
     },
@@ -963,7 +992,7 @@ export function createDwgWorkspacesController(
           req.query.v ? 'private, max-age=600' : 'no-store'
         );
       } catch (err) {
-        if (handleKnownWorkspaceError(err, req, res)) return;
+        if (handleDwgWorkspaceError(err, req, res)) return;
         next(err);
       }
     },
@@ -1014,7 +1043,7 @@ export function createDwgWorkspacesController(
           req.query.v ? 'private, max-age=600' : 'no-store'
         );
       } catch (err) {
-        if (handleKnownWorkspaceError(err, req, res)) return;
+        if (handleDwgWorkspaceError(err, req, res)) return;
         next(err);
       }
     },

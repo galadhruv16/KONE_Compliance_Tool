@@ -72,9 +72,11 @@ export async function runPythonWorkerJson<T extends { ok: boolean; code?: string
   args: string[],
   timeoutMs = 120_000,
   onProgress?: (event: PythonWorkerProgressEvent) => void,
-  idleTimeoutMs?: number
+  idleTimeoutMs?: number,
+  options?: { acceptJsonOnNonZeroExit?: boolean }
 ): Promise<T> {
   const pythonExe = await resolvePythonExecutable();
+  const acceptJsonOnNonZeroExit = options?.acceptJsonOnNonZeroExit === true;
 
   try {
     await fs.access(scriptPath);
@@ -274,6 +276,27 @@ export async function runPythonWorkerJson<T extends { ok: boolean; code?: string
       }
 
       if (code !== 0 || signal) {
+        if (code !== 0 && !signal && acceptJsonOnNonZeroExit) {
+          const rawOut = Buffer.concat(stdoutChunks).toString('utf8').trim();
+          try {
+            const parsed = JSON.parse(rawOut) as unknown;
+            if (
+              parsed !== null &&
+              typeof parsed === 'object' &&
+              !Array.isArray(parsed) &&
+              (parsed as { ok?: unknown }).ok === false &&
+              typeof (parsed as { code?: unknown }).code === 'string' &&
+              (parsed as { code: string }).code.trim().length > 0
+            ) {
+              if (settled) return;
+              settled = true;
+              resolve(rawOut);
+              return;
+            }
+          } catch {
+            // Malformed output falls through to the generic worker failure below.
+          }
+        }
         logger.error('Python worker execution failed', {
           event: 'gad.python_worker.failed',
           script: scriptName,

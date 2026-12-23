@@ -1,9 +1,12 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { logger } from '../../logging/logger.js';
 import type {
   GadComparisonFinding,
   GadConfirmedElevatorEntry,
   GadDeclaredElevatorRoster,
+  GadElevatorMappingEntry,
   GadEngineerSignOff,
   GadExtractionSummary,
   GadPageDiscovery,
@@ -12,6 +15,7 @@ import type {
   GadRosterVerificationState,
   GadRowVerificationOverride,
   GadRowVerifyDecision,
+  GadSheetPairMapping,
 } from '../../types/gad.js';
 import type {
   CreateDwgProjectInput,
@@ -32,6 +36,7 @@ import {
   proposeProjectMapping,
 } from '../gads/mappingProposal.service.js';
 import { PdfValidationError } from '../gads/pdfInventory.service.js';
+import { PythonWorkerError, sanitizeWorkerText } from '../gads/pythonWorker.js';
 import {
   buildConfirmedRosterFromDecisions,
   reconcileDeclaredRoster,
@@ -54,6 +59,7 @@ import {
   computeDiscoverySummary,
   countExtractionStats,
 } from '../gads/workspace/summaries.js';
+import { assertPageRangeValid } from '../gads/workspace/mappingStage.js';
 import { runDwgDeterministicComparison } from './dwgComparison.service.js';
 import type {
   DwgDiscoveryWorker,
@@ -199,7 +205,7 @@ function buildExtractionInputsForSlot(
         !sheet.effectiveSkipped &&
         sheet.healthStatus !== 'CONVERSION_FAILED' &&
         Boolean(sheet.storedDxfFilename) &&
-        (selectedPages.size === 0 || selectedPages.has(sheet.pageNumber))
+        (mapping.sheetPairs.length === 0 || selectedPages.has(sheet.pageNumber))
     )
     .map((sheet) => {
       const disc = discByPage.get(sheet.pageNumber);
@@ -324,11 +330,19 @@ export class DwgWorkspaceStore {
         continue;
       }
       const projectDir = path.join(this.baseDir, entry.name);
-      const parsed = await this.fsOps.readJsonOptional<DwgProjectWorkspace>(
-        this.fsOps.getMetadataPath(projectDir)
-      );
-      if (parsed && parsed.projectId === entry.name) {
-        projects.push(parsed);
+      try {
+        const parsed = await this.fsOps.readJsonOptional<DwgProjectWorkspace>(
+          this.fsOps.getMetadataPath(projectDir)
+        );
+        if (parsed && parsed.projectId === entry.name) {
+          projects.push(parsed);
+        }
+      } catch (err) {
+        logger.warn('Skipping DWG workspace with unreadable or corrupt metadata', {
+          event: 'dwg.workspace.metadata_corrupt',
+          projectId: entry.name,
+          errorName: err instanceof Error ? err.name : 'UnknownError',
+        });
       }
     }
 
@@ -380,6 +394,33 @@ export class DwgWorkspaceStore {
 
       await this.ensureProjectSubdirs(projectDir);
       const { rawDir, dxfDir, thumbsDir, hiresDir } = buildDwgSlotDirs(projectDir, slot);
+      const nonce = crypto.randomBytes(6).toString('hex');
+      const swapPairs = [
+        {
+          staged: `${rawDir}.${nonce}.tmp`,
+          target: rawDir,
+          backup: `${rawDir}.${nonce}.bak`,
+          hadTarget: false,
+          touched: false,
+          restored: false,
+        },
+        {
+          staged: `${dxfDir}.${nonce}.tmp`,
+          target: dxfDir,
+          backup: `${dxfDir}.${nonce}.bak`,
+          hadTarget: false,
+          touched: false,
+          restored: false,
+        },
+        {
+          staged: `${thumbsDir}.${nonce}.tmp`,
+          target: thumbsDir,
+          backup: `${thumbsDir}.${nonce}.bak`,
+          hadTarget: false,
+          touched: false,
+          restored: false,
+        },
+      ];
 
       this.progressTracker.start(
         projectId,
@@ -389,17 +430,34 @@ export class DwgWorkspaceStore {
         'UNPACK'
       );
 
+      const rollbackSwaps = async (): Promise<void> => {
+        for (const pair of [...swapPairs].reverse()) {
+          if (!pair.touched) continue;
+          await fs.rm(pair.target, { recursive: true, force: true }).catch(() => undefined);
+          if (pair.hadTarget) {
+            try {
+              await this.fsOps.renameWithRetry(pair.backup, pair.target);
+              pair.restored = true;
+            } catch {
+              pair.restored = false;
+            }
+          }
+        }
+      };
+
+      let committed = false;
       try {
-        await fs.rm(hiresDir, { recursive: true, force: true });
-        await fs.mkdir(hiresDir, { recursive: true });
+        await Promise.all(
+          swapPairs.map((pair) => fs.mkdir(pair.staged, { recursive: true }))
+        );
 
         const ingested = await ingestWorker.ingestSlot(
           {
             slot,
             uploadedFiles,
-            outFilesDir: rawDir,
-            outDxfDir: dxfDir,
-            outThumbsDir: thumbsDir,
+            outFilesDir: swapPairs[0]!.staged,
+            outDxfDir: swapPairs[1]!.staged,
+            outThumbsDir: swapPairs[2]!.staged,
             renderThumbnails: true,
           },
           (evt) => {
@@ -414,6 +472,22 @@ export class DwgWorkspaceStore {
             });
           }
         );
+
+        for (const pair of swapPairs) {
+          pair.hadTarget = await fs
+            .access(pair.target)
+            .then(() => true)
+            .catch(() => false);
+          if (pair.hadTarget) {
+            await fs.rm(pair.backup, { recursive: true, force: true });
+            await this.fsOps.renameWithRetry(pair.target, pair.backup);
+          }
+          pair.touched = true;
+          await this.fsOps.renameWithRetry(pair.staged, pair.target);
+        }
+
+        await fs.rm(hiresDir, { recursive: true, force: true });
+        await fs.mkdir(hiresDir, { recursive: true });
 
         const now = new Date().toISOString();
         const metadata: DwgSlotMetadata = {
@@ -440,18 +514,38 @@ export class DwgWorkspaceStore {
         workspace.updatedAt = now;
 
         await this.fsOps.writeJsonAtomic(this.fsOps.getMetadataPath(projectDir), workspace);
+        committed = true;
         this.progressTracker.complete(
           projectId,
           `Ingested ${ingested.sheets.length} sheet(s) for ${slot === 'slDwg' ? 'Supply-Line' : 'Customer-Approved'}.`
         );
         return workspace;
       } catch (err) {
+        if (!committed) {
+          await rollbackSwaps();
+        }
         this.progressTracker.fail(
           projectId,
-          err instanceof PdfValidationError ? err.code : 'DWG_INGEST_FAILED',
-          err instanceof Error ? err.message : 'CAD ingest failed.'
+          err instanceof PdfValidationError || err instanceof PythonWorkerError
+            ? err.code
+            : 'DWG_INGEST_FAILED',
+          err instanceof Error ? sanitizeWorkerText(err.message) : 'CAD ingest failed.'
         );
         throw err;
+      } finally {
+        await Promise.all(
+          swapPairs.flatMap((pair) => {
+            const ops: Promise<void>[] = [
+              fs.rm(pair.staged, { recursive: true, force: true }).catch(() => undefined),
+            ];
+            if (committed || !pair.hadTarget || !pair.touched || pair.restored) {
+              ops.push(
+                fs.rm(pair.backup, { recursive: true, force: true }).catch(() => undefined)
+              );
+            }
+            return ops;
+          })
+        );
       }
     });
   }
@@ -487,13 +581,17 @@ export class DwgWorkspaceStore {
         );
       }
 
+      if (input.manualOverride === 'INCLUDE' && sheet.healthStatus === 'CONVERSION_FAILED') {
+        throw new PdfValidationError(
+          'CANNOT_INCLUDE_FAILED_SHEET',
+          `Sheet page ${input.pageNumber} failed CAD conversion and cannot be included.`,
+          400
+        );
+      }
+
       sheet.manualOverride = input.manualOverride;
       sheet.effectiveSkipped =
-        input.manualOverride === 'SKIP'
-          ? true
-          : input.manualOverride === 'INCLUDE'
-            ? false
-            : sheet.healthStatus === 'CONVERSION_FAILED';
+        sheet.healthStatus === 'CONVERSION_FAILED' || input.manualOverride === 'SKIP';
 
       slotMeta.activeSheetCount = slotMeta.sheets.filter((s) => !s.effectiveSkipped).length;
       if (workspace.files.slDwg) delete workspace.files.slDwg.discovery;
@@ -520,6 +618,8 @@ export class DwgWorkspaceStore {
       if (!workspace) throw new ProjectNotFoundError();
 
       workspace.declaredRoster = buildDeclaredRoster(declared);
+      if (workspace.files.slDwg) delete workspace.files.slDwg.discovery;
+      if (workspace.files.approvedDwg) delete workspace.files.approvedDwg.discovery;
       await this.clearDownstreamDiscoveryMappingResults(projectDir);
       this.resetDerivedWorkspaceState(workspace, false);
       workspace.stage =
@@ -614,7 +714,12 @@ export class DwgWorkspaceStore {
           now
         );
 
+        await this.clearDownstreamDiscoveryMappingResults(projectDir);
+        this.resetDerivedWorkspaceState(workspace, true);
+        if (workspace.files.slDwg) delete workspace.files.slDwg.discovery;
+        if (workspace.files.approvedDwg) delete workspace.files.approvedDwg.discovery;
         workspace.rosterVerification = rosterVerification;
+        workspace.stage = 'ROSTER_PENDING';
         workspace.updatedAt = now;
         await this.fsOps.writeJsonAtomic(this.fsOps.getMetadataPath(projectDir), workspace);
         this.progressTracker.complete(projectId, 'G-Sheet roster scan complete.');
@@ -622,8 +727,12 @@ export class DwgWorkspaceStore {
       } catch (err) {
         this.progressTracker.fail(
           projectId,
-          err instanceof PdfValidationError ? err.code : 'DWG_GSHEET_SCAN_FAILED',
-          err instanceof Error ? err.message : 'G-Sheet roster scan failed.'
+          err instanceof PdfValidationError || err instanceof PythonWorkerError
+            ? err.code
+            : 'DWG_GSHEET_SCAN_FAILED',
+          err instanceof Error
+            ? sanitizeWorkerText(err.message)
+            : 'G-Sheet roster scan failed.'
         );
         throw err;
       }
@@ -662,7 +771,9 @@ export class DwgWorkspaceStore {
 
       await this.clearDownstreamDiscoveryMappingResults(projectDir);
       this.resetDerivedWorkspaceState(workspace, true);
-      workspace.stage = 'TRIAGED';
+      if (workspace.files.slDwg) delete workspace.files.slDwg.discovery;
+      if (workspace.files.approvedDwg) delete workspace.files.approvedDwg.discovery;
+      workspace.stage = 'ROSTER_CONFIRMED';
       workspace.updatedAt = now;
 
       await this.fsOps.writeJsonAtomic(this.fsOps.getMetadataPath(projectDir), workspace);
@@ -766,8 +877,12 @@ export class DwgWorkspaceStore {
       } catch (err) {
         this.progressTracker.fail(
           projectId,
-          err instanceof PdfValidationError ? err.code : 'DWG_DISCOVERY_FAILED',
-          err instanceof Error ? err.message : 'DWG discovery failed.'
+          err instanceof PdfValidationError || err instanceof PythonWorkerError
+            ? err.code
+            : 'DWG_DISCOVERY_FAILED',
+          err instanceof Error
+            ? sanitizeWorkerText(err.message)
+            : 'DWG discovery failed.'
         );
         throw err;
       }
@@ -792,14 +907,118 @@ export class DwgWorkspaceStore {
       const workspace = await this.getProject(projectId);
       if (!workspace) throw new ProjectNotFoundError();
 
+      const slMeta = workspace.files.slDwg;
+      const appMeta = workspace.files.approvedDwg;
+      if (!slMeta?.discovery || !appMeta?.discovery) {
+        throw new PdfValidationError(
+          'DISCOVERY_NOT_RUN',
+          'Sheet classification and elevator discovery must be completed before saving a mapping.',
+          400
+        );
+      }
+
+      const slMaxPage = slMeta.sheets.length;
+      const appMaxPage = appMeta.sheets.length;
+
+      const seenElevators = new Set<string>();
+      const sanitizedElevators: GadElevatorMappingEntry[] = mapping.elevators.map((entry) => {
+        const elevatorId = entry.elevatorId.trim().toUpperCase();
+        if (!elevatorId || seenElevators.has(elevatorId)) {
+          throw new PdfValidationError(
+            'INVALID_MAPPING_INPUT',
+            `Duplicate or empty elevator ID "${entry.elevatorId}" in mapping payload.`,
+            400
+          );
+        }
+        seenElevators.add(elevatorId);
+
+        const similarTo = entry.similarToElevatorId
+          ? entry.similarToElevatorId.trim().toUpperCase()
+          : null;
+        if (similarTo && similarTo === elevatorId) {
+          throw new PdfValidationError(
+            'INVALID_MAPPING_INPUT',
+            `Elevator ${elevatorId} cannot reference itself in "Similar To".`,
+            400
+          );
+        }
+
+        return {
+          elevatorId,
+          inSl: Boolean(entry.inSl),
+          inApproved: Boolean(entry.inApproved),
+          status: entry.status,
+          similarToElevatorId: similarTo || null,
+          notes: (entry.notes ?? '').trim(),
+        };
+      });
+
+      const seenPairIds = new Set<string>();
+      const sanitizedPairs: GadSheetPairMapping[] = mapping.sheetPairs.map((pair) => {
+        const pairId = pair.pairId.trim();
+        if (!pairId || seenPairIds.has(pairId)) {
+          throw new PdfValidationError(
+            'INVALID_MAPPING_INPUT',
+            `Duplicate or empty pairId "${pair.pairId}" in mapping payload.`,
+            400
+          );
+        }
+        seenPairIds.add(pairId);
+
+        const slPageNumbers = assertPageRangeValid(pair.slPageNumbers, slMaxPage, 'Supply-Line');
+        const approvedPageNumbers = assertPageRangeValid(
+          pair.approvedPageNumbers,
+          appMaxPage,
+          'Customer-Approved'
+        );
+
+        if (slPageNumbers.length === 0 && approvedPageNumbers.length === 0) {
+          throw new PdfValidationError(
+            'INVALID_MAPPING_PAGES',
+            `Sheet pair "${pair.label || pairId}" must reference at least one Supply-Line or Customer-Approved page.`,
+            400
+          );
+        }
+
+        let resolutionStatus = pair.resolutionStatus;
+        if (mapping.locked) {
+          if (slPageNumbers.length > 0 && approvedPageNumbers.length > 0) {
+            if (resolutionStatus === 'PROPOSED') {
+              resolutionStatus = 'CONFIRMED';
+            }
+          } else if (slPageNumbers.length > 0 && resolutionStatus === 'PROPOSED') {
+            resolutionStatus = 'FLAGGED_MISSING';
+          }
+        }
+
+        const coveredElevators = Array.from(
+          new Set(pair.coveredElevators.map((id) => id.trim().toUpperCase()).filter(Boolean))
+        );
+
+        return {
+          pairId,
+          pairKind: pair.pairKind,
+          sheetCategory: pair.sheetCategory,
+          label: pair.label.trim() || `Pair ${pairId}`,
+          slPageNumbers,
+          approvedPageNumbers,
+          coveredElevators,
+          resolutionStatus,
+          notes: (pair.notes ?? '').trim(),
+        };
+      });
+
       const existing = await this.fsOps.readJsonOptional<GadProjectMapping>(
         this.fsOps.getMappingPath(projectDir)
       );
       const now = new Date().toISOString();
       const nextMapping: GadProjectMapping = {
-        ...mapping,
         version: (existing?.version ?? 0) + 1,
-        lockedAt: mapping.locked ? mapping.lockedAt ?? now : null,
+        locked: mapping.locked,
+        generatedAt: existing?.generatedAt ?? mapping.generatedAt ?? now,
+        lockedAt: mapping.locked ? now : null,
+        elevators: sanitizedElevators,
+        sheetPairs: sanitizedPairs,
       };
 
       await this.fsOps.writeJsonAtomic(this.fsOps.getMappingPath(projectDir), nextMapping);
@@ -946,8 +1165,12 @@ export class DwgWorkspaceStore {
       } catch (err) {
         this.progressTracker.fail(
           projectId,
-          err instanceof PdfValidationError ? err.code : 'DWG_ANALYSIS_FAILED',
-          err instanceof Error ? err.message : 'DWG analysis failed.'
+          err instanceof PdfValidationError || err instanceof PythonWorkerError
+            ? err.code
+            : 'DWG_ANALYSIS_FAILED',
+          err instanceof Error
+            ? sanitizeWorkerText(err.message)
+            : 'DWG analysis failed.'
         );
         throw err;
       }
@@ -1264,6 +1487,9 @@ export class DwgWorkspaceStore {
     variant: 'raw' | 'normalized' | 'hires' = 'raw'
   ): Promise<string | null> {
     assertValidPageNumber(pageNumber, 'page number for thumbnail');
+    if (slotKey !== 'sl' && slotKey !== 'approved') {
+      throw new PdfValidationError('INVALID_SLOT', 'Invalid CAD slot key.', 400);
+    }
     const projectDir = this.resolveProjectDir(projectId);
     const subdir = variant === 'hires' ? `${slotKey}_hires` : slotKey;
     const targetDir = path.resolve(projectDir, 'pages', subdir);
@@ -1289,34 +1515,65 @@ export class DwgWorkspaceStore {
     renderWorker: DwgRenderWorker
   ): Promise<string | null> {
     assertValidPageNumber(pageNumber, 'page number for Hi-Res render');
-    const cached = await this.resolveThumbnailPath(projectId, slotKey, pageNumber, 'hires');
-    if (cached) return cached;
-
     const inflightKey = `${projectId}:${slotKey}:${pageNumber}`;
     const existing = this.inFlightHiRes.get(inflightKey);
     if (existing) return existing;
 
-    const task = (async () => {
+    const cached = await this.resolveThumbnailPath(projectId, slotKey, pageNumber, 'hires');
+    if (cached) return cached;
+
+    const existingAfterCacheCheck = this.inFlightHiRes.get(inflightKey);
+    if (existingAfterCacheCheck) return existingAfterCacheCheck;
+
+    const task = (async (): Promise<string | null> => {
       const projectDir = this.resolveProjectDir(projectId);
       const workspace = await this.getProject(projectId);
       if (!workspace) throw new ProjectNotFoundError();
 
-      const slotMeta = workspace.files[keyToSlot(slotKey)];
+      const slotField = keyToSlot(slotKey);
+      const slotMeta = workspace.files[slotField];
+      const uploadedAt = slotMeta?.uploadedAt ?? null;
       const sheet = slotMeta?.sheets.find((s) => s.pageNumber === pageNumber);
       if (!sheet || !sheet.storedDxfFilename) {
         return null;
       }
 
-      const { dxfDir, hiresDir } = buildDwgSlotDirs(projectDir, keyToSlot(slotKey));
-      await fs.mkdir(hiresDir, { recursive: true });
+      const { dxfDir, hiresDir } = buildDwgSlotDirs(projectDir, slotField);
       const dxfPath = path.join(dxfDir, sheet.storedDxfFilename);
       const outPngPath = path.resolve(hiresDir, `page_${String(pageNumber).padStart(4, '0')}.png`);
       if (!outPngPath.startsWith(`${path.resolve(hiresDir)}${path.sep}`)) {
         throw new InvalidWorkspaceIdError('Hi-Res output path escapes project directory.');
       }
 
-      await renderWorker.renderPage({ dxfPath, outPngPath, maxWidth: 2200 });
-      return outPngPath;
+      const renderTmpDir = path.join(this.baseDir, '.render_tmp');
+      await fs.mkdir(renderTmpDir, { recursive: true });
+      const tmpPngPath = path.join(
+        renderTmpDir,
+        `${projectId}_${slotKey}_${pageNumber}_${crypto.randomBytes(4).toString('hex')}.tmp.png`
+      );
+      try {
+        await renderWorker.renderPage({ dxfPath, outPngPath: tmpPngPath, maxWidth: 2200 });
+
+        await this.fsOps.withProjectLock(projectId, async () => {
+          const current = await this.getProject(projectId);
+          if (!current) {
+            throw new ProjectNotFoundError();
+          }
+          const currentSlot = current.files[slotField];
+          if (!currentSlot || currentSlot.uploadedAt !== uploadedAt) {
+            throw new PdfValidationError(
+              'WORKSPACE_STALE',
+              'CAD files changed while rendering the Hi-Res preview. Retry the preview.',
+              409
+            );
+          }
+          await fs.mkdir(hiresDir, { recursive: true });
+          await this.fsOps.renameWithRetry(tmpPngPath, outPngPath);
+        });
+        return outPngPath;
+      } finally {
+        await fs.rm(tmpPngPath, { force: true }).catch(() => undefined);
+      }
     })();
 
     this.inFlightHiRes.set(inflightKey, task);
@@ -1346,6 +1603,10 @@ export class DwgWorkspaceStore {
       throw new InvalidWorkspaceIdError('Overlay path escapes project directory.');
     }
 
+    const inflightKey = `${projectId}:${slPage}:${approvedPage}`;
+    const existing = this.inFlightOverlay.get(inflightKey);
+    if (existing) return existing;
+
     try {
       await fs.access(outPngPath);
       return outPngPath;
@@ -1353,30 +1614,65 @@ export class DwgWorkspaceStore {
       // Render on demand below
     }
 
-    const inflightKey = `${projectId}:${slPage}:${approvedPage}`;
-    const existing = this.inFlightOverlay.get(inflightKey);
-    if (existing) return existing;
+    const existingAfterCacheCheck = this.inFlightOverlay.get(inflightKey);
+    if (existingAfterCacheCheck) return existingAfterCacheCheck;
 
-    const task = (async () => {
+    const task = (async (): Promise<string | null> => {
       const workspace = await this.getProject(projectId);
       if (!workspace) throw new ProjectNotFoundError();
 
-      const slSheet = workspace.files.slDwg?.sheets.find((s) => s.pageNumber === slPage);
-      const appSheet = workspace.files.approvedDwg?.sheets.find((s) => s.pageNumber === approvedPage);
+      const slMeta = workspace.files.slDwg;
+      const appMeta = workspace.files.approvedDwg;
+      const slUploadedAt = slMeta?.uploadedAt ?? null;
+      const appUploadedAt = appMeta?.uploadedAt ?? null;
+      const slSheet = slMeta?.sheets.find((s) => s.pageNumber === slPage);
+      const appSheet = appMeta?.sheets.find((s) => s.pageNumber === approvedPage);
       if (!slSheet?.storedDxfFilename || !appSheet?.storedDxfFilename) {
         return null;
       }
 
       const slDxfPath = path.join(projectDir, 'files', 'sl_dxf', slSheet.storedDxfFilename);
       const appDxfPath = path.join(projectDir, 'files', 'approved_dxf', appSheet.storedDxfFilename);
-      await fs.mkdir(overlaysDir, { recursive: true });
-      await overlayWorker.renderOverlay({
-        slDxfPath,
-        approvedDxfPath: appDxfPath,
-        outPngPath,
-        maxWidth: 2200,
-      });
-      return outPngPath;
+      const renderTmpDir = path.join(this.baseDir, '.render_tmp');
+      await fs.mkdir(renderTmpDir, { recursive: true });
+      const tmpPngPath = path.join(
+        renderTmpDir,
+        `${projectId}_ov_${slPage}_${approvedPage}_${crypto.randomBytes(4).toString('hex')}.tmp.png`
+      );
+      try {
+        await overlayWorker.renderOverlay({
+          slDxfPath,
+          approvedDxfPath: appDxfPath,
+          outPngPath: tmpPngPath,
+          maxWidth: 2200,
+        });
+
+        await this.fsOps.withProjectLock(projectId, async () => {
+          const current = await this.getProject(projectId);
+          if (!current) {
+            throw new ProjectNotFoundError();
+          }
+          const currentSl = current.files.slDwg;
+          const currentApp = current.files.approvedDwg;
+          if (
+            !currentSl ||
+            !currentApp ||
+            currentSl.uploadedAt !== slUploadedAt ||
+            currentApp.uploadedAt !== appUploadedAt
+          ) {
+            throw new PdfValidationError(
+              'WORKSPACE_STALE',
+              'CAD files changed while generating the diff overlay. Retry the overlay.',
+              409
+            );
+          }
+          await fs.mkdir(overlaysDir, { recursive: true });
+          await this.fsOps.renameWithRetry(tmpPngPath, outPngPath);
+        });
+        return outPngPath;
+      } finally {
+        await fs.rm(tmpPngPath, { force: true }).catch(() => undefined);
+      }
     })();
 
     this.inFlightOverlay.set(inflightKey, task);
