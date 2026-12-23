@@ -74,7 +74,11 @@ def _produced_dxf_by_stem(out_dir: Path) -> Dict[str, Path]:
         return produced
     for candidate in sorted(out_dir.iterdir(), key=lambda item: item.name.lower()):
         if candidate.is_file() and candidate.suffix.lower() == ".dxf":
-            produced.setdefault(candidate.stem.lower(), candidate)
+            try:
+                if candidate.stat().st_size > 0:
+                    produced.setdefault(candidate.stem.lower(), candidate)
+            except OSError:
+                continue
     return produced
 
 
@@ -82,7 +86,7 @@ def convert_dwg_dir_to_dxf(
     in_dir: Path,
     out_dir: Path,
     audit: bool = False,
-    timeout_sec: int = 180,
+    timeout_sec: int = 150,
 ) -> Dict[str, Path]:
     input_dir = Path(in_dir)
     output_dir = Path(out_dir)
@@ -135,7 +139,7 @@ def convert_dwg_dir_to_dxf(
     except OSError as exc:
         raise OdaConverterError(
             "ODA_CONVERSION_FAILED",
-            f"Failed to launch ODA File Converter: {exc}",
+            f"Failed to launch ODA File Converter ({type(exc).__name__}).",
         )
 
     produced = _produced_dxf_by_stem(output_dir)
@@ -153,13 +157,16 @@ def convert_dwg_dir_to_dxf(
         try:
             for dwg in missing:
                 shutil.copy2(dwg, retry_dir / dwg.name)
-            retry_results = convert_dwg_dir_to_dxf(
-                retry_dir,
-                output_dir,
-                audit=True,
-                timeout_sec=timeout_sec,
-            )
-            results.update(retry_results)
+            try:
+                retry_results = convert_dwg_dir_to_dxf(
+                    retry_dir,
+                    output_dir,
+                    audit=True,
+                    timeout_sec=90,
+                )
+                results.update(retry_results)
+            except OdaConverterError:
+                pass
         finally:
             shutil.rmtree(retry_dir, ignore_errors=True)
 

@@ -19,6 +19,13 @@ export const STAGE_LABELS: Record<GadProjectStage, string> = {
   COMPARED: 'Compared',
 };
 
+export const DWG_STAGE_LABELS: Record<GadProjectStage, string> = {
+  ...STAGE_LABELS,
+  FILES_UPLOADED: 'CAD Files Uploaded',
+  TRIAGED: 'Sheets Ready',
+  REDLINES_HUNTED: 'CAD Signals Checked',
+};
+
 export const MS2_BADGE_MAP: Record<
   GadMs2Verdict,
   { label: string; color: string; bg: string; border: string }

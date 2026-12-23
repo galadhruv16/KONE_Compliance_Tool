@@ -225,6 +225,7 @@ export const App: React.FC = () => {
   if (routeState.view === 'GAD_PROJECT_STEP') {
     return (
       <GadProjectDetailPage
+        key={routeState.projectId}
         projectId={routeState.projectId}
         step={routeState.step}
         search={routeState.search}
@@ -278,6 +279,7 @@ export const App: React.FC = () => {
   if (routeState.view === 'DWG_PROJECT_STEP') {
     return (
       <DwgProjectDetailPage
+        key={routeState.projectId}
         projectId={routeState.projectId}
         step={routeState.step}
         search={routeState.search}

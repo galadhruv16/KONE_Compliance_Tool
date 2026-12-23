@@ -36,8 +36,15 @@ export const DwgProcessingPage: React.FC<DwgProcessingPageProps> = ({
   onSwitchMode,
 }) => {
   const autoTriggeredRef = useRef(false);
+  const sawAnalyzingRef = useRef(isAnalyzing);
   const mountedRef = useRef(true);
   const redirectTimerRef = useRef<number | null>(null);
+  const onNavigateStepRef = useRef(onNavigateStep);
+  const [runAttemptedNoResult, setRunAttemptedNoResult] = useState(false);
+
+  useEffect(() => {
+    onNavigateStepRef.current = onNavigateStep;
+  }, [onNavigateStep]);
   const { progress, elapsedSeconds } = useDwgLiveProgress(
     project.projectId,
     isAnalyzing,
@@ -97,7 +104,35 @@ export const DwgProcessingPage: React.FC<DwgProcessingPageProps> = ({
 
   useEffect(() => {
     autoTriggeredRef.current = false;
+    sawAnalyzingRef.current = isAnalyzing;
+    setRunAttemptedNoResult(false);
   }, [project.projectId, rerunRequested]);
+
+  const scheduleResultsRedirect = () => {
+    if (redirectTimerRef.current !== null) return;
+    redirectTimerRef.current = window.setTimeout(() => {
+      redirectTimerRef.current = null;
+      if (mountedRef.current) {
+        onNavigateStepRef.current('results', { replace: true });
+      }
+    }, 550);
+  };
+
+  useEffect(() => {
+    if (isAnalyzing) {
+      sawAnalyzingRef.current = true;
+      setRunAttemptedNoResult(false);
+      return;
+    }
+    if (
+      sawAnalyzingRef.current &&
+      hasResults &&
+      !analyzeError &&
+      !activeAnalyzeRequests.has(project.projectId)
+    ) {
+      scheduleResultsRedirect();
+    }
+  }, [isAnalyzing, hasResults, analyzeError, project.projectId, rerunRequested]);
 
   const shouldAutoStart =
     hasLockedMapping && (rerunRequested || !hasResults || project.stage === 'MAPPED' || project.stage === 'EXTRACTED' || project.stage === 'REDLINES_HUNTED');
@@ -106,18 +141,15 @@ export const DwgProcessingPage: React.FC<DwgProcessingPageProps> = ({
     const key = project.projectId;
     if (activeAnalyzeRequests.has(key)) return;
     activeAnalyzeRequests.add(key);
+    setRunAttemptedNoResult(false);
     setMonotonicState({ maxPct: 0, sawApproved: false, sawCompare: false, sawDone: false });
     try {
       const res = await onRunAnalyze();
       if (res && mountedRef.current) {
-        if (redirectTimerRef.current !== null) {
-          window.clearTimeout(redirectTimerRef.current);
-        }
-        redirectTimerRef.current = window.setTimeout(() => {
-          if (mountedRef.current) {
-            onNavigateStep('results', { replace: true });
-          }
-        }, 550);
+        sawAnalyzingRef.current = true;
+        scheduleResultsRedirect();
+      } else if (!res && mountedRef.current && !sawAnalyzingRef.current) {
+        setRunAttemptedNoResult(true);
       }
     } finally {
       activeAnalyzeRequests.delete(key);
@@ -219,7 +251,10 @@ export const DwgProcessingPage: React.FC<DwgProcessingPageProps> = ({
               </button>
             </div>
           </div>
-        ) : !isAnalyzing && hasResults && !rerunRequested ? (
+        ) : !isAnalyzing &&
+          hasResults &&
+          !activeAnalyzeRequests.has(project.projectId) &&
+          (!rerunRequested || (runAttemptedNoResult && !sawAnalyzingRef.current)) ? (
           <div style={styles.card}>
             <h2 style={styles.title}>Analysis Already Complete</h2>
             <p style={styles.text}>

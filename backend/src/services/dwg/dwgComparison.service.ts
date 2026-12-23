@@ -235,10 +235,6 @@ function resolveElevatorIdsForPage(
   slot: DwgSlotKey,
   pageNumber: number
 ): string[] {
-  const disc = findSheetDiscovery(discovery, pageNumber);
-  if (disc && disc.elevatorIds.length > 0) {
-    return [...disc.elevatorIds];
-  }
   const mappedElevators = new Set<string>();
   for (const pair of mapping.sheetPairs) {
     if (pair.resolutionStatus === 'INTENTIONALLY_OMITTED') continue;
@@ -249,7 +245,14 @@ function resolveElevatorIdsForPage(
       if (trimmed) mappedElevators.add(trimmed);
     }
   }
-  return mappedElevators.size > 0 ? Array.from(mappedElevators) : ['GROUP'];
+  if (mappedElevators.size > 0) {
+    return Array.from(mappedElevators);
+  }
+  const disc = findSheetDiscovery(discovery, pageNumber);
+  if (disc && disc.elevatorIds.length > 0) {
+    return [...disc.elevatorIds];
+  }
+  return ['GROUP'];
 }
 
 export function runDwgDeterministicComparison(input: {

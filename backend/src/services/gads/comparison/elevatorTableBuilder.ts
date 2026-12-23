@@ -110,12 +110,15 @@ function findLinkedFindingId(
   );
   if (matches.length === 0) return null;
   if (section === 'G_SHEET_CORE') {
-    return matches.find((f) => f.sheetCategory === 'G_SHEET')?.findingId ?? matches[0]!.findingId;
+    return matches.find((f) => f.sheetCategory === 'G_SHEET')?.findingId ?? null;
   }
   if (section === 'STRUCTURAL_DIM') {
-    return matches.find((f) => f.sheetCategory !== 'G_SHEET')?.findingId ?? matches[0]!.findingId;
+    return (
+      matches.find((f) => f.sheetCategory !== 'G_SHEET' && !MSL_CATEGORIES.has(f.sheetCategory))
+        ?.findingId ?? null
+    );
   }
-  return matches.find((f) => MSL_CATEGORIES.has(f.sheetCategory))?.findingId ?? matches[0]!.findingId;
+  return matches.find((f) => MSL_CATEGORIES.has(f.sheetCategory))?.findingId ?? null;
 }
 
 export function recomputeTableCounts(
@@ -228,7 +231,10 @@ export function buildElevatorComparisonTables(params: {
         fallbackSource: slParam?.fallbackSource ?? appParam?.fallbackSource ?? null,
         slRectNorm: slParam?.rectNorm ?? null,
         approvedRectNorm: appParam?.rectNorm ?? null,
-        linkedFindingId: findLinkedFindingId(specDiffFindings, liftId, section, parameterKey),
+        linkedFindingId:
+          status === 'MATCH'
+            ? null
+            : findLinkedFindingId(specDiffFindings, liftId, section, parameterKey),
         override: null,
       };
     };

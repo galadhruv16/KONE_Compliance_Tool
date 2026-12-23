@@ -271,7 +271,7 @@ export const GadMappingWorkbench: React.FC<GadMappingWorkbenchProps> = ({
             <>
               <button
                 type="button"
-                disabled={isSaving}
+                disabled={isSaving || isProposing}
                 onClick={handleAddCustomPair}
                 style={styles.secondaryBtn}
               >
@@ -279,7 +279,7 @@ export const GadMappingWorkbench: React.FC<GadMappingWorkbenchProps> = ({
               </button>
               <button
                 type="button"
-                disabled={isSaving}
+                disabled={isSaving || isProposing}
                 onClick={() => onSave(draftElevators, draftPairs, false)}
                 style={styles.secondaryBtn}
               >
@@ -287,7 +287,7 @@ export const GadMappingWorkbench: React.FC<GadMappingWorkbenchProps> = ({
               </button>
               <button
                 type="button"
-                disabled={isSaving}
+                disabled={isSaving || isProposing}
                 onClick={() => onSave(draftElevators, draftPairs, true)}
                 style={styles.primaryLockBtn}
               >
@@ -302,6 +302,7 @@ export const GadMappingWorkbench: React.FC<GadMappingWorkbenchProps> = ({
       <ElevatorInventoryTable
         elevators={draftElevators}
         locked={locked}
+        isCadMode={Boolean(project.files.slDwg || project.files.approvedDwg)}
         onUpdateElevator={updateElevator}
       />
 

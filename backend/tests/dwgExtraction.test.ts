@@ -371,6 +371,11 @@ doc_i2.saveas(work / "I1.dxf")
         false,
         'Builder notes, EN81-20 clearances, and reaction load rows must be excluded'
       );
+      assert.equal(
+        gPage.dimensionCallouts.some((d) => d.numericValue === 88888),
+        false,
+        'Pure G_SHEET must not leak Travel 88888 mm from builder notes into dimensionCallouts'
+      );
 
       // 2. Verify 10-stop Floor Chart with LANDING NO excluded and exact travelSumMm (9 * 3000 = 27000)
       const fcPage = parsed.slPages[1];
@@ -1168,6 +1173,191 @@ print(json.dumps({
       assert.equal(res.travelSumMm, 3500);
       assert.equal(res.copVerif, 'NEEDS_VERIFICATION');
       assert.ok(res.clusterMs < 4000, `Expected < 4000ms under parallel load, got ${res.clusterMs}ms`);
+    } finally {
+      await fs.rm(workDir, { recursive: true, force: true });
+    }
+  });
+
+  it('covers FIX-02 tight excluded_rects, multi-col G-sheet fallback, \\pxqc;/\\L overrides, COP:/HLI notes, stacked FC row 1, landing negations, and MonoSpace 5000E', async () => {
+    const workDir = await fs.mkdtemp(path.join(os.tmpdir(), 'kone-dwg-extract-fix02-'));
+    try {
+      const gAmbDxf = path.join(workDir, 'G_AMB.dxf');
+      const fcTightDxf = path.join(workDir, 'FC_TIGHT.dxf');
+      const iSigDxf = path.join(workDir, 'I_SIG.dxf');
+
+      await execFileAsync(
+        pythonExe,
+        [
+          '-c',
+          `
+import sys
+from pathlib import Path
+import ezdxf
+
+work = Path(sys.argv[1])
+
+def make_sheet(w=841.0, h=594.0):
+    doc = ezdxf.new("R2010")
+    b = doc.blocks.new("Border")
+    b.add_lwpolyline([(0, 0), (w, 0), (w, h), (0, h)], close=True)
+    msp = doc.modelspace()
+    msp.add_blockref("Border", insert=(0, 0))
+    return doc, msp
+
+# 1. Multi-column G-sheet (2 SAP/unparseable columns across 3 lifts), right-side stop-keyword note, notes below & right
+doc_g, mg = make_sheet()
+mg.add_text("TECHNICAL SPECIFICATION FOR ELEVATOR", dxfattribs={"height": 6.0}).set_placement((30, 560))
+mg.add_text("Equipment number", dxfattribs={"height": 3.5}).set_placement((30, 520))
+mg.add_text("46296785", dxfattribs={"height": 3.5}).set_placement((160, 520))
+mg.add_text("46296786", dxfattribs={"height": 3.5}).set_placement((250, 520))
+mg.add_text("Rated load", dxfattribs={"height": 3.5}).set_placement((30, 500))
+mg.add_text("1000 kg", dxfattribs={"height": 3.5}).set_placement((160, 500))
+mg.add_text("1600 kg", dxfattribs={"height": 3.5}).set_placement((250, 500))
+mg.add_text("Door width", dxfattribs={"height": 3.5}).set_placement((30, 480))
+mg.add_text("900 mm", dxfattribs={"height": 3.5}).set_placement((160, 480))
+mg.add_text("1100 mm", dxfattribs={"height": 3.5}).set_placement((250, 480))
+# Right-side note with "Power supply" must NOT truncate Door width row
+mg.add_text("Power supply 400V by customer", dxfattribs={"height": 3.5}).set_placement((550, 510))
+# Note below table without builder/EN81-20 headers must survive in freeTextNotes
+mg.add_text("Verify shaft plumbness prior to install", dxfattribs={"height": 3.5}).set_placement((40, 350))
+doc_g.saveas(work / "G_AMB.dxf")
+
+# 2. Stacked Floor Chart header within 0.003 of Row 1 + note below bottommost stop
+doc_fc, mfc = make_sheet()
+mfc.add_text("FLOOR CHART PE01", dxfattribs={"height": 6.0}).set_placement((200, 560))
+mfc.add_text("Floor NO", dxfattribs={"height": 3.5}).set_placement((180, 500))
+mfc.add_text("Floor Mark", dxfattribs={"height": 3.5}).set_placement((300, 500))
+mfc.add_text("Floor Distance", dxfattribs={"height": 3.5}).set_placement((420, 500))
+# Place Row 1 at ny gap ~0.0035 (< old 0.004 hdr_bottom_y pad -> ~2.1mm below header)
+mfc.add_text("1", dxfattribs={"height": 3.0}).set_placement((180, 497.9))
+mfc.add_text("G", dxfattribs={"height": 3.0}).set_placement((300, 497.9))
+mfc.add_text("3000", dxfattribs={"height": 3.0}).set_placement((420, 497.9))
+mfc.add_text("2", dxfattribs={"height": 3.0}).set_placement((180, 475))
+mfc.add_text("1", dxfattribs={"height": 3.0}).set_placement((300, 475))
+mfc.add_text("3200", dxfattribs={"height": 3.0}).set_placement((420, 475))
+mfc.add_text("3", dxfattribs={"height": 3.0}).set_placement((180, 452))
+mfc.add_text("2", dxfattribs={"height": 3.0}).set_placement((300, 452))
+mfc.add_text("TOTAL 6200", dxfattribs={"height": 3.0}).set_placement((180, 429))
+# Engineering note below chart must appear in freeTextNotes
+mfc.add_text("Coordinate lobby signage at Level G", dxfattribs={"height": 3.5}).set_placement((180, 300))
+doc_fc.saveas(work / "FC_TIGHT.dxf")
+
+# 3. I-sheet with \\pxqc;4550 & \\L4550\\l overrides, COP:/HLI notes, landing negations, MonoSpace 5000E
+doc_i, mi = make_sheet(16820.0, 11880.0)
+mi.add_text("LIFT SECTION VIEW", dxfattribs={"height": 120.0}).set_placement((7000, 10000))
+d1 = mi.add_linear_dim(base=(2000, 2000), p1=(2000, 2000), p2=(6600, 2000), text=r"\\pxqc;4550", override={"dimtxt": 80.0})
+d1.render()
+d2 = mi.add_linear_dim(base=(2000, 3500), p1=(2000, 3500), p2=(6600, 3500), text=r"\\L4550\\l", override={"dimtxt": 80.0})
+d2.render()
+mi.add_text("COP: Provide Braille buttons", dxfattribs={"height": 90.0}).set_placement((1500, 9000))
+mi.add_text("HLI - Add voice annunciator", dxfattribs={"height": 90.0}).set_placement((1500, 8600))
+mi.add_text("VIEW FOR LOP AND HLI", dxfattribs={"height": 90.0}).set_placement((1500, 8200))
+mi.add_text("WITHOUT HLI", dxfattribs={"height": 90.0}).set_placement((1500, 7800))
+mi.add_text("DELETE LCS", dxfattribs={"height": 90.0}).set_placement((1500, 7400))
+mi.add_text("MonoSpace 5000E", dxfattribs={"height": 90.0}).set_placement((1500, 7000))
+mi.add_text("3200 mm E", dxfattribs={"height": 90.0}).set_placement((1500, 6600))
+doc_i.saveas(work / "I_SIG.dxf")
+`,
+          workDir,
+        ],
+        { cwd: workDir, windowsHide: true }
+      );
+
+      const { parsed } = await runExtractCli(workDir, {
+        slSheets: [
+          {
+            pageNumber: 1,
+            sheetCategory: 'G_SHEET',
+            sheetCode: 'G-1',
+            subViews: ['TECH_SPEC_TABLE'],
+            elevatorIds: ['PE01', 'PE02', 'PE03'],
+            dxfPath: gAmbDxf,
+          },
+          {
+            pageNumber: 2,
+            sheetCategory: 'FLOOR_CHART',
+            sheetCode: 'B-8',
+            subViews: ['FLOOR_CHART_SCHEDULE'],
+            elevatorIds: ['PE01'],
+            dxfPath: fcTightDxf,
+          },
+          {
+            pageNumber: 3,
+            sheetCategory: 'I_SHEET',
+            sheetCode: 'I-1',
+            subViews: ['LIFT_SECTION_VIEW'],
+            elevatorIds: ['PE01'],
+            dxfPath: iSigDxf,
+          },
+        ],
+        approvedSheets: [],
+      });
+
+      // G-sheet checks
+      const gPage = parsed.slPages[0];
+      const gExtra = parsed.slCadExtras[0];
+      const loads = gPage.specParams.filter((p) => p.canonicalKey === 'rated_load');
+      assert.equal(loads.length, 2, 'Both ambiguous G-sheet columns must be retained');
+      assert.ok(loads.every((p) => p.verificationStatus === 'NEEDS_VERIFICATION'));
+      assert.equal(
+        gPage.specParams.filter((p) => p.canonicalKey === 'door_width').length,
+        2,
+        'Right-side Power supply note must not truncate Door width row'
+      );
+      assert.equal(
+        gExtra.freeTextNotes.some((n) => n.text.includes('Power supply 400V by customer')),
+        true
+      );
+      assert.equal(
+        gExtra.freeTextNotes.some((n) => n.text.includes('Verify shaft plumbness prior to install')),
+        true
+      );
+
+      // Floor chart checks
+      const fcPage = parsed.slPages[1];
+      const fcExtra = parsed.slCadExtras[1];
+      const fc = fcPage.floorCharts[0];
+      assert.ok(fc);
+      assert.equal(fc.stops[0]?.floorNo, 1, 'Row 1 within 0.0035 of header must be retained');
+      assert.equal(fc.totalRows, 3);
+      assert.equal(
+        fcExtra.freeTextNotes.some((n) => n.text.includes('Coordinate lobby signage at Level G')),
+        true
+      );
+
+      // I-sheet checks
+      const iPage = parsed.approvedPages[0] ?? parsed.slPages[2];
+      const iExtra = parsed.slCadExtras[2];
+      assert.equal(iExtra.dimensionOverrides.length, 2, 'Both \\pxqc;4550 and \\L4550\\l overrides must be detected');
+      assert.ok(iExtra.dimensionOverrides.every((o) => o.displayedValue === 4550));
+      assert.equal(
+        iExtra.freeTextNotes.some((n) => n.text.includes('COP: Provide Braille buttons')),
+        true
+      );
+      assert.equal(
+        iExtra.freeTextNotes.some((n) => n.text.includes('HLI - Add voice annunciator')),
+        true
+      );
+      assert.equal(
+        (iPage.landingEquipmentInventory ?? []).length,
+        0,
+        'VIEW FOR LOP AND HLI / WITHOUT HLI / DELETE LCS must not increment landingEquipmentInventory'
+      );
+      const eDims = iPage.dimensionCallouts.filter((d) => d.canonicalKey === 'top_floor_datum_e');
+      assert.deepEqual(eDims.map((d) => d.numericValue), [3200]);
+
+      // Verify dwg_extract.py redacts fatal error path
+      const fakePath = path.join(workDir, 'nonexistent_secret_dir', 'payload.json');
+      let errOut = '';
+      try {
+        await execFileAsync(pythonExe, [EXTRACT_SCRIPT, '--input', fakePath], {
+          cwd: workDir,
+          windowsHide: true,
+        });
+      } catch (err) {
+        errOut = String((err as { stdout?: string }).stdout ?? '');
+      }
+      assert.equal(errOut.includes('nonexistent_secret_dir'), false);
     } finally {
       await fs.rm(workDir, { recursive: true, force: true });
     }

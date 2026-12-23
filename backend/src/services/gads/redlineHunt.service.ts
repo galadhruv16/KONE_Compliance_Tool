@@ -8,7 +8,7 @@ import {
   GadSheetCategory,
 } from '../../types/gad.js';
 import { PdfValidationError } from './pdfInventory.service.js';
-import { PythonWorkerError, runPythonWorkerJson } from './pythonWorker.js';
+import { PythonWorkerError, runPythonWorkerJson, sanitizeWorkerText } from './pythonWorker.js';
 
 export interface RedlineHuntPageRef {
   pageNumber: number;
@@ -76,7 +76,7 @@ export class PythonRedlineHunterWorker implements RedlineHunterWorker {
       if (!parsed.ok || !Array.isArray(parsed.candidates)) {
         throw new PdfValidationError(
           parsed.code || 'REDLINE_HUNT_FAILED',
-          parsed.message || 'Redline markup hunting failed.',
+          sanitizeWorkerText(parsed.message ?? '') || 'Redline markup hunting failed.',
           422
         );
       }

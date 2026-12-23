@@ -464,62 +464,84 @@ export async function ensureHiResPageImageStage(
     // Cache miss: render and persist below
   }
 
-  const existingJob = inFlightHiRes.get(resolvedHires);
+  const workspace = await getProject(projectId);
+  if (!workspace) {
+    throw new ProjectNotFoundError();
+  }
+  const slotField: GadPdfSlot = slotKey === 'sl' ? 'slPdf' : 'approvedPdf';
+  const slotMeta = workspace.files[slotField];
+  if (!slotMeta) {
+    return null;
+  }
+  const maxPages = slotMeta.pageCount ?? slotMeta.pages?.length ?? 0;
+  if (pageNumber < 1 || pageNumber > maxPages) {
+    return null;
+  }
+
+  const pdfPath = path.join(projectDir, 'files', slotMeta.storedFilename);
+  const triageEntry = slotMeta.triage?.find((t) => t.pageNumber === pageNumber);
+  const initialUploadedAt = slotMeta.uploadedAt ?? null;
+  const initialRot = triageEntry?.effectiveRotationDeg ?? 0;
+  const initialSkew = triageEntry?.skewDeg ?? 0;
+
+  const inflightKey = `${resolvedHires}:${initialUploadedAt ?? ''}:${initialRot}:${initialSkew}`;
+  const existingJob = inFlightHiRes.get(inflightKey);
   if (existingJob) {
     return existingJob;
   }
 
   const renderJob = (async (): Promise<string | null> => {
-    const workspace = await getProject(projectId);
-    if (!workspace) {
-      throw new ProjectNotFoundError();
-    }
-    const slotField: GadPdfSlot = slotKey === 'sl' ? 'slPdf' : 'approvedPdf';
-    const slotMeta = workspace.files[slotField];
-    if (!slotMeta) {
-      return null;
-    }
-    const maxPages = slotMeta.pageCount ?? slotMeta.pages?.length ?? 0;
-    if (pageNumber < 1 || pageNumber > maxPages) {
-      return null;
-    }
-
-    const pdfPath = path.join(projectDir, 'files', slotMeta.storedFilename);
-    const triageEntry = slotMeta.triage?.find((t) => t.pageNumber === pageNumber);
-    const rotDeg = triageEntry?.effectiveRotationDeg ?? 0;
-    const skewDeg = triageEntry?.skewDeg ?? 0;
-
-    const hiresDir = path.dirname(resolvedHires);
-    await fs.mkdir(hiresDir, { recursive: true });
+    const baseDir = path.dirname(projectDir);
+    const renderTmpDir = path.join(baseDir, '.render_tmp');
+    await fs.mkdir(renderTmpDir, { recursive: true });
     const tmpPath = path.join(
-      hiresDir,
-      `${path.basename(resolvedHires)}.${crypto.randomBytes(3).toString('hex')}.tmp.png`
+      renderTmpDir,
+      `${projectId}_${slotKey}_${pageNumber}_${crypto.randomBytes(4).toString('hex')}.tmp.png`
     );
     try {
       await triageWorker.renderSingleNormalizedThumb(
         pdfPath,
         pageNumber,
         tmpPath,
-        rotDeg,
-        skewDeg,
+        initialRot,
+        initialSkew,
         HIRES_PREVIEW_DIM_PX
       );
-      // Guard against concurrent deleteProject / PDF replacement while rendering
-      const current = await getProject(projectId);
-      if (!current) {
-        return null;
-      }
-      await fsOps.renameWithRetry(tmpPath, resolvedHires);
+      await fsOps.withProjectLock(projectId, async () => {
+        const current = await getProject(projectId);
+        if (!current) {
+          throw new ProjectNotFoundError();
+        }
+        const currentSlot = current.files[slotField];
+        const currentTriage = currentSlot?.triage?.find((t) => t.pageNumber === pageNumber);
+        if (
+          !currentSlot ||
+          (currentSlot.uploadedAt ?? null) !== initialUploadedAt ||
+          (currentTriage?.effectiveRotationDeg ?? 0) !== initialRot ||
+          (currentTriage?.skewDeg ?? 0) !== initialSkew
+        ) {
+          throw new PdfValidationError(
+            'WORKSPACE_STALE',
+            'Drawing changed while rendering the Hi-Res preview. Retry the preview.',
+            409
+          );
+        }
+        const hiresDir = path.dirname(resolvedHires);
+        await fs.mkdir(hiresDir, { recursive: true });
+        await fsOps.renameWithRetry(tmpPath, resolvedHires);
+      });
       return resolvedHires;
     } finally {
       await fs.rm(tmpPath, { force: true }).catch(() => undefined);
     }
   })();
 
-  inFlightHiRes.set(resolvedHires, renderJob);
+  inFlightHiRes.set(inflightKey, renderJob);
   try {
     return await renderJob;
   } finally {
-    inFlightHiRes.delete(resolvedHires);
+    if (inFlightHiRes.get(inflightKey) === renderJob) {
+      inFlightHiRes.delete(inflightKey);
+    }
   }
 }

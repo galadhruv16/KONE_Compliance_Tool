@@ -1,9 +1,9 @@
+import type { GadMs2ProjectLike } from '../components/gads/ms2/ActionSummaryView.js';
 import type {
   GadActionSummaryBucket,
   GadActionSummaryItem,
   GadElevatorActionSummary,
   GadProjectActionSummary,
-  GadProjectWorkspace,
 } from '../types/gad.js';
 
 export interface ActionSummaryFilterOptions {
@@ -203,7 +203,7 @@ function appendItemSubsections(lines: string[], items: GadActionSummaryItem[]): 
 }
 
 export function buildSupplyLineEmailDraft(
-  project: GadProjectWorkspace,
+  project: GadMs2ProjectLike,
   actionSummary: GadProjectActionSummary,
   options: ActionSummaryFilterOptions
 ): { subject: string; body: string } {
@@ -212,8 +212,18 @@ export function buildSupplyLineEmailDraft(
     : '';
   const subject = `GAD Discrepancy Summary – ${project.projectName}${towerSuffix} – SL Drawing Updates Required`;
 
-  const approvedFilename = project.files.approvedPdf?.originalName || 'Customer-Approved.pdf';
-  const slFilename = project.files.slPdf?.originalName || 'Supply-Line.pdf';
+  const isDwg =
+    Boolean(project.files?.slDwg || project.files?.approvedDwg) &&
+    !project.files?.slPdf &&
+    !project.files?.approvedPdf;
+  const approvedFilename =
+    project.files?.approvedPdf?.originalName ||
+    project.files?.approvedDwg?.sourceLabel ||
+    (isDwg ? 'Customer-Approved CAD' : 'Customer-Approved.pdf');
+  const slFilename =
+    project.files?.slPdf?.originalName ||
+    project.files?.slDwg?.sourceLabel ||
+    (isDwg ? 'Supply-Line CAD' : 'Supply-Line.pdf');
   const refSuffix = project.referenceNo?.trim()
     ? ` (Ref: ${project.referenceNo.trim()})`
     : '';

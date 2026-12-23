@@ -96,6 +96,7 @@ export const DwgWizardLayout: React.FC<DwgWizardLayoutProps> = ({
           [project.towerOrScope, project.referenceNo].filter(Boolean).join(' • ') ||
           'Isolated DWG / DXF CAD Project Workspace'
         }
+        disabled={isBusy}
         onSwitchMode={() => {
           if (!isBusy) onSwitchMode();
         }}
@@ -576,6 +577,7 @@ export const DwgProjectSetupPage: React.FC<DwgProjectSetupPageProps> = ({
       <AppHeader
         title="New DWG CAD Comparison Project"
         subtitle="Step 1: Project Details & Expected Elevator Roster"
+        disabled={isSubmitting}
         onSwitchMode={() => {
           if (!isSubmitting) onSwitchMode();
         }}

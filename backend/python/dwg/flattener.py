@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import bisect
 import logging
 import math
 import re
@@ -11,6 +12,7 @@ logging.getLogger("ezdxf").setLevel(logging.CRITICAL)
 
 import ezdxf  # noqa: E402
 from ezdxf.math import Matrix44, Vec3  # noqa: E402
+from ezdxf.tools.text import plain_mtext  # noqa: E402
 
 
 TEXT_SOURCES = {
@@ -107,12 +109,24 @@ class FlattenedDwgSheet:
     health_warnings: List[str]
 
 
+def _plain_mtext_safe(raw: str) -> str:
+    if raw is None:
+        return ""
+    text = str(raw)
+    if not text:
+        return ""
+    try:
+        return plain_mtext(text)
+    except Exception:
+        return text
+
+
 def clean_cad_text(raw: str) -> str:
     if raw is None:
         return ""
     text = str(raw)
     text = text.replace("\r\n", "\n").replace("\r", "\n")
-    text = re.sub(r"\\[Pp]", "\n", text)
+    text = re.sub(r"\\P", "\n", text)
     text = re.sub(r"%%[uUoO]", "", text)
     text = re.sub(r"%%%", "%", text)
     text = re.sub(r"%%[pP]", "±", text)
@@ -293,7 +307,7 @@ def _probe_text_content(entity: Any) -> str:
         try:
             raw = entity.plain_text()
         except Exception:
-            raw = entity.dxf.get("text", "") or ""
+            raw = _plain_mtext_safe(entity.dxf.get("text", "") or "")
         return clean_cad_text(raw)
     return ""
 
@@ -454,14 +468,16 @@ def _collect_frame_probe(
                         node_cap,
                     )
             elif entity_type == "ACAD_TABLE":
-                try:
-                    block_name = str(
-                        entity.dxf.get("block_name", None)
-                        or entity.dxf.get("geometry", None)
-                        or ""
-                    )
-                except Exception:
-                    block_name = ""
+                block_name = ""
+                for attr_name in ("geometry", "block_name"):
+                    try:
+                        if entity.dxf.hasattr(attr_name):
+                            val = entity.dxf.get(attr_name, None)
+                            if val:
+                                block_name = str(val)
+                                break
+                    except Exception:
+                        continue
                 block = doc.blocks.get(block_name) if block_name else None
                 if block is not None and not _is_xref_block(block):
                     table_matrix = matrix
@@ -497,7 +513,7 @@ def _collect_frame_probe(
                         raw = entity.get_mtext_content()
                     except Exception:
                         raw = None
-                text = clean_cad_text(raw or "")
+                text = clean_cad_text(_plain_mtext_safe(raw or ""))
                 local_pos = getattr(mtext, "insert", None) if mtext else None
                 if local_pos is None:
                     local_pos = getattr(context, "base_point", None)
@@ -569,14 +585,15 @@ def _collect_rect_candidates(
                     for point in entity.get_points("xy")
                 ]
                 is_closed = bool(getattr(entity, "closed", False))
+                is_geometrically_closed = is_closed
                 if (
                     len(raw_points) == 5
-                    and is_closed
                     and abs(raw_points[0][0] - raw_points[-1][0]) <= 1e-6
                     and abs(raw_points[0][1] - raw_points[-1][1]) <= 1e-6
                 ):
                     raw_points = raw_points[:4]
-                if len(raw_points) == 4 and is_closed:
+                    is_geometrically_closed = True
+                if len(raw_points) == 4 and is_geometrically_closed:
                     rect = _axis_aligned_rect_bbox(raw_points)
                     if rect is not None:
                         candidates.append(rect)
@@ -605,6 +622,18 @@ def _collect_rect_candidates(
                 continue
 
     if len(horizontal_spans) >= 1 and vertical_segments:
+        vertical_segments.sort(key=lambda seg: seg[0])
+        vert_xs = [seg[0] for seg in vertical_segments]
+
+        def _has_vertical_cover(target_x: float, y0: float, y1: float, tol: float) -> bool:
+            lo = bisect.bisect_left(vert_xs, target_x - tol)
+            hi = bisect.bisect_right(vert_xs, target_x + tol)
+            for idx in range(lo, hi):
+                _, seg_y0, seg_y1 = vertical_segments[idx]
+                if seg_y0 <= y0 + tol and seg_y1 >= y1 - tol:
+                    return True
+            return False
+
         for (min_x, max_x), y_values in horizontal_spans.items():
             if max_x <= min_x:
                 continue
@@ -618,19 +647,9 @@ def _collect_rect_candidates(
             y0 = distinct_y[0]
             y1 = distinct_y[-1]
             tolerance = max(1e-4, 1e-5 * max(1.0, abs(min_x), abs(max_x), abs(y0), abs(y1)))
-            left_cover = any(
-                abs(seg_x - min_x) <= tolerance
-                and seg_y0 <= y0 + tolerance
-                and seg_y1 >= y1 - tolerance
-                for seg_x, seg_y0, seg_y1 in vertical_segments
-            )
-            right_cover = any(
-                abs(seg_x - max_x) <= tolerance
-                and seg_y0 <= y0 + tolerance
-                and seg_y1 >= y1 - tolerance
-                for seg_x, seg_y0, seg_y1 in vertical_segments
-            )
-            if left_cover and right_cover:
+            if _has_vertical_cover(min_x, y0, y1, tolerance) and _has_vertical_cover(
+                max_x, y0, y1, tolerance
+            ):
                 candidates.append((min_x, y0, max_x, y1))
     return candidates
 
@@ -765,22 +784,25 @@ def _collect_unresolved_xrefs(doc: Any, dxf_path: Path) -> List[str]:
             xref_path = str(block_entity.dxf.get("xref_path", "") or "")
         except Exception:
             xref_path = ""
+        raw = xref_path.strip()
         resolved = False
-        if xref_path.strip():
+        if (
+            raw
+            and "/" not in raw
+            and "\\" not in raw
+            and ":" not in raw
+            and ".." not in raw
+            and Path(raw).name == raw
+        ):
             try:
-                candidate = Path(xref_path.strip())
-                if not candidate.is_absolute():
-                    candidate = base_dir / candidate
-                resolved = candidate.is_file()
-                if not resolved and "\\" in xref_path:
-                    alt = Path(xref_path.strip().replace("\\", "/"))
-                    if not alt.is_absolute():
-                        alt = base_dir / alt
-                    resolved = alt.is_file()
+                candidate = (base_dir / raw).resolve()
+                if candidate.is_relative_to(base_dir):
+                    resolved = candidate.is_file()
             except Exception:
                 resolved = False
         if not resolved:
-            unresolved.append(name or xref_path or "<unnamed-xref>")
+            safe_basename = Path(raw.replace("\\", "/")).name if raw else ""
+            unresolved.append(name or safe_basename or "<unnamed-xref>")
     return unresolved
 
 
@@ -869,7 +891,22 @@ def _safe_dimension_measurement(entity: Any) -> Optional[float]:
     if measurement is None:
         return None
     try:
-        if isinstance(measurement, Vec3):
+        dxf_attribs = getattr(entity, "dxf", None)
+        if dxf_attribs is not None and dxf_attribs.hasattr("dimtype"):
+            dimtype_raw = int(dxf_attribs.get("dimtype", 0) or 0)
+        else:
+            dimtype_raw = int(getattr(entity, "dimtype", 0) or 0)
+    except Exception:
+        dimtype_raw = 0
+    dimtype_base = dimtype_raw & 7
+    try:
+        if dimtype_base == 6 and isinstance(measurement, Vec3):
+            value = (
+                abs(float(measurement.x))
+                if (dimtype_raw & 64) != 0
+                else abs(float(measurement.y))
+            )
+        elif isinstance(measurement, Vec3):
             value = float(measurement.magnitude)
         elif hasattr(measurement, "magnitude"):
             value = float(measurement.magnitude)
@@ -879,11 +916,12 @@ def _safe_dimension_measurement(entity: Any) -> Optional[float]:
         return None
     if not math.isfinite(value):
         return None
-    factor = _safe_dimension_length_factor(entity)
-    if factor != 1.0:
-        value *= factor
-    if not math.isfinite(value):
-        return None
+    if dimtype_base not in (2, 5):
+        factor = _safe_dimension_length_factor(entity)
+        if factor != 1.0:
+            value *= factor
+        if not math.isfinite(value):
+            return None
     return value
 
 
@@ -1212,7 +1250,7 @@ def flatten_dxf_sheet(
                     try:
                         plain = entity.plain_text()
                     except Exception:
-                        plain = raw
+                        plain = _plain_mtext_safe(raw)
                     text = clean_cad_text(plain)
                     placement = entity.dxf.insert
                     height = float(entity.dxf.get("char_height", 2.5) or 2.5)
@@ -1329,7 +1367,9 @@ def flatten_dxf_sheet(
                 if not display_text:
                     if raw_text and raw_text != "<>":
                         display_text = clean_cad_text(
-                            raw_text.replace("<>", _format_measurement(measured))
+                            _plain_mtext_safe(
+                                raw_text.replace("<>", _format_measurement(measured))
+                            )
                         )
                     else:
                         display_text = _format_measurement(measured)
@@ -1380,14 +1420,15 @@ def flatten_dxf_sheet(
 
             if entity_type == "ACAD_TABLE":
                 block_name = ""
-                try:
-                    block_name = str(
-                        entity.dxf.get("block_name", None)
-                        or entity.dxf.get("geometry", None)
-                        or ""
-                    )
-                except Exception:
-                    block_name = ""
+                for attr_name in ("geometry", "block_name"):
+                    try:
+                        if entity.dxf.hasattr(attr_name):
+                            val = entity.dxf.get(attr_name, None)
+                            if val:
+                                block_name = str(val)
+                                break
+                    except Exception:
+                        continue
                 table_block = doc.blocks.get(block_name) if block_name else None
                 if table_block is not None and not _is_xref_block(table_block):
                     table_matrix = matrix
@@ -1417,7 +1458,7 @@ def flatten_dxf_sheet(
                 rotation, height = extra if extra is not None else (0.0, 2.5)
                 add_text_atom(
                     raw_text=str(raw),
-                    text=clean_cad_text(raw),
+                    text=clean_cad_text(_plain_mtext_safe(raw)),
                     base_source="MLEADER",
                     matrix=matrix,
                     local_point=local_pos,

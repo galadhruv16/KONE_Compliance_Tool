@@ -1,16 +1,26 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import type { GadProjectActionSummary, GadProjectWorkspace } from '../../../types/gad.js';
+import type { GadProjectActionSummary } from '../../../types/gad.js';
 import {
   ActionSummaryFilterOptions,
   buildSupplyLineEmailDraft,
 } from '../../../utils/actionSummaryEmail.js';
+import type { GadMs2ProjectLike } from './ActionSummaryView.js';
 
 export interface SupplyLineEmailModalProps {
-  project: GadProjectWorkspace;
+  project: GadMs2ProjectLike;
   actionSummary: GadProjectActionSummary;
   initialOptions?: Partial<ActionSummaryFilterOptions>;
   onClose: () => void;
 }
+
+const FOCUSABLE_SELECTOR = [
+  'button:not([disabled])',
+  'a[href]',
+  'input:not([disabled])',
+  'select:not([disabled])',
+  'textarea:not([disabled])',
+  '[tabindex]:not([tabindex="-1"])',
+].join(', ');
 
 type CopyTarget = 'subject' | 'body' | 'all' | null;
 
@@ -67,7 +77,9 @@ export const SupplyLineEmailModal: React.FC<SupplyLineEmailModalProps> = ({
   const [includeLocalNotes, setIncludeLocalNotes] = useState<boolean>(
     initialOptions?.includeLocalNotes ?? false
   );
-  const [groupIdenticalLifts, setGroupIdenticalLifts] = useState<boolean>(true);
+  const [groupIdenticalLifts, setGroupIdenticalLifts] = useState<boolean>(
+    initialOptions?.groupIdenticalLifts ?? true
+  );
 
   const options: ActionSummaryFilterOptions = useMemo(
     () => ({
@@ -90,6 +102,7 @@ export const SupplyLineEmailModal: React.FC<SupplyLineEmailModalProps> = ({
   const [copiedTarget, setCopiedTarget] = useState<CopyTarget>(null);
   const [copyError, setCopyError] = useState<string | null>(null);
   const copyTimerRef = useRef<number | null>(null);
+  const modalCardRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (!hasManualEdits) {
@@ -99,8 +112,54 @@ export const SupplyLineEmailModal: React.FC<SupplyLineEmailModalProps> = ({
   }, [generatedDraft, hasManualEdits]);
 
   useEffect(() => {
+    const previouslyFocused =
+      typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null;
+    const container = modalCardRef.current;
+    if (container) {
+      const focusables = Array.from(
+        container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)
+      ).filter((el) => el.offsetParent !== null || el.getClientRects().length > 0);
+      if (focusables.length > 0) {
+        focusables[0]!.focus();
+      } else {
+        container.focus();
+      }
+    }
+    return () => {
+      if (previouslyFocused && typeof previouslyFocused.focus === 'function') {
+        previouslyFocused.focus();
+      }
+    };
+  }, []);
+
+  useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
+      if (e.key === 'Tab') {
+        const container = modalCardRef.current;
+        if (!container) return;
+        const focusables = Array.from(
+          container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)
+        ).filter((el) => el.offsetParent !== null || el.getClientRects().length > 0);
+        if (focusables.length === 0) {
+          e.preventDefault();
+          container.focus();
+          return;
+        }
+        const first = focusables[0]!;
+        const last = focusables[focusables.length - 1]!;
+        const active = document.activeElement;
+        if (e.shiftKey) {
+          if (active === first || !container.contains(active)) {
+            e.preventDefault();
+            last.focus();
+          }
+        } else if (active === last || !container.contains(active)) {
+          e.preventDefault();
+          first.focus();
+        }
+      } else if (e.key === 'Escape') {
         onClose();
       }
     };
@@ -166,7 +225,12 @@ export const SupplyLineEmailModal: React.FC<SupplyLineEmailModalProps> = ({
       aria-modal="true"
       aria-label="Preview & Copy Supply Line Email"
     >
-      <div style={styles.modalCard} onClick={(e) => e.stopPropagation()}>
+      <div
+        ref={modalCardRef}
+        tabIndex={-1}
+        style={styles.modalCard}
+        onClick={(e) => e.stopPropagation()}
+      >
         <div style={styles.header}>
           <div>
             <h2 style={styles.title}>Supply-Line Email Draft</h2>

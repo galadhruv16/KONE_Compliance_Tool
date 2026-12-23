@@ -59,7 +59,11 @@ import {
   computeDiscoverySummary,
   countExtractionStats,
 } from '../gads/workspace/summaries.js';
-import { assertPageRangeValid } from '../gads/workspace/mappingStage.js';
+import {
+  assertPageRangeValid,
+  reconcilePairKindAndStatus,
+} from '../gads/workspace/mappingStage.js';
+import { syncElevatorTablesForFindingSignOff } from '../gads/workspace/analysisStage.js';
 import { runDwgDeterministicComparison } from './dwgComparison.service.js';
 import type {
   DwgDiscoveryWorker,
@@ -205,7 +209,7 @@ function buildExtractionInputsForSlot(
         !sheet.effectiveSkipped &&
         sheet.healthStatus !== 'CONVERSION_FAILED' &&
         Boolean(sheet.storedDxfFilename) &&
-        (mapping.sheetPairs.length === 0 || selectedPages.has(sheet.pageNumber))
+        selectedPages.has(sheet.pageNumber)
     )
     .map((sheet) => {
       const disc = discByPage.get(sheet.pageNumber);
@@ -269,7 +273,7 @@ export class DwgWorkspaceStore {
 
   private async clearDownstreamDiscoveryMappingResults(projectDir: string): Promise<void> {
     await Promise.all([
-      this.fsOps.clearDownstreamMappingAndResults(projectDir),
+      this.fsOps.clearDownstreamMappingAndResults(projectDir, { createCropsDir: false }),
       fs.rm(path.join(projectDir, 'pages', 'overlays'), { recursive: true, force: true }),
     ]);
     await fs.mkdir(path.join(projectDir, 'pages', 'overlays'), { recursive: true });
@@ -334,7 +338,7 @@ export class DwgWorkspaceStore {
         const parsed = await this.fsOps.readJsonOptional<DwgProjectWorkspace>(
           this.fsOps.getMetadataPath(projectDir)
         );
-        if (parsed && parsed.projectId === entry.name) {
+        if (parsed && parsed.projectId === entry.name && typeof parsed.updatedAt === 'string') {
           projects.push(parsed);
         }
       } catch (err) {
@@ -381,7 +385,13 @@ export class DwgWorkspaceStore {
     uploadedFiles: Array<{ tempPath: string; originalName: string }>,
     uploadKind: 'ZIP' | 'MULTI_FILE',
     sourceLabel: string,
-    ingestWorker: DwgIngestWorker
+    ingestWorker: DwgIngestWorker,
+    progressRange?: {
+      startPercent: number;
+      endPercent: number;
+      manageStart?: boolean;
+      manageComplete?: boolean;
+    }
   ): Promise<DwgProjectWorkspace> {
     return this.fsOps.withProjectLock(projectId, async () => {
       const projectDir = this.resolveProjectDir(projectId);
@@ -422,13 +432,20 @@ export class DwgWorkspaceStore {
         },
       ];
 
-      this.progressTracker.start(
-        projectId,
-        'UPLOAD_INSPECT',
-        Math.max(1, uploadedFiles.length),
-        `Ingesting ${slot === 'slDwg' ? 'Supply-Line' : 'Customer-Approved'} CAD files...`,
-        'UNPACK'
-      );
+      const startPercent = progressRange?.startPercent ?? 5;
+      const endPercent = progressRange?.endPercent ?? 92;
+      const manageStart = progressRange?.manageStart !== false;
+      const manageComplete = progressRange?.manageComplete !== false;
+
+      if (manageStart) {
+        this.progressTracker.start(
+          projectId,
+          'UPLOAD_INSPECT',
+          Math.max(1, uploadedFiles.length),
+          `Ingesting ${slot === 'slDwg' ? 'Supply-Line' : 'Customer-Approved'} CAD files...`,
+          'UNPACK'
+        );
+      }
 
       const rollbackSwaps = async (): Promise<void> => {
         for (const pair of [...swapPairs].reverse()) {
@@ -463,7 +480,7 @@ export class DwgWorkspaceStore {
           (evt) => {
             this.progressTracker.update(projectId, {
               phase: evt.phase,
-              percent: mapRangePercent(evt.current, evt.total, 5, 92),
+              percent: mapRangePercent(evt.current, evt.total, startPercent, endPercent),
               current: evt.current,
               total: evt.total,
               message: evt.message,
@@ -515,10 +532,12 @@ export class DwgWorkspaceStore {
 
         await this.fsOps.writeJsonAtomic(this.fsOps.getMetadataPath(projectDir), workspace);
         committed = true;
-        this.progressTracker.complete(
-          projectId,
-          `Ingested ${ingested.sheets.length} sheet(s) for ${slot === 'slDwg' ? 'Supply-Line' : 'Customer-Approved'}.`
-        );
+        if (manageComplete) {
+          this.progressTracker.complete(
+            projectId,
+            `Ingested ${ingested.sheets.length} sheet(s) for ${slot === 'slDwg' ? 'Supply-Line' : 'Customer-Approved'}.`
+          );
+        }
         return workspace;
       } catch (err) {
         if (!committed) {
@@ -854,7 +873,7 @@ export class DwgWorkspaceStore {
         const now = new Date().toISOString();
         const mapping = proposeProjectMapping(slDiscovery, appDiscovery, confirmedRoster);
 
-        await this.fsOps.clearDownstreamResultsOnly(projectDir);
+        await this.fsOps.clearDownstreamResultsOnly(projectDir, { createCropsDir: false });
         await fs.rm(path.join(projectDir, 'pages', 'overlays'), { recursive: true, force: true });
         await fs.mkdir(path.join(projectDir, 'pages', 'overlays'), { recursive: true });
         await this.fsOps.writeJsonAtomic(this.fsOps.getMappingPath(projectDir), mapping);
@@ -980,16 +999,13 @@ export class DwgWorkspaceStore {
           );
         }
 
-        let resolutionStatus = pair.resolutionStatus;
-        if (mapping.locked) {
-          if (slPageNumbers.length > 0 && approvedPageNumbers.length > 0) {
-            if (resolutionStatus === 'PROPOSED') {
-              resolutionStatus = 'CONFIRMED';
-            }
-          } else if (slPageNumbers.length > 0 && resolutionStatus === 'PROPOSED') {
-            resolutionStatus = 'FLAGGED_MISSING';
-          }
-        }
+        const { pairKind, resolutionStatus } = reconcilePairKindAndStatus(
+          pair.pairKind,
+          pair.resolutionStatus,
+          slPageNumbers.length,
+          approvedPageNumbers.length,
+          mapping.locked
+        );
 
         const coveredElevators = Array.from(
           new Set(pair.coveredElevators.map((id) => id.trim().toUpperCase()).filter(Boolean))
@@ -997,7 +1013,7 @@ export class DwgWorkspaceStore {
 
         return {
           pairId,
-          pairKind: pair.pairKind,
+          pairKind,
           sheetCategory: pair.sheetCategory,
           label: pair.label.trim() || `Pair ${pairId}`,
           slPageNumbers,
@@ -1022,7 +1038,7 @@ export class DwgWorkspaceStore {
       };
 
       await this.fsOps.writeJsonAtomic(this.fsOps.getMappingPath(projectDir), nextMapping);
-      await this.fsOps.clearDownstreamResultsOnly(projectDir);
+      await this.fsOps.clearDownstreamResultsOnly(projectDir, { createCropsDir: false });
 
       workspace.mappingSummary = computeMappingSummary(nextMapping, now);
       delete workspace.extractionSummary;
@@ -1243,12 +1259,18 @@ export class DwgWorkspaceStore {
         idx === findingIndex ? { ...item, signOff } : item
       );
       const { ms2Verdict, findingCounts } = computeVerdictFromFindings(updatedFindings);
+      const updatedTables = syncElevatorTablesForFindingSignOff(
+        results.elevatorTables,
+        findingId,
+        signOff
+      );
 
       const baseUpdated = {
         ...results,
         ms2Verdict,
         findingCounts,
         findings: updatedFindings,
+        ...(updatedTables ? { elevatorTables: updatedTables } : {}),
       };
       const updatedResults: DwgProjectComparisonResult = {
         ...baseUpdated,
@@ -1515,31 +1537,28 @@ export class DwgWorkspaceStore {
     renderWorker: DwgRenderWorker
   ): Promise<string | null> {
     assertValidPageNumber(pageNumber, 'page number for Hi-Res render');
-    const inflightKey = `${projectId}:${slotKey}:${pageNumber}`;
-    const existing = this.inFlightHiRes.get(inflightKey);
-    if (existing) return existing;
-
     const cached = await this.resolveThumbnailPath(projectId, slotKey, pageNumber, 'hires');
     if (cached) return cached;
 
-    const existingAfterCacheCheck = this.inFlightHiRes.get(inflightKey);
-    if (existingAfterCacheCheck) return existingAfterCacheCheck;
+    const projectDir = this.resolveProjectDir(projectId);
+    const workspace = await this.getProject(projectId);
+    if (!workspace) throw new ProjectNotFoundError();
+
+    const slotField = keyToSlot(slotKey);
+    const slotMeta = workspace.files[slotField];
+    const uploadedAt = slotMeta?.uploadedAt ?? null;
+    const sheet = slotMeta?.sheets.find((s) => s.pageNumber === pageNumber);
+    if (!sheet || !sheet.storedDxfFilename) {
+      return null;
+    }
+
+    const inflightKey = `${projectId}:${slotKey}:${pageNumber}:${uploadedAt ?? ''}`;
+    const existing = this.inFlightHiRes.get(inflightKey);
+    if (existing) return existing;
 
     const task = (async (): Promise<string | null> => {
-      const projectDir = this.resolveProjectDir(projectId);
-      const workspace = await this.getProject(projectId);
-      if (!workspace) throw new ProjectNotFoundError();
-
-      const slotField = keyToSlot(slotKey);
-      const slotMeta = workspace.files[slotField];
-      const uploadedAt = slotMeta?.uploadedAt ?? null;
-      const sheet = slotMeta?.sheets.find((s) => s.pageNumber === pageNumber);
-      if (!sheet || !sheet.storedDxfFilename) {
-        return null;
-      }
-
       const { dxfDir, hiresDir } = buildDwgSlotDirs(projectDir, slotField);
-      const dxfPath = path.join(dxfDir, sheet.storedDxfFilename);
+      const dxfPath = path.join(dxfDir, sheet.storedDxfFilename!);
       const outPngPath = path.resolve(hiresDir, `page_${String(pageNumber).padStart(4, '0')}.png`);
       if (!outPngPath.startsWith(`${path.resolve(hiresDir)}${path.sep}`)) {
         throw new InvalidWorkspaceIdError('Hi-Res output path escapes project directory.');
@@ -1603,10 +1622,6 @@ export class DwgWorkspaceStore {
       throw new InvalidWorkspaceIdError('Overlay path escapes project directory.');
     }
 
-    const inflightKey = `${projectId}:${slPage}:${approvedPage}`;
-    const existing = this.inFlightOverlay.get(inflightKey);
-    if (existing) return existing;
-
     try {
       await fs.access(outPngPath);
       return outPngPath;
@@ -1614,25 +1629,26 @@ export class DwgWorkspaceStore {
       // Render on demand below
     }
 
-    const existingAfterCacheCheck = this.inFlightOverlay.get(inflightKey);
-    if (existingAfterCacheCheck) return existingAfterCacheCheck;
+    const workspace = await this.getProject(projectId);
+    if (!workspace) throw new ProjectNotFoundError();
+
+    const slMeta = workspace.files.slDwg;
+    const appMeta = workspace.files.approvedDwg;
+    const slUploadedAt = slMeta?.uploadedAt ?? null;
+    const appUploadedAt = appMeta?.uploadedAt ?? null;
+    const slSheet = slMeta?.sheets.find((s) => s.pageNumber === slPage);
+    const appSheet = appMeta?.sheets.find((s) => s.pageNumber === approvedPage);
+    if (!slSheet?.storedDxfFilename || !appSheet?.storedDxfFilename) {
+      return null;
+    }
+
+    const inflightKey = `${projectId}:${slPage}:${approvedPage}:${slUploadedAt ?? ''}:${appUploadedAt ?? ''}`;
+    const existing = this.inFlightOverlay.get(inflightKey);
+    if (existing) return existing;
 
     const task = (async (): Promise<string | null> => {
-      const workspace = await this.getProject(projectId);
-      if (!workspace) throw new ProjectNotFoundError();
-
-      const slMeta = workspace.files.slDwg;
-      const appMeta = workspace.files.approvedDwg;
-      const slUploadedAt = slMeta?.uploadedAt ?? null;
-      const appUploadedAt = appMeta?.uploadedAt ?? null;
-      const slSheet = slMeta?.sheets.find((s) => s.pageNumber === slPage);
-      const appSheet = appMeta?.sheets.find((s) => s.pageNumber === approvedPage);
-      if (!slSheet?.storedDxfFilename || !appSheet?.storedDxfFilename) {
-        return null;
-      }
-
-      const slDxfPath = path.join(projectDir, 'files', 'sl_dxf', slSheet.storedDxfFilename);
-      const appDxfPath = path.join(projectDir, 'files', 'approved_dxf', appSheet.storedDxfFilename);
+      const slDxfPath = path.join(projectDir, 'files', 'sl_dxf', slSheet.storedDxfFilename!);
+      const appDxfPath = path.join(projectDir, 'files', 'approved_dxf', appSheet.storedDxfFilename!);
       const renderTmpDir = path.join(this.baseDir, '.render_tmp');
       await fs.mkdir(renderTmpDir, { recursive: true });
       const tmpPngPath = path.join(

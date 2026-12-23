@@ -26,7 +26,7 @@ def _write_png(out_path: Path, img: np.ndarray) -> None:
     # Fallback handles non-ASCII Windows paths where cv2.imwrite returns False.
     ok, encoded = cv2.imencode(".png", img)
     if not ok:
-        raise RuntimeError(f"Failed to encode overlay PNG for {out_path}")
+        raise RuntimeError("Failed to encode overlay PNG output.")
     out_path.write_bytes(encoded.tobytes())
 
 
@@ -42,9 +42,9 @@ def generate_vector_overlay_png(
     target_png = Path(out_png)
 
     if not sl_path.is_file():
-        raise FileNotFoundError(f"Supply-Line DXF file not found: {sl_path}")
+        raise FileNotFoundError("Supply-Line DXF file not found.")
     if not ap_path.is_file():
-        raise FileNotFoundError(f"Approved DXF file not found: {ap_path}")
+        raise FileNotFoundError("Approved DXF file not found.")
 
     sl_sheet = flatten_dxf_sheet(sl_path)
     approved_sheet = flatten_dxf_sheet(ap_path)

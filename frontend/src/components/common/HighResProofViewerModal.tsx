@@ -23,10 +23,26 @@ interface HighResProofViewerModalProps {
   rightPane?: ProofPaneSource | null;
   overlayPane?: ProofOverlayPaneSource | null;
   initialFocusPane?: ProofViewMode;
+  primaryToggleLabel?: string;
+  altToggleLabel?: string;
   onClose: () => void;
 }
 
 const ZOOM_PRESETS = [100, 150, 200, 300, 400];
+
+const FOCUSABLE_SELECTOR = [
+  'button:not([disabled])',
+  'a[href]',
+  'input:not([disabled])',
+  'select:not([disabled])',
+  'textarea:not([disabled])',
+  '[tabindex]:not([tabindex="-1"])',
+].join(', ');
+
+function appendRetryParam(url: string, nonce: number): string {
+  if (nonce <= 0) return url;
+  return `${url}${url.includes('?') ? '&' : '?'}retry=${nonce}`;
+}
 
 export const HighResProofViewerModal: React.FC<HighResProofViewerModalProps> = ({
   title,
@@ -35,6 +51,8 @@ export const HighResProofViewerModal: React.FC<HighResProofViewerModalProps> = (
   rightPane,
   overlayPane = null,
   initialFocusPane = 'split',
+  primaryToggleLabel,
+  altToggleLabel,
   onClose,
 }) => {
   const hasBothPanes = Boolean(leftPane && rightPane);
@@ -54,6 +72,9 @@ export const HighResProofViewerModal: React.FC<HighResProofViewerModalProps> = (
               ? 'overlay'
               : 'split';
 
+  const primaryLabel = primaryToggleLabel ?? 'Hi-Res Sheet';
+  const altLabel = altToggleLabel ?? 'Standard Preview';
+
   const [viewMode, setViewMode] = useState<ProofViewMode>(resolvedDefaultMode);
   const [zoomPct, setZoomPct] = useState<number>(100);
   const [syncPan, setSyncPan] = useState<boolean>(true);
@@ -61,7 +82,15 @@ export const HighResProofViewerModal: React.FC<HighResProofViewerModalProps> = (
   const [loadingLeft, setLoadingLeft] = useState<boolean>(Boolean(leftPane));
   const [loadingRight, setLoadingRight] = useState<boolean>(Boolean(rightPane));
   const [loadingOverlay, setLoadingOverlay] = useState<boolean>(hasOverlayPane);
+  const [errorLeft, setErrorLeft] = useState<string | null>(null);
+  const [errorRight, setErrorRight] = useState<string | null>(null);
   const [errorOverlay, setErrorOverlay] = useState<string | null>(null);
+  const [retryNonce, setRetryNonce] = useState<number>(0);
+
+  const activeLeftBaseSrc =
+    useAltSource && leftPane?.altSrc ? leftPane.altSrc : leftPane?.src ?? null;
+  const activeRightBaseSrc =
+    useAltSource && rightPane?.altSrc ? rightPane.altSrc : rightPane?.src ?? null;
 
   useEffect(() => {
     if (!hasOverlayPane && viewMode === 'overlay') {
@@ -70,10 +99,21 @@ export const HighResProofViewerModal: React.FC<HighResProofViewerModalProps> = (
   }, [hasOverlayPane, viewMode, resolvedDefaultMode]);
 
   useEffect(() => {
+    setLoadingLeft(Boolean(activeLeftBaseSrc));
+    setErrorLeft(null);
+  }, [activeLeftBaseSrc, retryNonce]);
+
+  useEffect(() => {
+    setLoadingRight(Boolean(activeRightBaseSrc));
+    setErrorRight(null);
+  }, [activeRightBaseSrc, retryNonce]);
+
+  useEffect(() => {
     setLoadingOverlay(Boolean(overlayPane?.src));
     setErrorOverlay(null);
-  }, [overlayPane?.src]);
+  }, [overlayPane?.src, retryNonce]);
 
+  const modalCardRef = useRef<HTMLDivElement | null>(null);
   const leftScrollRef = useRef<HTMLDivElement | null>(null);
   const rightScrollRef = useRef<HTMLDivElement | null>(null);
   const overlayScrollRef = useRef<HTMLDivElement | null>(null);
@@ -89,6 +129,29 @@ export const HighResProofViewerModal: React.FC<HighResProofViewerModalProps> = (
   } | null>(null);
 
   const hasAltSources = Boolean(leftPane?.altSrc || rightPane?.altSrc);
+
+  useEffect(() => {
+    const previouslyFocused =
+      typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null;
+    const container = modalCardRef.current;
+    if (container) {
+      const focusables = Array.from(
+        container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)
+      ).filter((el) => el.offsetParent !== null || el.getClientRects().length > 0);
+      if (focusables.length > 0) {
+        focusables[0]!.focus();
+      } else {
+        container.focus();
+      }
+    }
+    return () => {
+      if (previouslyFocused && typeof previouslyFocused.focus === 'function') {
+        previouslyFocused.focus();
+      }
+    };
+  }, []);
 
   const applyZoomKeepingCenter = useCallback((nextZoom: number) => {
     const clamped = Math.max(100, Math.min(500, Math.round(nextZoom)));
@@ -129,14 +192,37 @@ export const HighResProofViewerModal: React.FC<HighResProofViewerModalProps> = (
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
+      if (e.key === 'Tab') {
+        const container = modalCardRef.current;
+        if (!container) return;
+        const focusables = Array.from(
+          container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)
+        ).filter((el) => el.offsetParent !== null || el.getClientRects().length > 0);
+        if (focusables.length === 0) {
+          e.preventDefault();
+          container.focus();
+          return;
+        }
+        const first = focusables[0]!;
+        const last = focusables[focusables.length - 1]!;
+        const active = document.activeElement;
+        if (e.shiftKey) {
+          if (active === first || !container.contains(active)) {
+            e.preventDefault();
+            last.focus();
+          }
+        } else if (active === last || !container.contains(active)) {
+          e.preventDefault();
+          first.focus();
+        }
+      } else if (e.key === 'Escape') {
         onClose();
       } else if (e.key === '+' || e.key === '=') {
         e.preventDefault();
-        applyZoomKeepingCenter(zoomPct + 50);
+        applyZoomKeepingCenter(zoomPctRef.current + 50);
       } else if (e.key === '-' || e.key === '_') {
         e.preventDefault();
-        applyZoomKeepingCenter(zoomPct - 50);
+        applyZoomKeepingCenter(zoomPctRef.current - 50);
       } else if (e.key === '0') {
         e.preventDefault();
         applyZoomKeepingCenter(100);
@@ -144,7 +230,7 @@ export const HighResProofViewerModal: React.FC<HighResProofViewerModalProps> = (
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [onClose, applyZoomKeepingCenter, zoomPct]);
+  }, [onClose, applyZoomKeepingCenter]);
 
   const mirrorScroll = useCallback(
     (sourcePane: 'left' | 'right') => {
@@ -230,10 +316,15 @@ export const HighResProofViewerModal: React.FC<HighResProofViewerModalProps> = (
     };
   }, [applyZoomKeepingCenter, viewMode]);
 
-  const activeLeftSrc =
-    useAltSource && leftPane?.altSrc ? leftPane.altSrc : leftPane?.src ?? null;
-  const activeRightSrc =
-    useAltSource && rightPane?.altSrc ? rightPane.altSrc : rightPane?.src ?? null;
+  const activeLeftSrc = activeLeftBaseSrc
+    ? appendRetryParam(activeLeftBaseSrc, retryNonce)
+    : null;
+  const activeRightSrc = activeRightBaseSrc
+    ? appendRetryParam(activeRightBaseSrc, retryNonce)
+    : null;
+  const activeOverlaySrc = overlayPane?.src
+    ? appendRetryParam(overlayPane.src, retryNonce)
+    : null;
 
   const handleToggleAltSource = () => {
     const nextAlt = !useAltSource;
@@ -241,17 +332,33 @@ export const HighResProofViewerModal: React.FC<HighResProofViewerModalProps> = (
     const nextRightSrc = nextAlt && rightPane?.altSrc ? rightPane.altSrc : rightPane?.src ?? null;
     const showLeft = viewMode === 'split' || viewMode === 'left';
     const showRight = viewMode === 'split' || viewMode === 'right';
-    if (showLeft && nextLeftSrc && nextLeftSrc !== activeLeftSrc) {
+    if (showLeft && nextLeftSrc && nextLeftSrc !== activeLeftBaseSrc) {
       setLoadingLeft(true);
-    } else {
+      setErrorLeft(null);
+    } else if (!nextLeftSrc) {
       setLoadingLeft(false);
     }
-    if (showRight && nextRightSrc && nextRightSrc !== activeRightSrc) {
+    if (showRight && nextRightSrc && nextRightSrc !== activeRightBaseSrc) {
       setLoadingRight(true);
-    } else {
+      setErrorRight(null);
+    } else if (!nextRightSrc) {
       setLoadingRight(false);
     }
     setUseAltSource(nextAlt);
+  };
+
+  const handleRetryPane = (paneKey: 'left' | 'right' | 'overlay') => {
+    if (paneKey === 'left') {
+      setErrorLeft(null);
+      setLoadingLeft(true);
+    } else if (paneKey === 'right') {
+      setErrorRight(null);
+      setLoadingRight(true);
+    } else {
+      setErrorOverlay(null);
+      setLoadingOverlay(true);
+    }
+    setRetryNonce((prev) => prev + 1);
   };
 
   const renderPane = (
@@ -259,7 +366,9 @@ export const HighResProofViewerModal: React.FC<HighResProofViewerModalProps> = (
     pane: ProofPaneSource,
     src: string,
     isLoading: boolean,
-    setIsLoading: React.Dispatch<React.SetStateAction<boolean>>
+    setIsLoading: React.Dispatch<React.SetStateAction<boolean>>,
+    errorMessage: string | null,
+    setErrorMessage: React.Dispatch<React.SetStateAction<string | null>>
   ) => {
     const ref = paneKey === 'left' ? leftScrollRef : rightScrollRef;
     return (
@@ -274,38 +383,64 @@ export const HighResProofViewerModal: React.FC<HighResProofViewerModalProps> = (
           ref={ref}
           style={{
             ...styles.viewport,
-            cursor: zoomPct > 100 ? 'grab' : 'zoom-in',
+            cursor: errorMessage ? 'default' : zoomPct > 100 ? 'grab' : 'zoom-in',
           }}
-          onMouseDown={(e) => handleMouseDown(paneKey, e)}
+          onMouseDown={(e) => {
+            if (!errorMessage) handleMouseDown(paneKey, e);
+          }}
           onMouseMove={handleMouseMove}
           onMouseUp={stopDragging}
           onMouseLeave={stopDragging}
           onScroll={() => mirrorScroll(paneKey)}
           title={
-            zoomPct > 100
-              ? 'Drag to pan • Mouse wheel to zoom'
-              : 'Click or scroll to zoom to high resolution'
+            errorMessage
+              ? undefined
+              : zoomPct > 100
+                ? 'Drag to pan • Mouse wheel to zoom'
+                : 'Click or scroll to zoom to high resolution'
           }
         >
-          <img
-            src={src}
-            alt={pane.label}
-            draggable={false}
-            onLoad={() => setIsLoading(false)}
-            onError={() => setIsLoading(false)}
-            style={
-              zoomPct === 100
-                ? styles.imgFit
-                : {
-                    width: `${zoomPct}%`,
-                    height: 'auto',
-                    maxWidth: 'none',
-                    maxHeight: 'none',
-                    display: 'block',
-                    userSelect: 'none',
-                  }
-            }
-          />
+          {errorMessage ? (
+            <div style={errorFallbackStyles.container}>
+              <span style={errorFallbackStyles.message}>{errorMessage}</span>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  handleRetryPane(paneKey);
+                }}
+                style={errorFallbackStyles.retryBtn}
+              >
+                Retry
+              </button>
+            </div>
+          ) : (
+            <img
+              src={src}
+              alt={pane.label}
+              draggable={false}
+              onLoad={() => {
+                setIsLoading(false);
+                setErrorMessage(null);
+              }}
+              onError={() => {
+                setIsLoading(false);
+                setErrorMessage(`Could not load image for ${pane.label}.`);
+              }}
+              style={
+                zoomPct === 100
+                  ? styles.imgFit
+                  : {
+                      width: `${zoomPct}%`,
+                      height: 'auto',
+                      maxWidth: 'none',
+                      maxHeight: 'none',
+                      display: 'block',
+                      userSelect: 'none',
+                    }
+              }
+            />
+          )}
         </div>
       </div>
     );
@@ -319,7 +454,12 @@ export const HighResProofViewerModal: React.FC<HighResProofViewerModalProps> = (
       aria-modal="true"
       aria-label="High-Resolution CAD Comparison Viewer"
     >
-      <div style={styles.modalCard} onClick={(e) => e.stopPropagation()}>
+      <div
+        ref={modalCardRef}
+        tabIndex={-1}
+        style={styles.modalCard}
+        onClick={(e) => e.stopPropagation()}
+      >
         <div style={styles.topBar}>
           <div style={styles.titleBlock}>
             <strong style={styles.titleText}>{title}</strong>
@@ -422,7 +562,7 @@ export const HighResProofViewerModal: React.FC<HighResProofViewerModalProps> = (
                   ...(useAltSource ? styles.toolBtnActive : {}),
                 }}
               >
-                {useAltSource ? 'Show Redline Crops' : 'Full Hi-Res Sheets'}
+                {useAltSource ? `Show ${primaryLabel}` : `Show ${altLabel}`}
               </button>
             )}
 
@@ -477,14 +617,30 @@ export const HighResProofViewerModal: React.FC<HighResProofViewerModalProps> = (
           {(viewMode === 'split' || viewMode === 'left') &&
             leftPane &&
             activeLeftSrc &&
-            renderPane('left', leftPane, activeLeftSrc, loadingLeft, setLoadingLeft)}
+            renderPane(
+              'left',
+              leftPane,
+              activeLeftSrc,
+              loadingLeft,
+              setLoadingLeft,
+              errorLeft,
+              setErrorLeft
+            )}
 
           {(viewMode === 'split' || viewMode === 'right') &&
             rightPane &&
             activeRightSrc &&
-            renderPane('right', rightPane, activeRightSrc, loadingRight, setLoadingRight)}
+            renderPane(
+              'right',
+              rightPane,
+              activeRightSrc,
+              loadingRight,
+              setLoadingRight,
+              errorRight,
+              setErrorRight
+            )}
 
-          {viewMode === 'overlay' && overlayPane && (
+          {viewMode === 'overlay' && overlayPane && activeOverlaySrc && (
             <div style={styles.paneShell}>
               <div style={styles.paneHeader}>
                 <span style={styles.paneLabel}>{overlayPane.label}</span>
@@ -538,24 +694,22 @@ export const HighResProofViewerModal: React.FC<HighResProofViewerModalProps> = (
                   }
                 >
                   {errorOverlay ? (
-                    <div
-                      style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        height: '100%',
-                        color: '#FCA5A5',
-                        fontSize: '13px',
-                        fontWeight: 600,
-                        padding: '24px',
-                        textAlign: 'center',
-                      }}
-                    >
-                      {errorOverlay}
+                    <div style={errorFallbackStyles.container}>
+                      <span style={errorFallbackStyles.message}>{errorOverlay}</span>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleRetryPane('overlay');
+                        }}
+                        style={errorFallbackStyles.retryBtn}
+                      >
+                        Retry
+                      </button>
                     </div>
                   ) : (
                     <img
-                      src={overlayPane.src}
+                      src={activeOverlaySrc}
                       alt={overlayPane.label}
                       draggable={false}
                       onLoad={() => {
@@ -592,4 +746,34 @@ export const HighResProofViewerModal: React.FC<HighResProofViewerModalProps> = (
       </div>
     </div>
   );
+};
+
+const errorFallbackStyles: Record<string, React.CSSProperties> = {
+  container: {
+    display: 'flex',
+    flexDirection: 'column',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: '12px',
+    height: '100%',
+    minHeight: '200px',
+    color: '#FCA5A5',
+    fontSize: '13px',
+    fontWeight: 600,
+    padding: '24px',
+    textAlign: 'center',
+  },
+  message: {
+    maxWidth: '420px',
+  },
+  retryBtn: {
+    padding: '6px 14px',
+    borderRadius: '6px',
+    border: '1px solid #94A3B8',
+    backgroundColor: '#1E293B',
+    color: '#F8FAFC',
+    fontSize: '12px',
+    fontWeight: 600,
+    cursor: 'pointer',
+  },
 };

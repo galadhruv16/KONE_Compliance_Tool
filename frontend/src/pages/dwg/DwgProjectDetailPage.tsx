@@ -75,16 +75,26 @@ export const DwgProjectDetailPage: React.FC<DwgProjectDetailPageProps> = ({
     discoverAndProposeMapping,
     saveMapping,
     analyzeProject,
+    clearTransientErrors,
     signOffFinding,
     verifyTableRow,
   } = useDwgProjectWorkspace(projectId);
 
-  const navigateStep = (
+  const rerunRequested = new URLSearchParams(search).get('rerun') === '1';
+
+  const handleNavigateStep = (
     nextStep: DwgProjectStep,
     opts?: { replace?: boolean; search?: string }
   ) => {
+    clearTransientErrors();
     onNavigateStep?.(nextStep, opts);
   };
+
+  useEffect(() => {
+    if (step === 'processing' && rerunRequested) {
+      clearTransientErrors();
+    }
+  }, [step, rerunRequested, clearTransientErrors]);
 
   useEffect(() => {
     if (!project || step !== null || !onNavigateStep) return;
@@ -147,7 +157,6 @@ export const DwgProjectDetailPage: React.FC<DwgProjectDetailPageProps> = ({
   const hasLockedMapping = Boolean(mapping?.locked);
   const hasResults = Boolean(results);
   const activeStep: DwgProjectStep = step ?? resolveDefaultDwgStepForProject(project);
-  const rerunRequested = new URLSearchParams(search).get('rerun') === '1';
 
   const previewTitle = previewModal
     ? `${previewModal.slotKey === 'sl' ? 'Supply-Line' : 'Customer-Approved'} — Page ${previewModal.pageNumber}`
@@ -185,10 +194,10 @@ export const DwgProjectDetailPage: React.FC<DwgProjectDetailPageProps> = ({
             hasResults={hasResults}
             onBackToWorkspaces={onBackToWorkspaces}
             onSwitchMode={onSwitchMode}
-            onNavigateStep={navigateStep}
+            onNavigateStep={handleNavigateStep}
             onCreatedOrSaved={(updated) => {
               handleProjectRosterUpdated(updated);
-              navigateStep('upload');
+              handleNavigateStep('upload');
             }}
           />
         );
@@ -213,10 +222,10 @@ export const DwgProjectDetailPage: React.FC<DwgProjectDetailPageProps> = ({
             }
             onCheckGSheets={() => {
               void scanGSheets().then((updated) => {
-                if (updated) navigateStep('roster');
+                if (updated) handleNavigateStep('roster');
               });
             }}
-            onNavigateStep={navigateStep}
+            onNavigateStep={handleNavigateStep}
             onBackToWorkspaces={onBackToWorkspaces}
             onSwitchMode={onSwitchMode}
           />
@@ -236,16 +245,16 @@ export const DwgProjectDetailPage: React.FC<DwgProjectDetailPageProps> = ({
             onScanGSheets={() => void scanGSheets()}
             onConfirmRoster={async (decisions) => {
               const res = await confirmRoster(decisions);
-              if (res) navigateStep('mapping');
+              if (res) handleNavigateStep('mapping');
               return res;
             }}
             onSkipToLegacyDiscovery={() => {
               void discoverAndProposeMapping().then((res) => {
-                if (res) navigateStep('mapping');
+                if (res) handleNavigateStep('mapping');
               });
             }}
             onPreviewPage={(slotKey, pageNumber) => setPreviewModal({ slotKey, pageNumber })}
-            onNavigateStep={navigateStep}
+            onNavigateStep={handleNavigateStep}
             onBackToWorkspaces={onBackToWorkspaces}
             onSwitchMode={onSwitchMode}
           />
@@ -265,7 +274,7 @@ export const DwgProjectDetailPage: React.FC<DwgProjectDetailPageProps> = ({
             onPropose={() => void discoverAndProposeMapping()}
             onDiscoverAndPropose={() => void discoverAndProposeMapping()}
             onSaveMapping={saveMapping}
-            onNavigateStep={navigateStep}
+            onNavigateStep={handleNavigateStep}
             onBackToWorkspaces={onBackToWorkspaces}
             onSwitchMode={onSwitchMode}
           />
@@ -280,7 +289,7 @@ export const DwgProjectDetailPage: React.FC<DwgProjectDetailPageProps> = ({
             isAnalyzing={isAnalyzing}
             analyzeError={analyzeError}
             onRunAnalyze={analyzeProject}
-            onNavigateStep={navigateStep}
+            onNavigateStep={handleNavigateStep}
             onBackToWorkspaces={onBackToWorkspaces}
             onSwitchMode={onSwitchMode}
           />
@@ -296,10 +305,10 @@ export const DwgProjectDetailPage: React.FC<DwgProjectDetailPageProps> = ({
             hasLockedMapping={hasLockedMapping}
             isComparing={isAnalyzing}
             actionError={actionError}
-            onReRunCompare={() => void analyzeProject()}
+            onReRunCompare={() => handleNavigateStep('processing', { search: '?rerun=1' })}
             onSignOff={signOffFinding}
             onVerifyTableRow={verifyTableRow}
-            onNavigateStep={navigateStep}
+            onNavigateStep={handleNavigateStep}
             onBackToWorkspaces={onBackToWorkspaces}
             onSwitchMode={onSwitchMode}
           />

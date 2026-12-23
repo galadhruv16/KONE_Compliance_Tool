@@ -308,11 +308,21 @@ export function createDwgWorkspacesController(
         }
 
         const uploadedSlots: DwgSlot[] = [];
-        for (const [slot, files] of [
-          ['slDwg', slFiles],
-          ['approvedDwg', approvedFiles],
-        ] as const) {
-          if (files.length === 0) continue;
+        const uploadingBoth = slFiles.length > 0 && approvedFiles.length > 0;
+        const slotEntries = (
+          [
+            ['slDwg', slFiles],
+            ['approvedDwg', approvedFiles],
+          ] as const
+        ).filter(([, files]) => files.length > 0);
+
+        for (let i = 0; i < slotEntries.length; i += 1) {
+          const [slot, files] = slotEntries[i]!;
+          const progressRange = uploadingBoth
+            ? i === 0
+              ? { startPercent: 5, endPercent: 48, manageStart: true, manageComplete: false }
+              : { startPercent: 50, endPercent: 95, manageStart: false, manageComplete: true }
+            : undefined;
           const uploadKind = files.some((f) => f.originalname.toLowerCase().endsWith('.zip'))
             ? 'ZIP'
             : 'MULTI_FILE';
@@ -322,7 +332,8 @@ export function createDwgWorkspacesController(
             files.map((f) => ({ tempPath: f.path, originalName: f.originalname })),
             uploadKind,
             buildSourceLabel(files),
-            ingestWorker
+            ingestWorker,
+            progressRange
           );
           uploadedSlots.push(slot);
         }
@@ -525,6 +536,10 @@ export function createDwgWorkspacesController(
           throw new ProjectNotFoundError();
         }
 
+        if (req.destroyed || res.destroyed || res.writableEnded) {
+          return;
+        }
+
         res.setHeader('Content-Type', 'text/event-stream');
         res.setHeader('Cache-Control', 'no-cache, no-transform');
         res.setHeader('Connection', 'keep-alive');
@@ -533,21 +548,31 @@ export function createDwgWorkspacesController(
 
         let closed = false;
         let heartbeat: NodeJS.Timeout | null = null;
-        let unsubscribe: () => void = () => undefined;
+        let unsubscribe: (() => void) | null = null;
 
         const cleanup = () => {
-          if (closed) return;
           closed = true;
           if (heartbeat) {
             clearInterval(heartbeat);
             heartbeat = null;
           }
-          try {
-            unsubscribe();
-          } catch {
-            // Ensure teardown stays idempotent even if unsubscribe throws
+          if (unsubscribe) {
+            const unsub = unsubscribe;
+            unsubscribe = null;
+            try {
+              unsub();
+            } catch {
+              // Ensure teardown stays idempotent even if unsubscribe throws
+            }
           }
+          req.removeListener?.('close', cleanup);
+          res.removeListener?.('close', cleanup);
+          res.removeListener?.('error', cleanup);
         };
+
+        req.on('close', cleanup);
+        res.on('close', cleanup);
+        res.on('error', cleanup);
 
         const sendEvent = (evt: unknown) => {
           if (closed || res.writableEnded || res.destroyed) return;
@@ -559,7 +584,16 @@ export function createDwgWorkspacesController(
         };
 
         sendEvent(store.getProgress(projectId));
+        if (closed || res.writableEnded || res.destroyed) {
+          cleanup();
+          return;
+        }
+
         unsubscribe = store.subscribeProgress(projectId, sendEvent);
+        if (closed || res.writableEnded || res.destroyed) {
+          cleanup();
+          return;
+        }
 
         heartbeat = setInterval(() => {
           if (closed || res.writableEnded || res.destroyed) {
@@ -573,10 +607,6 @@ export function createDwgWorkspacesController(
           }
         }, 15_000);
         heartbeat.unref();
-
-        req.on('close', cleanup);
-        res.on('close', cleanup);
-        res.on('error', cleanup);
       } catch (err) {
         if (handleDwgWorkspaceError(err, req, res)) return;
         next(err);

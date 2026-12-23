@@ -5,6 +5,7 @@ interface AppHeaderProps {
   subtitle: string;
   onSwitchMode?: () => void;
   rightContent?: React.ReactNode;
+  disabled?: boolean;
 }
 
 export const AppHeader: React.FC<AppHeaderProps> = ({
@@ -12,6 +13,7 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
   subtitle,
   onSwitchMode,
   rightContent,
+  disabled = false,
 }) => {
   return (
     <header style={styles.header}>
@@ -20,9 +22,14 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
           {onSwitchMode ? (
             <button
               type="button"
-              onClick={onSwitchMode}
+              disabled={disabled}
+              onClick={disabled ? undefined : onSwitchMode}
               title="Back to workflow selection"
-              style={styles.logoBtn}
+              style={{
+                ...styles.logoBtn,
+                opacity: disabled ? 0.55 : 1,
+                cursor: disabled ? 'not-allowed' : 'pointer',
+              }}
             >
               <img src="/assets/kone-logo.png" alt="KONE" style={styles.logo} />
             </button>
@@ -41,8 +48,13 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
           {onSwitchMode && (
             <button
               type="button"
-              onClick={onSwitchMode}
-              style={styles.switchModeBtn}
+              disabled={disabled}
+              onClick={disabled ? undefined : onSwitchMode}
+              style={{
+                ...styles.switchModeBtn,
+                opacity: disabled ? 0.55 : 1,
+                cursor: disabled ? 'not-allowed' : 'pointer',
+              }}
             >
               <svg
                 width="14"

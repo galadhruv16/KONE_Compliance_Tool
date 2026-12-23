@@ -9,6 +9,7 @@ export interface Ms2VerdictBannerProps {
   downloadingFormat: 'xlsx' | 'csv' | null;
   exportError: string | null;
   isRunningCompare: boolean;
+  isCadMode?: boolean;
   onExport: (format: 'xlsx' | 'csv') => void;
   onDismissExportError: () => void;
   onReRunCompare: () => void;
@@ -62,6 +63,7 @@ export const Ms2VerdictBanner: React.FC<Ms2VerdictBannerProps> = ({
   downloadingFormat,
   exportError,
   isRunningCompare,
+  isCadMode = false,
   onExport,
   onDismissExportError,
   onReRunCompare,
@@ -161,7 +163,9 @@ export const Ms2VerdictBanner: React.FC<Ms2VerdictBannerProps> = ({
           <strong style={styles.kpiValue}>{results.hydratedElevators.length}</strong>
         </div>
         <div style={styles.kpiCard}>
-          <span style={styles.kpiLabel}>Skipped Admin Pages</span>
+          <span style={styles.kpiLabel}>
+            {isCadMode ? 'Skipped Sheets' : 'Skipped Admin Pages'}
+          </span>
           <strong style={styles.kpiValue}>{skippedAdminCount}</strong>
         </div>
       </div>

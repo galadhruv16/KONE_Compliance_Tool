@@ -1,11 +1,15 @@
+import { EventEmitter } from 'node:events';
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import type { NextFunction, Request, Response } from 'express';
 import request from 'supertest';
 import { createApp } from '../src/app.js';
+import { createDwgWorkspacesController } from '../src/controllers/dwgWorkspaces.controller.js';
+import { createExtractionRedlineHandlers } from '../src/controllers/gads/extractionRedlines.handlers.js';
 import { GadWorkspaceStore } from '../src/services/gads/workspace.store.js';
 import { DwgWorkspaceStore } from '../src/services/dwg/dwgWorkspace.store.js';
 import { PdfValidationError } from '../src/services/gads/pdfInventory.service.js';
@@ -984,6 +988,144 @@ describe('DWG Workspaces REST API (/api/v1/dwg-gads)', () => {
         .catch(() => false);
       assert.equal(resurrected, false);
     } finally {
+      await fs.rm(tempDwgDir, { recursive: true, force: true });
+    }
+  });
+
+  it('FIX-06: SSE streamProgress leaks zero listeners or timers on initial write throw (both routers) and dual-slot upload never emits premature COMPLETED (REV-012, REV-027)', async () => {
+    const tempGadDir = await fs.mkdtemp(path.join(os.tmpdir(), 'kone-api-gad-fix06-'));
+    const tempDwgDir = await fs.mkdtemp(path.join(os.tmpdir(), 'kone-api-dwg-fix06-'));
+    const gadStore = new GadWorkspaceStore(tempGadDir);
+    const dwgStore = new DwgWorkspaceStore(tempDwgDir);
+    const noops = makeNoopDwgWorkers();
+
+    try {
+      // 1. REV-012: DWG streamProgress cleanup on first write throw
+      const dwgProj = await dwgStore.createProject({ projectName: 'SSE Leak DWG' });
+      const dwgController = createDwgWorkspacesController(
+        dwgStore,
+        noops.ingestWorker,
+        noops.discoveryWorker,
+        noops.extractionWorker,
+        noops.overlayWorker,
+        noops.renderWorker
+      );
+
+      const makeMockReqRes = (projectId: string) => {
+        const req = Object.assign(new EventEmitter(), {
+          params: { projectId },
+          destroyed: false,
+        });
+        const res = Object.assign(new EventEmitter(), {
+          destroyed: false,
+          writableEnded: false,
+          setHeader() {
+            return this;
+          },
+          flushHeaders() {},
+          write() {
+            throw new Error('broken pipe');
+          },
+        });
+        return { req, res };
+      };
+
+      const dwgMocks = makeMockReqRes(dwgProj.projectId);
+      let dwgNextErr: unknown = null;
+      await dwgController.streamProgress(
+        dwgMocks.req as unknown as Request,
+        dwgMocks.res as unknown as Response,
+        ((err?: unknown) => {
+          dwgNextErr = err;
+        }) as NextFunction
+      );
+      assert.equal(dwgNextErr, null);
+      assert.equal(dwgMocks.req.listenerCount('close'), 0);
+      assert.equal(dwgMocks.res.listenerCount('close'), 0);
+      assert.equal(dwgMocks.res.listenerCount('error'), 0);
+
+      // 2. REV-012: GAD streamProgress cleanup on first write throw
+      const gadProj = await gadStore.createProject({ projectName: 'SSE Leak GAD' });
+      const gadHandlers = createExtractionRedlineHandlers(
+        gadStore,
+        {} as never,
+        {} as never,
+        {} as never
+      );
+      const gadMocks = makeMockReqRes(gadProj.projectId);
+      let gadNextErr: unknown = null;
+      await gadHandlers.streamProgress(
+        gadMocks.req as unknown as Request,
+        gadMocks.res as unknown as Response,
+        ((err?: unknown) => {
+          gadNextErr = err;
+        }) as NextFunction
+      );
+      assert.equal(gadNextErr, null);
+      assert.equal(gadMocks.req.listenerCount('close'), 0);
+      assert.equal(gadMocks.res.listenerCount('close'), 0);
+      assert.equal(gadMocks.res.listenerCount('error'), 0);
+
+      // 3. REV-027: dual-slot POST /files emits monotonic progress without premature COMPLETED
+      const dualProj = await dwgStore.createProject({ projectName: 'Dual Slot Progress' });
+      const events: Array<{ status: string; percent: number }> = [];
+      const unsub = dwgStore.subscribeProgress(dualProj.projectId, (evt) => {
+        events.push({ status: evt.status, percent: evt.percent });
+      });
+      const dualIngest: DwgIngestWorker = {
+        async ingestSlot(input, onProgress) {
+          onProgress?.({
+            phase: 'CONVERT',
+            current: 1,
+            total: 2,
+            message: 'Halfway',
+          });
+          await fs.writeFile(path.join(input.outDxfDir, 'sheet_0001.dxf'), 'DXF', 'utf8');
+          await fs.writeFile(path.join(input.outThumbsDir, 'page_0001.png'), MIN_PNG);
+          onProgress?.({
+            phase: 'CONVERT',
+            current: 2,
+            total: 2,
+            message: 'Done slot',
+          });
+          return {
+            uploadKind: 'MULTI_FILE',
+            totalFilesReceived: 1,
+            activeSheetCount: 1,
+            ignoredFiles: [],
+            sheets: [makeSheet(1, `${input.slot}.dxf`)],
+          };
+        },
+      };
+      const app = createApp({
+        gadWorkspaceStore: gadStore,
+        dwgWorkspaceStore: dwgStore,
+        dwgIngestWorker: dualIngest,
+        dwgDiscoveryWorker: noops.discoveryWorker,
+        dwgExtractionWorker: noops.extractionWorker,
+        dwgOverlayWorker: noops.overlayWorker,
+        dwgRenderWorker: noops.renderWorker,
+      });
+
+      const dxfBuf = Buffer.from('0\nSECTION\n2\nHEADER\n0\nENDSEC\n0\nEOF\n', 'utf8');
+      await request(app)
+        .post(`/api/v1/dwg-gads/projects/${dualProj.projectId}/files`)
+        .attach('slFiles', dxfBuf, 'sl.dxf')
+        .attach('approvedFiles', dxfBuf, 'app.dxf')
+        .expect(200);
+      unsub();
+
+      const completedEvents = events.filter((e) => e.status === 'COMPLETED');
+      assert.equal(completedEvents.length, 1);
+      assert.equal(events[events.length - 1]!.status, 'COMPLETED');
+      for (let i = 1; i < events.length; i += 1) {
+        assert.ok(
+          events[i]!.percent >= events[i - 1]!.percent,
+          `Expected monotonic progress, got ${events[i - 1]!.percent} -> ${events[i]!.percent}`
+        );
+      }
+    } finally {
+      await fs.rm(tempGadDir, { recursive: true, force: true });
       await fs.rm(tempDwgDir, { recursive: true, force: true });
     }
   });

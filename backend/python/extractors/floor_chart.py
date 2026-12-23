@@ -260,8 +260,8 @@ def verify_floor_chart_outliers(
     def _is_top_blank_stop(i: int, st: Dict[str, Any]) -> bool:
         if st.get("floorDistanceMm") is not None:
             return False
-        if max_floor_no is not None and st.get("floorNo") == max_floor_no:
-            return True
+        if max_floor_no is not None:
+            return st.get("floorNo") == max_floor_no
         return i == 0
 
     typical_vals = sorted(

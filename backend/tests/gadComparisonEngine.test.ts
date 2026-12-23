@@ -6,7 +6,11 @@ import { after, describe, it } from 'node:test';
 import request from 'supertest';
 import { createApp } from '../src/app.js';
 import { buildFloorDiffForLift } from '../src/services/gads/comparison/floorChartDiff.js';
-import { collectHierarchicalStructuralDimsForLift } from '../src/services/gads/comparison/specDiff.js';
+import {
+  collectGCoreSpecMapForLift,
+  collectHierarchicalStructuralDimsForLift,
+  collectSpecMapForLift,
+} from '../src/services/gads/comparison/specDiff.js';
 import {
   areSpecValuesEquivalent,
   areUnitsCompatible,
@@ -4031,5 +4035,606 @@ describe('GAD-F9 Comparison REST API (/api/v1/gads/projects/:id/compare)', () =>
     assert.ok(f1 && f1.classification === 'SUPPLY_LINE_IMPACT', JSON.stringify(f1));
     assert.ok(f1.rationale.includes('Interfloor height 3050 mm → 3200 mm'), f1.rationale);
     assert.ok(f1.rationale.includes('Side A OCR unverified'), f1.rationale);
+  });
+
+  it('REV-008: prevents cross-section travel mis-linking and never links MATCH rows', () => {
+    const baseMapping: GadProjectMapping = {
+      version: 1,
+      locked: true,
+      generatedAt: '2026-12-23T00:00:00.000Z',
+      lockedAt: '2026-12-23T00:01:00.000Z',
+      elevators: [
+        {
+          elevatorId: 'L1',
+          inSl: true,
+          inApproved: true,
+          status: 'MATCHED',
+          similarToElevatorId: null,
+          notes: '',
+        },
+      ],
+      sheetPairs: [
+        {
+          pairId: 'p-g1',
+          pairKind: 'EXACT_MATCH',
+          sheetCategory: 'G_SHEET',
+          label: 'G-1',
+          slPageNumbers: [1],
+          approvedPageNumbers: [1],
+          coveredElevators: ['L1'],
+          resolutionStatus: 'CONFIRMED',
+          notes: '',
+        },
+        {
+          pairId: 'p-i1',
+          pairKind: 'EXACT_MATCH',
+          sheetCategory: 'I_SHEET',
+          label: 'I-1',
+          slPageNumbers: [2],
+          approvedPageNumbers: [2],
+          coveredElevators: ['L1'],
+          resolutionStatus: 'CONFIRMED',
+          notes: '',
+        },
+      ],
+    };
+
+    // Case A: G_SHEET travel mismatch + STRUCTURAL_DIM G-sheet fallback (VERIFY) -> STRUCTURAL_DIM has linkedFindingId === null
+    const resA = runDeterministicComparison({
+      mapping: baseMapping,
+      extraction: {
+        version: 1,
+        mappingVersion: 1,
+        extractedAt: '2026-12-23T00:02:00.000Z',
+        slPages: [
+          {
+            slot: 'slPdf',
+            pageNumber: 1,
+            sheetCategory: 'G_SHEET',
+            sheetCode: 'G-1',
+            extractionMethod: 'NATIVE_TEXT',
+            specParams: [
+              {
+                parameterName: 'Travel',
+                canonicalKey: 'travel',
+                elevatorScope: ['L1'],
+                rawValue: '30000 mm',
+                numericValue: 30000,
+                unit: 'mm',
+                sourcePage: 1,
+                sourceRegion: 'SPEC_TABLE',
+                extractionMethod: 'NATIVE_TEXT',
+                confidence: 0.98,
+              },
+            ],
+            dimensionCallouts: [],
+            floorCharts: [],
+            digitalAnnotations: [],
+            warnings: [],
+          },
+        ],
+        approvedPages: [
+          {
+            slot: 'approvedPdf',
+            pageNumber: 1,
+            sheetCategory: 'G_SHEET',
+            sheetCode: 'G-1',
+            extractionMethod: 'NATIVE_TEXT',
+            specParams: [
+              {
+                parameterName: 'Travel',
+                canonicalKey: 'travel',
+                elevatorScope: ['L1'],
+                rawValue: '32000 mm',
+                numericValue: 32000,
+                unit: 'mm',
+                sourcePage: 1,
+                sourceRegion: 'SPEC_TABLE',
+                extractionMethod: 'NATIVE_TEXT',
+                confidence: 0.98,
+              },
+            ],
+            dimensionCallouts: [],
+            floorCharts: [],
+            digitalAnnotations: [],
+            warnings: [],
+          },
+        ],
+        summary: {
+          extractedAt: '2026-12-23T00:02:00.000Z',
+          mappingVersion: 1,
+          slPagesExtracted: 1,
+          approvedPagesExtracted: 1,
+          specParamCount: 2,
+          dimensionCalloutCount: 0,
+          floorChartCount: 0,
+          digitalAnnotationCount: 0,
+        },
+      },
+      redlines: null,
+      slDiscovery: [makeDiscoveryPage(1, 'G_SHEET', { sheetCode: 'G-1', elevatorIds: ['L1'] })],
+      approvedDiscovery: [makeDiscoveryPage(1, 'G_SHEET', { sheetCode: 'G-1', elevatorIds: ['L1'] })],
+    });
+    const rowsA = resA.elevatorTables?.[0]?.rows ?? [];
+    const gRowA = rowsA.find((r) => r.section === 'G_SHEET_CORE' && r.parameterKey === 'travel');
+    const structRowA = rowsA.find((r) => r.section === 'STRUCTURAL_DIM' && r.parameterKey === 'travel');
+    assert.ok(gRowA?.linkedFindingId, 'G_SHEET mismatch row should link to its G_SHEET finding');
+    assert.strictEqual(structRowA?.status, 'VERIFY');
+    assert.strictEqual(structRowA?.linkedFindingId, null);
+
+    // Case B: G_SHEET travel MATCH + I_SHEET travel mismatch -> G_SHEET MATCH row has linkedFindingId === null
+    const resB = runDeterministicComparison({
+      mapping: baseMapping,
+      extraction: {
+        version: 1,
+        mappingVersion: 1,
+        extractedAt: '2026-12-23T00:02:00.000Z',
+        slPages: [
+          {
+            slot: 'slPdf',
+            pageNumber: 1,
+            sheetCategory: 'G_SHEET',
+            sheetCode: 'G-1',
+            extractionMethod: 'NATIVE_TEXT',
+            specParams: [
+              {
+                parameterName: 'Travel',
+                canonicalKey: 'travel',
+                elevatorScope: ['L1'],
+                rawValue: '30000 mm',
+                numericValue: 30000,
+                unit: 'mm',
+                sourcePage: 1,
+                sourceRegion: 'SPEC_TABLE',
+                extractionMethod: 'NATIVE_TEXT',
+                confidence: 0.98,
+              },
+            ],
+            dimensionCallouts: [],
+            floorCharts: [],
+            digitalAnnotations: [],
+            warnings: [],
+          },
+          {
+            slot: 'slPdf',
+            pageNumber: 2,
+            sheetCategory: 'I_SHEET',
+            sheetCode: 'I-1',
+            extractionMethod: 'NATIVE_TEXT',
+            specParams: [],
+            dimensionCallouts: [
+              {
+                parameterName: 'Travel',
+                canonicalKey: 'travel',
+                elevatorScope: ['L1'],
+                rawValue: '30000 mm',
+                numericValue: 30000,
+                unit: 'mm',
+                sourcePage: 2,
+                sourceRegion: 'DIMENSION_CALLOUT',
+                extractionMethod: 'NATIVE_TEXT',
+                confidence: 0.98,
+              },
+            ],
+            floorCharts: [],
+            digitalAnnotations: [],
+            warnings: [],
+          },
+        ],
+        approvedPages: [
+          {
+            slot: 'approvedPdf',
+            pageNumber: 1,
+            sheetCategory: 'G_SHEET',
+            sheetCode: 'G-1',
+            extractionMethod: 'NATIVE_TEXT',
+            specParams: [
+              {
+                parameterName: 'Travel',
+                canonicalKey: 'travel',
+                elevatorScope: ['L1'],
+                rawValue: '30000 mm',
+                numericValue: 30000,
+                unit: 'mm',
+                sourcePage: 1,
+                sourceRegion: 'SPEC_TABLE',
+                extractionMethod: 'NATIVE_TEXT',
+                confidence: 0.98,
+              },
+            ],
+            dimensionCallouts: [],
+            floorCharts: [],
+            digitalAnnotations: [],
+            warnings: [],
+          },
+          {
+            slot: 'approvedPdf',
+            pageNumber: 2,
+            sheetCategory: 'I_SHEET',
+            sheetCode: 'I-1',
+            extractionMethod: 'NATIVE_TEXT',
+            specParams: [],
+            dimensionCallouts: [
+              {
+                parameterName: 'Travel',
+                canonicalKey: 'travel',
+                elevatorScope: ['L1'],
+                rawValue: '31500 mm',
+                numericValue: 31500,
+                unit: 'mm',
+                sourcePage: 2,
+                sourceRegion: 'DIMENSION_CALLOUT',
+                extractionMethod: 'NATIVE_TEXT',
+                confidence: 0.98,
+              },
+            ],
+            floorCharts: [],
+            digitalAnnotations: [],
+            warnings: [],
+          },
+        ],
+        summary: {
+          extractedAt: '2026-12-23T00:02:00.000Z',
+          mappingVersion: 1,
+          slPagesExtracted: 2,
+          approvedPagesExtracted: 2,
+          specParamCount: 2,
+          dimensionCalloutCount: 2,
+          floorChartCount: 0,
+          digitalAnnotationCount: 0,
+        },
+      },
+      redlines: null,
+      slDiscovery: [
+        makeDiscoveryPage(1, 'G_SHEET', { sheetCode: 'G-1', elevatorIds: ['L1'] }),
+        makeDiscoveryPage(2, 'I_SHEET', { sheetCode: 'I-1', elevatorIds: ['L1'] }),
+      ],
+      approvedDiscovery: [
+        makeDiscoveryPage(1, 'G_SHEET', { sheetCode: 'G-1', elevatorIds: ['L1'] }),
+        makeDiscoveryPage(2, 'I_SHEET', { sheetCode: 'I-1', elevatorIds: ['L1'] }),
+      ],
+    });
+    const rowsB = resB.elevatorTables?.[0]?.rows ?? [];
+    const gRowB = rowsB.find((r) => r.section === 'G_SHEET_CORE' && r.parameterKey === 'travel');
+    const structRowB = rowsB.find((r) => r.section === 'STRUCTURAL_DIM' && r.parameterKey === 'travel');
+    assert.strictEqual(gRowB?.status, 'MATCH');
+    assert.strictEqual(gRowB?.linkedFindingId, null);
+    assert.strictEqual(structRowB?.status, 'MISMATCH');
+    assert.ok(structRowB?.linkedFindingId, 'I_SHEET mismatch row should link to its I_SHEET finding');
+  });
+
+  it('REV-009: missing Floor Chart on either side emits 1 REQUIRES_ENGINEERING_REVIEW coverage finding and 0 SUPPLY_LINE_IMPACT findings', () => {
+    const tenStops = Array.from({ length: 10 }, (_, idx) => ({
+      floorNo: idx + 1,
+      floorMark: `F${idx + 1}`,
+      serviceSideA: 'X',
+      serviceSideC: 'N',
+      floorDistanceMm: 3000,
+      cumulativeLevelMm: idx * 3000,
+      landingDevices: [],
+    }));
+    const chart10 = {
+      scheduleId: 'fc-10',
+      elevatorIds: ['B-8'],
+      sourcePage: 5,
+      totalRows: 10,
+      travelSumMm: 30000,
+      hasSideAColumn: true,
+      hasSideCColumn: true,
+      signalizationSeries: null,
+      fixtureBindings: [],
+      extractionMethod: 'NATIVE_TEXT' as const,
+      confidence: 0.95,
+      stops: tenStops,
+    };
+
+    const slOnly = buildFloorDiffForLift('B-8', chart10, null);
+    assert.strictEqual(slOnly.matrix.rows.length, 10);
+    assert.strictEqual(slOnly.findings.length, 1);
+    assert.strictEqual(slOnly.findings[0]!.findingId, 'fc-missing-app-B-8');
+    assert.strictEqual(slOnly.findings[0]!.parameterKey, 'floor_chart_coverage');
+    assert.strictEqual(slOnly.findings[0]!.classification, 'REQUIRES_ENGINEERING_REVIEW');
+    assert.strictEqual(
+      slOnly.findings.filter((f) => f.classification === 'SUPPLY_LINE_IMPACT').length,
+      0
+    );
+
+    const appOnly = buildFloorDiffForLift('B-8', null, chart10);
+    assert.strictEqual(appOnly.matrix.rows.length, 10);
+    assert.strictEqual(appOnly.findings.length, 1);
+    assert.strictEqual(appOnly.findings[0]!.findingId, 'fc-missing-sl-B-8');
+    assert.strictEqual(appOnly.findings[0]!.parameterKey, 'floor_chart_coverage');
+    assert.strictEqual(appOnly.findings[0]!.classification, 'REQUIRES_ENGINEERING_REVIEW');
+    assert.strictEqual(appOnly.findings[0]!.slPageNumber, null);
+    assert.strictEqual(appOnly.findings[0]!.approvedPageNumber, 5);
+    assert.strictEqual(
+      appOnly.findings.filter((f) => f.classification === 'SUPPLY_LINE_IMPACT').length,
+      0
+    );
+  });
+
+  it('REV-024: flags duplicate floorNo collisions, null floorNo stops, and blank floorMark stops as floor_chart_stop_integrity', () => {
+    const base = {
+      scheduleId: 'fc-dup',
+      elevatorIds: ['L-INT'],
+      sourcePage: 4,
+      totalRows: 3,
+      travelSumMm: 6000,
+      hasSideAColumn: true,
+      hasSideCColumn: false,
+      signalizationSeries: null,
+      fixtureBindings: [],
+      extractionMethod: 'NATIVE_TEXT' as const,
+      confidence: 0.9,
+    };
+    const slChart = {
+      ...base,
+      stops: [
+        { floorNo: 13, floorMark: '12A', serviceSideA: 'X', serviceSideC: null, floorDistanceMm: 3000, cumulativeLevelMm: 3000, landingDevices: [] },
+        { floorNo: 13, floorMark: '12B', serviceSideA: 'X', serviceSideC: null, floorDistanceMm: 3000, cumulativeLevelMm: 6000, landingDevices: [] },
+        { floorNo: null, floorMark: '?', serviceSideA: 'X', serviceSideC: null, floorDistanceMm: null, cumulativeLevelMm: null, landingDevices: [] },
+      ],
+    };
+    const appChart = {
+      ...base,
+      scheduleId: 'fc-dup-app',
+      stops: [
+        { floorNo: 13, floorMark: '12A', serviceSideA: 'X', serviceSideC: null, floorDistanceMm: 3000, cumulativeLevelMm: 3000, landingDevices: [] },
+        { floorNo: 13, floorMark: '12B', serviceSideA: 'X', serviceSideC: null, floorDistanceMm: 3000, cumulativeLevelMm: 6000, landingDevices: [] },
+        { floorNo: 1, floorMark: 'G', serviceSideA: 'X', serviceSideC: null, floorDistanceMm: 3000, cumulativeLevelMm: 0, landingDevices: [] },
+      ],
+    };
+    const res = buildFloorDiffForLift('L-INT', slChart, appChart);
+    const integrity = res.findings.find((f) => f.parameterKey === 'floor_chart_stop_integrity');
+    assert.ok(integrity, JSON.stringify(res.findings));
+    assert.strictEqual(integrity.findingId, 'fc-integrity-L-INT');
+    assert.strictEqual(integrity.classification, 'REQUIRES_ENGINEERING_REVIEW');
+    assert.ok(integrity.rationale.includes('SL: 1 duplicate floorNo'), integrity.rationale);
+    assert.ok(integrity.rationale.includes('Approved: 1 duplicate floorNo'), integrity.rationale);
+    assert.ok(integrity.rationale.includes('SL: 1 null floorNo'), integrity.rationale);
+
+    // alignByFloorMark branch with blank floorMark
+    const slBlankMark = {
+      ...base,
+      totalRows: 2,
+      stops: [
+        { floorNo: 1, floorMark: 'G', serviceSideA: 'X', serviceSideC: null, floorDistanceMm: 3000, cumulativeLevelMm: 0, landingDevices: [] },
+        { floorNo: 2, floorMark: '   ', serviceSideA: 'X', serviceSideC: null, floorDistanceMm: 3000, cumulativeLevelMm: 3000, landingDevices: [] },
+      ],
+    };
+    const appBlankMark = {
+      ...base,
+      totalRows: 1,
+      stops: [
+        { floorNo: 1, floorMark: 'G', serviceSideA: 'X', serviceSideC: null, floorDistanceMm: 3000, cumulativeLevelMm: 0, landingDevices: [] },
+      ],
+    };
+    const blankRes = buildFloorDiffForLift('L-BLK', slBlankMark, appBlankMark);
+    const blankIntegrity = blankRes.findings.find((f) => f.parameterKey === 'floor_chart_stop_integrity');
+    assert.ok(blankIntegrity, JSON.stringify(blankRes.findings));
+    assert.ok(blankIntegrity.rationale.includes('SL: 1 blank floorMark'), blankIntegrity.rationale);
+  });
+
+  it('REV-010 & REV-025: markupCoverageDiff ignores stale pairKind and specDiff skips INTENTIONALLY_OMITTED pairs', () => {
+    const mapping: GadProjectMapping = {
+      version: 1,
+      locked: true,
+      generatedAt: '2026-12-23T00:00:00.000Z',
+      lockedAt: '2026-12-23T00:01:00.000Z',
+      elevators: [
+        {
+          elevatorId: 'L1',
+          inSl: true,
+          inApproved: true,
+          status: 'MATCHED',
+          similarToElevatorId: null,
+          notes: '',
+        },
+      ],
+      sheetPairs: [
+        {
+          pairId: 'stale-unmatched-sl',
+          pairKind: 'EXACT_MATCH',
+          sheetCategory: 'I_SHEET',
+          label: 'I-1',
+          slPageNumbers: [1],
+          approvedPageNumbers: [],
+          coveredElevators: ['L1'],
+          resolutionStatus: 'FLAGGED_MISSING',
+          notes: '',
+        },
+        {
+          pairId: 'stale-unmatched-app',
+          pairKind: 'EXACT_MATCH',
+          sheetCategory: 'I_SHEET',
+          label: 'I-2',
+          slPageNumbers: [],
+          approvedPageNumbers: [2],
+          coveredElevators: ['L1'],
+          resolutionStatus: 'CONFIRMED',
+          notes: '',
+        },
+        {
+          pairId: 'omitted-pair',
+          pairKind: 'EXACT_MATCH',
+          sheetCategory: 'G_SHEET',
+          label: 'G-OMIT',
+          slPageNumbers: [3],
+          approvedPageNumbers: [3],
+          coveredElevators: ['L1'],
+          resolutionStatus: 'INTENTIONALLY_OMITTED',
+          notes: 'Out of scope',
+        },
+      ],
+    };
+    const res = runDeterministicComparison({
+      mapping,
+      extraction: {
+        version: 1,
+        mappingVersion: 1,
+        extractedAt: '2026-12-23T00:02:00.000Z',
+        slPages: [
+          {
+            slot: 'slPdf',
+            pageNumber: 3,
+            sheetCategory: 'G_SHEET',
+            sheetCode: 'G-OMIT',
+            extractionMethod: 'NATIVE_TEXT',
+            specParams: [
+              {
+                parameterName: 'Rated load',
+                canonicalKey: 'rated_load',
+                elevatorScope: ['L1'],
+                rawValue: '1000 kg',
+                numericValue: 1000,
+                unit: 'kg',
+                sourcePage: 3,
+                sourceRegion: 'SPEC_TABLE',
+                extractionMethod: 'NATIVE_TEXT',
+                confidence: 0.95,
+              },
+            ],
+            dimensionCallouts: [],
+            floorCharts: [],
+            digitalAnnotations: [],
+            warnings: [],
+          },
+        ],
+        approvedPages: [
+          {
+            slot: 'approvedPdf',
+            pageNumber: 3,
+            sheetCategory: 'G_SHEET',
+            sheetCode: 'G-OMIT',
+            extractionMethod: 'NATIVE_TEXT',
+            specParams: [
+              {
+                parameterName: 'Rated load',
+                canonicalKey: 'rated_load',
+                elevatorScope: ['L1'],
+                rawValue: '2000 kg',
+                numericValue: 2000,
+                unit: 'kg',
+                sourcePage: 3,
+                sourceRegion: 'SPEC_TABLE',
+                extractionMethod: 'NATIVE_TEXT',
+                confidence: 0.95,
+              },
+            ],
+            dimensionCallouts: [],
+            floorCharts: [],
+            digitalAnnotations: [],
+            warnings: [],
+          },
+        ],
+        summary: {
+          extractedAt: '2026-12-23T00:02:00.000Z',
+          mappingVersion: 1,
+          slPagesExtracted: 1,
+          approvedPagesExtracted: 1,
+          specParamCount: 2,
+          dimensionCalloutCount: 0,
+          floorChartCount: 0,
+          digitalAnnotationCount: 0,
+        },
+      },
+      redlines: null,
+      slDiscovery: [],
+      approvedDiscovery: [],
+    });
+
+    assert.ok(res.findings.some((f) => f.parameterKey === 'unmatched_sl_sheet' && f.findingId === 'unmatched-stale-unmatched-sl'));
+    assert.ok(res.findings.some((f) => f.parameterKey === 'unmatched_approved_sheet' && f.findingId === 'unmatched-stale-unmatched-app'));
+    assert.strictEqual(
+      res.findings.filter((f) => f.layer === 'SPEC_DIMENSION_DIFF').length,
+      0
+    );
+  });
+
+  it('REV-035: narrower 1-lift spec entry on Page 1 is NOT overwritten by broader 4-lift group entry on Page 2', () => {
+    const pages = [
+      {
+        slot: 'slPdf' as const,
+        pageNumber: 1,
+        sheetCategory: 'G_SHEET' as const,
+        sheetCode: 'G-1',
+        extractionMethod: 'NATIVE_TEXT' as const,
+        specParams: [
+          {
+            parameterName: 'Rated load',
+            canonicalKey: 'rated_load',
+            elevatorScope: ['PE01'],
+            rawValue: '1000 kg',
+            numericValue: 1000,
+            unit: 'kg',
+            sourcePage: 1,
+            sourceRegion: 'SPEC_TABLE' as const,
+            extractionMethod: 'NATIVE_TEXT' as const,
+            confidence: 0.98,
+          },
+          {
+            parameterName: 'Item 5 Side wall',
+            canonicalKey: 'item_5_side_wall',
+            elevatorScope: ['PE01'],
+            rawValue: 'ST4 Brushed',
+            numericValue: null,
+            unit: null,
+            sourcePage: 1,
+            sourceRegion: 'SPEC_TABLE' as const,
+            extractionMethod: 'NATIVE_TEXT' as const,
+            confidence: 0.98,
+          },
+        ],
+        dimensionCallouts: [],
+        floorCharts: [],
+        digitalAnnotations: [],
+        warnings: [],
+      },
+      {
+        slot: 'slPdf' as const,
+        pageNumber: 2,
+        sheetCategory: 'G_SHEET' as const,
+        sheetCode: 'G-2',
+        extractionMethod: 'NATIVE_TEXT' as const,
+        specParams: [
+          {
+            parameterName: 'Rated load',
+            canonicalKey: 'rated_load',
+            elevatorScope: ['PE01', 'PE02', 'PE03', 'PE04'],
+            rawValue: '1600 kg',
+            numericValue: 1600,
+            unit: 'kg',
+            sourcePage: 2,
+            sourceRegion: 'SPEC_TABLE' as const,
+            extractionMethod: 'NATIVE_TEXT' as const,
+            confidence: 0.98,
+          },
+          {
+            parameterName: 'Item 5 Side wall',
+            canonicalKey: 'item_5_side_wall',
+            elevatorScope: ['PE01', 'PE02', 'PE03', 'PE04'],
+            rawValue: 'PP10 Painted',
+            numericValue: null,
+            unit: null,
+            sourcePage: 2,
+            sourceRegion: 'SPEC_TABLE' as const,
+            extractionMethod: 'NATIVE_TEXT' as const,
+            confidence: 0.98,
+          },
+        ],
+        dimensionCallouts: [],
+        floorCharts: [],
+        digitalAnnotations: [],
+        warnings: [],
+      },
+    ];
+
+    const gMap = collectGCoreSpecMapForLift(pages, 'PE01', null);
+    assert.strictEqual(gMap.get('rated_load')?.rawValue, '1000 kg');
+    assert.strictEqual(gMap.get('rated_load')?.sourcePage, 1);
+
+    const sMap = collectSpecMapForLift(pages, 'PE01', null);
+    assert.strictEqual(sMap.get('item_5_side_wall')?.rawValue, 'ST4 Brushed');
+    assert.strictEqual(sMap.get('item_5_side_wall')?.sourcePage, 1);
   });
 });

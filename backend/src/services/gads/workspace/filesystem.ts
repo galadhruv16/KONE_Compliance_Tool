@@ -120,7 +120,11 @@ export class WorkspaceFilesystem {
     }
   }
 
-  async clearDownstreamResultsOnly(projectDir: string): Promise<void> {
+  async clearDownstreamResultsOnly(
+    projectDir: string,
+    opts?: { createCropsDir?: boolean }
+  ): Promise<void> {
+    const createCropsDir = opts?.createCropsDir !== false;
     await Promise.all([
       fs.rm(this.getExtractionPath(projectDir), { force: true }),
       fs.rm(this.getRedlinesPath(projectDir), { force: true }),
@@ -129,15 +133,18 @@ export class WorkspaceFilesystem {
       fs.rm(path.join(projectDir, 'reports'), { recursive: true, force: true }),
     ]);
     await Promise.all([
-      fs.mkdir(path.join(projectDir, 'crops'), { recursive: true }),
+      ...(createCropsDir ? [fs.mkdir(path.join(projectDir, 'crops'), { recursive: true })] : []),
       fs.mkdir(path.join(projectDir, 'reports'), { recursive: true }),
     ]);
   }
 
-  async clearDownstreamMappingAndResults(projectDir: string): Promise<void> {
+  async clearDownstreamMappingAndResults(
+    projectDir: string,
+    opts?: { createCropsDir?: boolean }
+  ): Promise<void> {
     await Promise.all([
       fs.rm(this.getMappingPath(projectDir), { force: true }),
-      this.clearDownstreamResultsOnly(projectDir),
+      this.clearDownstreamResultsOnly(projectDir, opts),
     ]);
   }
 

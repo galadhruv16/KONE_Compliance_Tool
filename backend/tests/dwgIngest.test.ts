@@ -427,4 +427,198 @@ print(json.dumps(result))
       await fs.rm(workDir, { recursive: true, force: true });
     }
   });
+
+  it('rejects corrupt and encrypted ZIP archives with INVALID_ZIP_ARCHIVE', async () => {
+    const workDir = await fs.mkdtemp(path.join(os.tmpdir(), 'kone-dwg-ingest-badzip-'));
+    try {
+      const corruptZip = path.join(workDir, 'corrupt.zip');
+      await fs.writeFile(corruptZip, Buffer.from('not a real zip archive', 'utf8'));
+
+      const encryptedZip = path.join(workDir, 'encrypted.zip');
+      await execFileAsync(
+        pythonExe,
+        [
+          '-c',
+          `
+import sys, zipfile
+from pathlib import Path
+p = Path(sys.argv[1])
+with zipfile.ZipFile(p, "w", zipfile.ZIP_DEFLATED) as zf:
+    zf.writestr("secret.dxf", b"0\\nSECTION\\n2\\nHEADER\\n0\\nENDSEC\\n0\\nEOF\\n")
+# Set general purpose bit 0 (encrypted flag) in both local file header and central directory
+data = bytearray(p.read_bytes())
+data[6] |= 0x01
+cd_idx = data.index(b"PK\\x01\\x02")
+data[cd_idx + 8] |= 0x01
+p.write_bytes(bytes(data))
+`,
+          encryptedZip,
+        ],
+        { cwd: workDir, windowsHide: true }
+      );
+
+      for (const zipFile of [corruptZip, encryptedZip]) {
+        let exitCode = 0;
+        let stdout = '';
+        try {
+          await runIngestCli(workDir, {
+            slot: 'slDwg',
+            uploadedFiles: [{ tempPath: zipFile, originalName: path.basename(zipFile) }],
+            outFilesDir: path.join(workDir, 'files'),
+            outDxfDir: path.join(workDir, 'dxf'),
+            outThumbsDir: path.join(workDir, 'thumbs'),
+            renderThumbnails: false,
+          });
+        } catch (err) {
+          const e = err as { code?: number; stdout?: string };
+          exitCode = e.code ?? 1;
+          stdout = e.stdout ?? '';
+        }
+        assert.equal(exitCode, 1);
+        const parsed = JSON.parse(stdout.trim()) as IngestOutput;
+        assert.equal(parsed.ok, false);
+        assert.equal(parsed.code, 'INVALID_ZIP_ARCHIVE');
+      }
+    } finally {
+      await fs.rm(workDir, { recursive: true, force: true });
+    }
+  });
+
+  it('safely stages Windows reserved ZIP member names like CON.dxf and dedupes leading "Copy of "', async () => {
+    const workDir = await fs.mkdtemp(path.join(os.tmpdir(), 'kone-dwg-ingest-resv-'));
+    try {
+      const zipPath = path.join(workDir, 'reserved.zip');
+      await execFileAsync(
+        pythonExe,
+        [
+          '-c',
+          `
+import sys, zipfile
+from pathlib import Path
+p = Path(sys.argv[1])
+dxf = sys.argv[2].encode("utf-8")
+with zipfile.ZipFile(p, "w", zipfile.ZIP_DEFLATED) as zf:
+    zf.writestr("CON.dxf", dxf)
+    zf.writestr("T-100-G-1.dxf", dxf)
+    zf.writestr("Copy of T-100-G-1.dxf", dxf)
+`,
+          zipPath,
+          MINIMAL_DXF,
+        ],
+        { cwd: workDir, windowsHide: true }
+      );
+
+      const { stdout } = await runIngestCli(workDir, {
+        slot: 'slDwg',
+        uploadedFiles: [{ tempPath: zipPath, originalName: 'reserved.zip' }],
+        outFilesDir: path.join(workDir, 'files'),
+        outDxfDir: path.join(workDir, 'dxf'),
+        outThumbsDir: path.join(workDir, 'thumbs'),
+        renderThumbnails: false,
+      });
+      const parsed = JSON.parse(stdout.trim()) as IngestOutput;
+      assert.equal(parsed.ok, true);
+      assert.equal(parsed.sheets?.length, 3);
+      const conSheet = parsed.sheets!.find((s) => s.originalFilename === 'CON.dxf');
+      const origG1 = parsed.sheets!.find((s) => s.originalFilename === 'T-100-G-1.dxf');
+      const copyG1 = parsed.sheets!.find((s) => s.originalFilename === 'Copy of T-100-G-1.dxf');
+      assert.ok(conSheet);
+      assert.ok(origG1);
+      assert.ok(copyG1);
+      assert.equal(origG1.suspectedDuplicate, true);
+      assert.equal(copyG1.suspectedDuplicate, true);
+    } finally {
+      await fs.rm(workDir, { recursive: true, force: true });
+    }
+  });
+
+  it('exits with code 1 and NO_VALID_CAD_FILES when upload has no valid CAD drawings', async () => {
+    const workDir = await fs.mkdtemp(path.join(os.tmpdir(), 'kone-dwg-ingest-empty-'));
+    try {
+      const txtPath = path.join(workDir, 'readme.txt');
+      await fs.writeFile(txtPath, 'hello', 'utf8');
+      let exitCode = 0;
+      let stdout = '';
+      try {
+        await runIngestCli(workDir, {
+          slot: 'slDwg',
+          uploadedFiles: [{ tempPath: txtPath, originalName: 'readme.txt' }],
+          outFilesDir: path.join(workDir, 'files'),
+          outDxfDir: path.join(workDir, 'dxf'),
+          outThumbsDir: path.join(workDir, 'thumbs'),
+          renderThumbnails: false,
+        });
+      } catch (err) {
+        const e = err as { code?: number; stdout?: string };
+        exitCode = e.code ?? 1;
+        stdout = e.stdout ?? '';
+      }
+      assert.equal(exitCode, 1);
+      const parsed = JSON.parse(stdout.trim()) as IngestOutput;
+      assert.equal(parsed.ok, false);
+      assert.equal(parsed.code, 'NO_VALID_CAD_FILES');
+    } finally {
+      await fs.rm(workDir, { recursive: true, force: true });
+    }
+  });
+
+  it('preserves pass-1 ODA outputs when audit=True retry times out and ignores 0-byte DXFs', async () => {
+    const workDir = await fs.mkdtemp(path.join(os.tmpdir(), 'kone-dwg-oda-retry-'));
+    try {
+      const script = `
+import json, subprocess, sys
+from pathlib import Path
+sys.path.insert(0, ${JSON.stringify(PYTHON_DIR)})
+from dwg import converter
+
+work = Path(sys.argv[1])
+in_dir = work / "in"
+out_dir = work / "out"
+in_dir.mkdir()
+out_dir.mkdir()
+(in_dir / "good.dwg").write_bytes(b"AC1024good")
+(in_dir / "bad.dwg").write_bytes(b"AC1024bad")
+
+calls = []
+orig_find = converter.find_oda_converter
+orig_run = subprocess.run
+def fake_run(cmd, timeout=None, **kwargs):
+    is_audit = cmd[6] == "1"
+    calls.append({"audit": is_audit, "timeout": timeout})
+    if not is_audit:
+        (out_dir / "good.dxf").write_text("0\\nSECTION\\n2\\nEOF\\n", encoding="utf-8")
+        (out_dir / "bad.dxf").write_bytes(b"")  # 0-byte DXF must be ignored
+        return subprocess.CompletedProcess(cmd, 0)
+    raise subprocess.TimeoutExpired(cmd, timeout)
+
+converter.find_oda_converter = lambda: "fake_oda.exe"
+subprocess.run = fake_run
+try:
+    res = converter.convert_dwg_dir_to_dxf(in_dir, out_dir)
+finally:
+    converter.find_oda_converter = orig_find
+    subprocess.run = orig_run
+
+print(json.dumps({
+    "keys": sorted(res.keys()),
+    "calls": calls,
+}))
+`;
+      const { stdout } = await execFileAsync(pythonExe, ['-c', script, workDir], {
+        cwd: PYTHON_DIR,
+        windowsHide: true,
+      });
+      const parsed = JSON.parse(stdout.trim()) as {
+        keys: string[];
+        calls: Array<{ audit: boolean; timeout: number }>;
+      };
+      assert.deepEqual(parsed.keys, ['good.dwg']);
+      assert.deepEqual(parsed.calls, [
+        { audit: false, timeout: 150 },
+        { audit: true, timeout: 90 },
+      ]);
+    } finally {
+      await fs.rm(workDir, { recursive: true, force: true });
+    }
+  });
 });

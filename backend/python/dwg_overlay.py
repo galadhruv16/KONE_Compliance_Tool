@@ -48,7 +48,7 @@ def main() -> int:
             {
                 "ok": False,
                 "code": "DWG_OVERLAY_FAILED",
-                "message": f"DXF overlay generation failed: {exc}",
+                "message": f"CAD overlay generation failed ({type(exc).__name__}).",
             }
         )
         return 1

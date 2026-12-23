@@ -82,37 +82,41 @@ def render_binary_ink_mask(
                 raw_lines = atom.text.splitlines()
                 if not raw_lines:
                     continue
-                line0 = raw_lines[0][:100]
-                if not line0.strip():
-                    continue
                 fs = max(min_fs, min(42.0, float(atom.height_norm) * h * 0.92))
                 x = float(atom.nx) * w
                 y = float(atom.ny) * h
                 if not (math.isfinite(x) and math.isfinite(y) and math.isfinite(fs)):
                     continue
+                dy = fs * 1.2
                 rot = float(atom.rotation_deg) % 360.0
-                pt = fitz.Point(x, y)
-                if 45.0 <= rot <= 135.0:
-                    page.insert_text(
-                        pt,
-                        line0,
-                        fontname="helv",
-                        fontsize=fs,
-                        color=(0, 0, 0),
-                        rotate=90,
-                    )
-                elif 225.0 <= rot <= 315.0:
-                    page.insert_text(
-                        pt,
-                        line0,
-                        fontname="helv",
-                        fontsize=fs,
-                        color=(0, 0, 0),
-                        rotate=270,
-                    )
-                else:
-                    tw.append(pt, line0, font=font, fontsize=fs)
-                    has_tw_text = True
+                for idx, raw_line in enumerate(raw_lines[:16]):
+                    line_text = raw_line[:100]
+                    if not line_text.strip():
+                        continue
+                    if 45.0 <= rot <= 135.0:
+                        pt = fitz.Point(x + idx * dy, y)
+                        page.insert_text(
+                            pt,
+                            line_text,
+                            fontname="helv",
+                            fontsize=fs,
+                            color=(0, 0, 0),
+                            rotate=90,
+                        )
+                    elif 225.0 <= rot <= 315.0:
+                        pt = fitz.Point(x - idx * dy, y)
+                        page.insert_text(
+                            pt,
+                            line_text,
+                            fontname="helv",
+                            fontsize=fs,
+                            color=(0, 0, 0),
+                            rotate=270,
+                        )
+                    else:
+                        pt = fitz.Point(x, y + idx * dy)
+                        tw.append(pt, line_text, font=font, fontsize=fs)
+                        has_tw_text = True
             except Exception:
                 continue
 
@@ -141,7 +145,7 @@ def _write_png(out_path: Path, img: np.ndarray) -> None:
     # Fallback handles non-ASCII Windows paths where cv2.imwrite returns False.
     ok, encoded = cv2.imencode(".png", img)
     if not ok:
-        raise RuntimeError(f"Failed to encode PNG output for {out_path}")
+        raise RuntimeError("Failed to encode PNG output.")
     out_path.write_bytes(encoded.tobytes())
 
 

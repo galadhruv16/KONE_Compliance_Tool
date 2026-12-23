@@ -17,15 +17,31 @@ export interface PythonWorkerProgressEvent {
 }
 
 export function sanitizeWorkerText(raw: string): string {
+  // Balanced single-level parenthesized segment (e.g. "(x86)") or normal non-delimiter token.
+  // Excludes spaces, slashes, quotes, and prose delimiters ()[]{},; so trailing "(page 1/5)"
+  // or dates like "2026/12/21" are never swallowed into <path>.
+  const winSegWord = '(?:[^\\s\\\\/:*?"<>|\'()[\\]{},;]+|\\([^\\s\\\\/:*?"<>|\'()[\\]{},;]+\\))+';
+  const winDirSeg = `${winSegWord}(?: ${winSegWord})*`;
+  const winFileTok = '[^\\s\\\\/:*?"<>|\'()[\\]{},;]+';
+  // Allow space-separated filenames only when ending in a short file extension (plus optional :line).
+  const winSpacedFile = `${winFileTok}(?: (?!and\\b|or\\b)${winFileTok})*\\.[A-Za-z0-9]{1,6}(?::\\d+)*`;
+  const winPlainFile = '[^\\\\/\\s"\'|()[\\]{},;]+';
+  const uncSpacedFile = `${winFileTok}(?: (?!and\\b|or\\b)${winFileTok})*\\.[A-Za-z0-9]{1,8}(?::\\d+)*`;
+
+  const uncPathRe = new RegExp(
+    `\\\\\\\\[^\\s"'|<>\\\\]+\\\\(?:${winDirSeg}\\\\)*(?:${uncSpacedFile}|[^\\\\/\\s"'|()[\\]{},;]+)?|\\\\\\\\[^\\s"'|<>\\\\]+\\\\[^\\s"'|<>]+|\\\\\\\\[^\\s"'|<>]+`,
+    'g'
+  );
+  const drivePathRe = new RegExp(
+    `[A-Za-z]:([\\\\/])(?:(?:${winDirSeg}\\1)+(?:${winSpacedFile}|${winPlainFile})?|${winSpacedFile}|${winPlainFile})`,
+    'g'
+  );
+
   return raw
-    // Windows paths with optional spaces in directory segments (e.g. C:\Users\Dhruv Gala\...\file.ts
-    // or trailing-slash C:\Users\Dhruv Gala\). Uses backreference \1 for consistent path separators
-    // and excludes prose delimiters ()[]{},; so trailing fractions/dates like (page 1/5) or 2026/12/21
-    // are never swallowed into <path>.
-    .replace(
-      /[A-Za-z]:([\\/])(?:[^\s\\/:*?"<>|'()[\]{},;]+(?: [^\s\\/:*?"<>|'()[\]{},;]+)*\1)+[^\\/\s"'|]*|[A-Za-z]:[\\/][^\\/\s"'|]+/g,
-      '<path>'
-    )
+    // Windows UNC paths (\\server\share\...\file.ext) and bare UNC prefixes (\\server).
+    .replace(uncPathRe, '<path>')
+    // Windows drive paths with optional spaces and balanced parenthesized segments like (x86).
+    .replace(drivePathRe, '<path>')
     .replace(/\/(?:Users|home|tmp|var|opt|app|workspace)[^\s"'|]+/g, '<path>')
     .trim();
 }
@@ -321,9 +337,9 @@ export async function runPythonWorkerJson<T extends { ok: boolean; code?: string
     });
   });
 
-  let parsed: T;
+  let parsed: unknown;
   try {
-    parsed = JSON.parse(stdout.trim()) as T;
+    parsed = JSON.parse(stdout.trim());
   } catch {
     throw new PythonWorkerError(
       'PDF_WORKER_INVALID_OUTPUT',
@@ -332,5 +348,13 @@ export async function runPythonWorkerJson<T extends { ok: boolean; code?: string
     );
   }
 
-  return parsed;
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new PythonWorkerError(
+      'PDF_WORKER_INVALID_OUTPUT',
+      'Local Python worker returned malformed JSON output.',
+      500
+    );
+  }
+
+  return parsed as T;
 }

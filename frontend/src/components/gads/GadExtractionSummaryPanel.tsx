@@ -8,6 +8,7 @@ import type {
 export interface GadExtractionSummaryPanelProps {
   extraction: GadProjectExtractionData;
   isExtracting: boolean;
+  isCadMode?: boolean;
   onReExtract: () => void;
 }
 
@@ -17,6 +18,7 @@ type SideFilter = 'ALL' | 'SL' | 'APPROVED';
 export const GadExtractionSummaryPanel: React.FC<GadExtractionSummaryPanelProps> = ({
   extraction,
   isExtracting,
+  isCadMode = false,
   onReExtract,
 }) => {
   const [activeTab, setActiveTab] = useState<ExtractionTab>('SPECS');
@@ -94,8 +96,9 @@ export const GadExtractionSummaryPanel: React.FC<GadExtractionSummaryPanelProps>
             </span>
           </div>
           <p style={styles.subtext}>
-            Deterministic parameter tables, clearance callouts, combined/split floor schedules, and
-            embedded Adobe comments extracted across mapped sheets.
+            {isCadMode
+              ? 'Deterministic parameter tables, clearance callouts, and combined/split floor schedules extracted across mapped sheets.'
+              : 'Deterministic parameter tables, clearance callouts, combined/split floor schedules, and embedded Adobe comments extracted across mapped sheets.'}
           </p>
         </div>
 
@@ -173,7 +176,13 @@ export const GadExtractionSummaryPanel: React.FC<GadExtractionSummaryPanelProps>
                 color: sideFilter === mode ? '#FFFFFF' : '#475569',
               }}
             >
-              {mode === 'ALL' ? 'Both PDFs' : mode === 'SL' ? 'Supply-Line' : 'Approved'}
+              {mode === 'ALL'
+                ? isCadMode
+                  ? 'Both Packages'
+                  : 'Both PDFs'
+                : mode === 'SL'
+                  ? 'Supply-Line'
+                  : 'Approved'}
             </button>
           ))}
         </div>

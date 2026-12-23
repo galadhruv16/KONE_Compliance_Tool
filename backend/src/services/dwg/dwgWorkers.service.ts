@@ -27,8 +27,6 @@ import {
 const PYTHON_DIR = path.resolve(__dirname, '../../../python');
 
 const INGEST_TIMEOUT_MS = 300_000;
-const DISCOVERY_TIMEOUT_MS = 180_000;
-const EXTRACTION_TIMEOUT_MS = 300_000;
 const OVERLAY_TIMEOUT_MS = 60_000;
 const RENDER_TIMEOUT_MS = 60_000;
 
@@ -188,6 +186,9 @@ export class PythonDwgIngestWorker implements DwgIngestWorker {
         if (code === 'ODA_CONVERTER_UNAVAILABLE') {
           throw new PdfValidationError(code, message, 503);
         }
+        if (code === 'ODA_CONVERSION_TIMEOUT') {
+          throw new PythonWorkerError(code, message, 504);
+        }
         throw new PythonWorkerError(code, message, 500);
       }
 
@@ -210,9 +211,10 @@ export class PythonDwgDiscoveryWorker implements DwgDiscoveryWorker {
     onProgress?: (event: PythonWorkerProgressEvent) => void
   ): Promise<DwgDiscoverResult> {
     return withTempJsonConfig('dwg-discover', input, async (configPath) => {
+      const timeoutMs = Math.min(900_000, Math.max(180_000, input.sheets.length * 15_000));
       const res = await runPythonWorkerJson<
         { ok: boolean; code?: string; message?: string } & Partial<DwgDiscoverResult>
-      >(this.scriptPath, ['--input', configPath], DISCOVERY_TIMEOUT_MS, onProgress, undefined, {
+      >(this.scriptPath, ['--input', configPath], timeoutMs, onProgress, 180_000, {
         acceptJsonOnNonZeroExit: true,
       });
 
@@ -220,6 +222,18 @@ export class PythonDwgDiscoveryWorker implements DwgDiscoveryWorker {
         throw new PythonWorkerError(
           res.code ?? 'DWG_DISCOVERY_FAILED',
           sanitizeWorkerText(res.message ?? '') || 'DWG sheet discovery failed.',
+          500
+        );
+      }
+
+      if (
+        input.mode === 'G_SHEETS_ONLY'
+          ? res.scan === null || typeof res.scan !== 'object' || Array.isArray(res.scan)
+          : !Array.isArray(res.pages)
+      ) {
+        throw new PythonWorkerError(
+          'PDF_WORKER_INVALID_OUTPUT',
+          'DWG discovery worker returned invalid payload shape.',
           500
         );
       }
@@ -240,9 +254,11 @@ export class PythonDwgExtractionWorker implements DwgExtractionWorker {
     onProgress?: (event: PythonWorkerProgressEvent) => void
   ): Promise<DwgExtractResult> {
     return withTempJsonConfig('dwg-extract', input, async (configPath) => {
+      const totalSheets = input.slSheets.length + input.approvedSheets.length;
+      const timeoutMs = Math.min(1_200_000, Math.max(300_000, totalSheets * 20_000));
       const res = await runPythonWorkerJson<
         { ok: boolean; code?: string; message?: string } & Partial<DwgExtractResult>
-      >(this.scriptPath, ['--input', configPath], EXTRACTION_TIMEOUT_MS, onProgress, undefined, {
+      >(this.scriptPath, ['--input', configPath], timeoutMs, onProgress, 180_000, {
         acceptJsonOnNonZeroExit: true,
       });
 
@@ -254,9 +270,17 @@ export class PythonDwgExtractionWorker implements DwgExtractionWorker {
         );
       }
 
+      if (!Array.isArray(res.slPages) || !Array.isArray(res.approvedPages)) {
+        throw new PythonWorkerError(
+          'PDF_WORKER_INVALID_OUTPUT',
+          'DWG extraction worker returned invalid payload shape.',
+          500
+        );
+      }
+
       return {
-        slPages: res.slPages ?? [],
-        approvedPages: res.approvedPages ?? [],
+        slPages: res.slPages,
+        approvedPages: res.approvedPages,
         slCadExtras: res.slCadExtras ?? [],
         approvedCadExtras: res.approvedCadExtras ?? [],
       };

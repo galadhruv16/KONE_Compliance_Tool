@@ -36,7 +36,7 @@ def main() -> int:
         dxf_path = Path(args.dxf)
         out_png = Path(args.out)
         if not dxf_path.is_file():
-            raise FileNotFoundError(f"DXF file not found: {dxf_path}")
+            raise FileNotFoundError("Source DXF file not found.")
         sheet = flatten_dxf_sheet(dxf_path)
         width, height = render_flattened_sheet_png(
             sheet, out_png, max_width=int(args.max_width)
@@ -46,7 +46,7 @@ def main() -> int:
             {
                 "ok": False,
                 "code": "DWG_RENDER_FAILED",
-                "message": f"DXF render failed: {exc}",
+                "message": f"CAD render failed ({type(exc).__name__}).",
             }
         )
         return 1

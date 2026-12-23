@@ -7,7 +7,6 @@ import type {
   GadFindingLayer,
   GadMs2Classification,
   GadProjectComparisonResult,
-  GadProjectWorkspace,
   GadRowVerifyDecision,
 } from '../../../types/gad.js';
 import type { ActionSummaryFilterOptions } from '../../../utils/actionSummaryEmail.js';
@@ -123,6 +122,8 @@ export const GadMs2DashboardPanel: React.FC<GadMs2DashboardPanelProps> = ({
   const [emailModalOptions, setEmailModalOptions] =
     useState<ActionSummaryFilterOptions | null>(null);
 
+  const floorDiffMatrices = results.floorDiffMatrices;
+
   useEffect(() => {
     setDraftDecisions({});
     setDraftComments({});
@@ -130,23 +131,22 @@ export const GadMs2DashboardPanel: React.FC<GadMs2DashboardPanelProps> = ({
     setExportError(null);
     setProofViewer(null);
     setEmailModalOptions(null);
-    setSelectedMatrixElevator(results.floorDiffMatrices[0]?.elevatorId ?? '');
-  }, [project.projectId, results.version, results.floorDiffMatrices]);
+  }, [project.projectId, results.version]);
+
+  useEffect(() => {
+    setSelectedMatrixElevator((prev) => {
+      if (prev && floorDiffMatrices.some((m) => m.elevatorId === prev)) {
+        return prev;
+      }
+      return floorDiffMatrices[0]?.elevatorId ?? '';
+    });
+  }, [floorDiffMatrices]);
 
   useEffect(() => {
     setActiveTab(supportsActionSummary ? 'summary' : 'findings');
     // Reset to default tab when switching between projects
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [project.projectId]);
-
-  useEffect(() => {
-    setActiveTab((prev) => {
-      if (prev === 'cadSignals' && cadSignals) return prev;
-      if (supportsActionSummary && prev === 'findings') return 'summary';
-      if (!supportsActionSummary && prev !== 'findings' && prev !== 'matrix') return 'findings';
-      return prev;
-    });
-  }, [supportsActionSummary, cadSignals]);
 
   const skippedAdminCount = useMemo(() => {
     if (typeof skippedAdminCountOverride === 'number') {
@@ -239,6 +239,27 @@ export const GadMs2DashboardPanel: React.FC<GadMs2DashboardPanelProps> = ({
     [results.findings]
   );
 
+  useEffect(() => {
+    setActiveTab((prev) => {
+      const isRendered =
+        (prev === 'summary' && supportsActionSummary) ||
+        (prev === 'table' && supportsActionSummary && hasElevatorTables) ||
+        prev === 'matrix' ||
+        (prev === 'annotations' && supportsActionSummary && nativeAnnotationFindings.length > 0) ||
+        (prev === 'coverage' && supportsActionSummary && coverageFindings.length > 0) ||
+        (prev === 'cadSignals' && Boolean(cadSignals)) ||
+        (prev === 'findings' && !supportsActionSummary);
+      if (isRendered) return prev;
+      return supportsActionSummary ? 'summary' : 'findings';
+    });
+  }, [
+    supportsActionSummary,
+    hasElevatorTables,
+    nativeAnnotationFindings.length,
+    coverageFindings.length,
+    cadSignals,
+  ]);
+
   const elevatorOptions = useMemo(() => {
     const set = new Set<string>(results.hydratedElevators);
     for (const f of results.findings) {
@@ -323,6 +344,7 @@ export const GadMs2DashboardPanel: React.FC<GadMs2DashboardPanelProps> = ({
         downloadingFormat={downloadingFormat}
         exportError={exportError}
         isRunningCompare={isRunningCompare}
+        isCadMode={Boolean(cadSignals || getOverlayUrl)}
         onExport={(format) => void handleExport(format)}
         onDismissExportError={() => setExportError(null)}
         onReRunCompare={onReRunCompare}
@@ -601,37 +623,67 @@ export const GadMs2DashboardPanel: React.FC<GadMs2DashboardPanelProps> = ({
                     </tr>
                   </thead>
                   <tbody>
-                    {cadSignals.revClouds.map((rc) => (
-                      <tr key={rc.signalId}>
-                        <td style={styles.td}>
-                          {rc.slot === 'sl' ? 'SL' : 'Approved'} {rc.sheetCode ?? ''} p.{rc.pageNumber}
-                        </td>
-                        <td style={styles.td}>
-                          <span style={styles.similarBadge}>{rc.locationLabel}</span>
-                        </td>
-                        <td style={styles.td}>
-                          {rc.enclosedTexts.length > 0 ? rc.enclosedTexts.join(' · ') : '—'}
-                        </td>
-                        <td style={styles.td}>{rc.layer}</td>
-                        <td style={styles.td}>
-                          <button
-                            type="button"
-                            style={styles.compareZoomBtn}
-                            onClick={() =>
-                              openCadProof(
-                                `REVCLOUD — ${rc.sheetCode ?? `p.${rc.pageNumber}`}`,
-                                `${rc.slot === 'sl' ? 'SL' : 'Approved'} p.${rc.pageNumber} · ${rc.locationLabel}`,
-                                rc.slot === 'sl' ? rc.pageNumber : null,
-                                rc.slot === 'approved' ? rc.pageNumber : null,
-                                rc.slot === 'sl' ? 'left' : 'right'
-                              )
-                            }
-                          >
-                            View Proof
-                          </button>
-                        </td>
-                      </tr>
-                    ))}
+                    {cadSignals.revClouds.map((rc) => {
+                      const slPage =
+                        rc.slot === 'sl'
+                          ? rc.pageNumber
+                          : pairedSheetLookup.appToSl.get(rc.pageNumber) ?? null;
+                      const appPage =
+                        rc.slot === 'approved'
+                          ? rc.pageNumber
+                          : pairedSheetLookup.slToApp.get(rc.pageNumber) ?? null;
+                      const canOverlay = Boolean(getOverlayUrl && slPage !== null && appPage !== null);
+                      return (
+                        <tr key={rc.signalId}>
+                          <td style={styles.td}>
+                            {rc.slot === 'sl' ? 'SL' : 'Approved'} {rc.sheetCode ?? ''} p.{rc.pageNumber}
+                          </td>
+                          <td style={styles.td}>
+                            <span style={styles.similarBadge}>{rc.locationLabel}</span>
+                          </td>
+                          <td style={styles.td}>
+                            {rc.enclosedTexts.length > 0 ? rc.enclosedTexts.join(' · ') : '—'}
+                          </td>
+                          <td style={styles.td}>{rc.layer}</td>
+                          <td style={styles.td}>
+                            <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                              <button
+                                type="button"
+                                style={styles.compareZoomBtn}
+                                onClick={() =>
+                                  openCadProof(
+                                    `REVCLOUD — ${rc.sheetCode ?? `p.${rc.pageNumber}`}`,
+                                    `${rc.slot === 'sl' ? 'SL' : 'Approved'} p.${rc.pageNumber} · ${rc.locationLabel}`,
+                                    slPage,
+                                    appPage,
+                                    rc.slot === 'sl' ? 'left' : 'right'
+                                  )
+                                }
+                              >
+                                View Proof
+                              </button>
+                              {canOverlay && (
+                                <button
+                                  type="button"
+                                  style={styles.rerunBtn}
+                                  onClick={() =>
+                                    openCadProof(
+                                      `REVCLOUD Overlay — ${rc.sheetCode ?? `p.${rc.pageNumber}`}`,
+                                      `SL p.${slPage} vs Approved p.${appPage}`,
+                                      slPage,
+                                      appPage,
+                                      'overlay'
+                                    )
+                                  }
+                                >
+                                  Overlay
+                                </button>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -966,6 +1018,8 @@ export const GadMs2DashboardPanel: React.FC<GadMs2DashboardPanelProps> = ({
           rightPane={proofViewer.rightPane}
           overlayPane={proofViewer.overlayPane}
           initialFocusPane={proofViewer.initialFocusPane}
+          primaryToggleLabel={proofViewer.primaryToggleLabel}
+          altToggleLabel={proofViewer.altToggleLabel}
           onClose={() => setProofViewer(null)}
         />
       )}
@@ -973,26 +1027,7 @@ export const GadMs2DashboardPanel: React.FC<GadMs2DashboardPanelProps> = ({
       {/* Supply-Line Email Preview & Copy Modal */}
       {emailModalOptions && actionSummary && (
         <SupplyLineEmailModal
-          project={
-            {
-              ...project,
-              files: {
-                slPdf:
-                  project.files?.slPdf ??
-                  (project.files?.slDwg
-                    ? { originalName: project.files.slDwg.sourceLabel || 'Supply-Line CAD' }
-                    : null),
-                approvedPdf:
-                  project.files?.approvedPdf ??
-                  (project.files?.approvedDwg
-                    ? {
-                        originalName:
-                          project.files.approvedDwg.sourceLabel || 'Customer-Approved CAD',
-                      }
-                    : null),
-              },
-            } as GadProjectWorkspace
-          }
+          project={project}
           actionSummary={actionSummary}
           initialOptions={emailModalOptions}
           onClose={() => setEmailModalOptions(null)}

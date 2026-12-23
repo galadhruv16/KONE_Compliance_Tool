@@ -108,8 +108,8 @@ export function createApp(options: CreateAppOptions = {}): Express {
       credentials: true,
     })
   );
-  app.use(express.json({ limit: '5mb' }));
   app.use(requestContext);
+  app.use(express.json({ limit: '5mb' }));
 
   // Mount API v1 routes
   app.use('/api/v1', healthRoutes);

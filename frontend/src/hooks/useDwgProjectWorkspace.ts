@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   analyzeDwgProject,
   confirmDwgRoster,
@@ -71,6 +71,11 @@ export function useDwgProjectWorkspace(projectId: string) {
     };
   }, [projectId]);
 
+  const clearTransientErrors = useCallback(() => {
+    setActionError(null);
+    setAnalyzeError(null);
+  }, []);
+
   const handleProjectRosterUpdated = (updated: DwgProjectWorkspace) => {
     setProject(updated);
     setMapping(null);
@@ -101,7 +106,14 @@ export function useDwgProjectWorkspace(projectId: string) {
     setExtraction(null);
     setResults(null);
     setPreviewModal(null);
+    setUploadingSlot(null);
     setUploadPercent(null);
+    setIsScanningGSheets(false);
+    setIsConfirmingRoster(false);
+    setIsDiscoveringAndProposing(false);
+    setIsUpdatingPage(false);
+    setIsSavingMapping(false);
+    setIsAnalyzing(false);
     setSlotErrors({ slDwg: null, approvedDwg: null });
 
     const load = async () => {
@@ -171,6 +183,7 @@ export function useDwgProjectWorkspace(projectId: string) {
     }
 
     const targetId = projectId;
+    const uploadStartedAt = Date.now();
     setUploadingSlot(slot);
     setUploadPercent(0);
     setSlotErrors((prev) => ({ ...prev, [slot]: null }));
@@ -202,7 +215,12 @@ export function useDwgProjectWorkspace(projectId: string) {
       } else {
         try {
           const snap = await getDwgProgress(targetId);
-          if (snap?.status === 'FAILED' && snap.error) {
+          if (
+            snap?.status === 'FAILED' &&
+            snap.operation === 'UPLOAD_INSPECT' &&
+            snap.error &&
+            Date.parse(snap.updatedAt) >= uploadStartedAt - 1000
+          ) {
             message = isOdaConverterUnavailable(snap.error.code, snap.error.message)
               ? snap.error.message?.trim() || ODA_UNAVAILABLE_PLAIN_MESSAGE
               : snap.error.message || message;
@@ -366,6 +384,7 @@ export function useDwgProjectWorkspace(projectId: string) {
   };
 
   const analyzeProject = async (): Promise<DwgProjectComparisonResult | null> => {
+    if (isAnyActionRunning) return null;
     const targetId = projectId;
     setIsAnalyzing(true);
     setAnalyzeError(null);
@@ -467,6 +486,7 @@ export function useDwgProjectWorkspace(projectId: string) {
     discoverAndProposeMapping,
     saveMapping,
     analyzeProject,
+    clearTransientErrors,
     signOffFinding,
     verifyTableRow,
     handleProjectRosterUpdated,

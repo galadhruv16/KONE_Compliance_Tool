@@ -16,6 +16,39 @@ import { WorkspaceFilesystem } from './filesystem.js';
 import { GadProgressTracker, mapRangePercent } from './progressTracker.js';
 import { computeDiscoverySummary } from './summaries.js';
 
+export function reconcilePairKindAndStatus(
+  pairKind: GadSheetPairMapping['pairKind'],
+  resolutionStatus: GadSheetPairMapping['resolutionStatus'],
+  slCount: number,
+  appCount: number,
+  locked: boolean
+): {
+  pairKind: GadSheetPairMapping['pairKind'];
+  resolutionStatus: GadSheetPairMapping['resolutionStatus'];
+} {
+  let nextPairKind = pairKind;
+  let nextStatus = resolutionStatus;
+  if (slCount > 0 && appCount === 0) {
+    nextPairKind = 'UNMATCHED_SL_SHEET';
+    if (locked && nextStatus === 'PROPOSED') {
+      nextStatus = 'FLAGGED_MISSING';
+    }
+  } else if (appCount > 0 && slCount === 0) {
+    nextPairKind = 'UNMATCHED_APPROVED_SHEET';
+  } else if (slCount > 0 && appCount > 0) {
+    if (
+      nextPairKind === 'UNMATCHED_SL_SHEET' ||
+      nextPairKind === 'UNMATCHED_APPROVED_SHEET'
+    ) {
+      nextPairKind = 'MANUAL_LINK';
+    }
+    if (locked && (nextStatus === 'PROPOSED' || nextStatus === 'FLAGGED_MISSING')) {
+      nextStatus = 'CONFIRMED';
+    }
+  }
+  return { pairKind: nextPairKind, resolutionStatus: nextStatus };
+}
+
 export function assertPageRangeValid(
   pages: number[],
   maxPageCount: number,
@@ -334,16 +367,13 @@ export async function saveProjectMappingStage(
       );
     }
 
-    let resolutionStatus = pair.resolutionStatus;
-    if (input.lock) {
-      if (slPageNumbers.length > 0 && approvedPageNumbers.length > 0) {
-        if (resolutionStatus === 'PROPOSED') {
-          resolutionStatus = 'CONFIRMED';
-        }
-      } else if (slPageNumbers.length > 0 && resolutionStatus === 'PROPOSED') {
-        resolutionStatus = 'FLAGGED_MISSING';
-      }
-    }
+    const { pairKind, resolutionStatus } = reconcilePairKindAndStatus(
+      pair.pairKind,
+      pair.resolutionStatus,
+      slPageNumbers.length,
+      approvedPageNumbers.length,
+      input.lock
+    );
 
     const coveredElevators = Array.from(
       new Set(pair.coveredElevators.map((id) => id.trim().toUpperCase()).filter(Boolean))
@@ -351,7 +381,7 @@ export async function saveProjectMappingStage(
 
     return {
       pairId,
-      pairKind: pair.pairKind,
+      pairKind,
       sheetCategory: pair.sheetCategory,
       label: pair.label.trim() || `Pair ${pairId}`,
       slPageNumbers,

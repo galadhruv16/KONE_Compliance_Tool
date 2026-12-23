@@ -4,6 +4,7 @@ import shutil
 import sys
 import tempfile
 import zipfile
+import zlib
 from collections import Counter
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from pathlib import Path
@@ -77,6 +78,7 @@ def extract_sheet_code_key(filename: str) -> Optional[str]:
 def canonical_dedupe_stem(filename: str) -> str:
     base = filename.replace("\\", "/").split("/")[-1]
     stem = os.path.splitext(base)[0].lower()
+    stem = re.sub(r"^copy\s+of\s+", "", stem, flags=re.IGNORECASE)
     while True:
         updated = DEDUPE_SUFFIX_PATTERN.sub("", stem)
         if updated == stem:
@@ -102,14 +104,20 @@ def safe_extract_zip(
 
     try:
         archive = zipfile.ZipFile(zip_path, "r")
-    except (zipfile.BadZipFile, OSError):
+    except (zipfile.BadZipFile, OSError, RuntimeError, NotImplementedError, zlib.error, EOFError):
         raise IngestError(
             "INVALID_ZIP_ARCHIVE",
-            "Uploaded .zip archive is corrupt or unreadable.",
+            "Uploaded ZIP archive is corrupt, encrypted, or uses an unsupported compression method.",
         )
 
     with archive:
-        infos = archive.infolist()
+        try:
+            infos = archive.infolist()
+        except (zipfile.BadZipFile, RuntimeError, NotImplementedError, zlib.error, EOFError):
+            raise IngestError(
+                "INVALID_ZIP_ARCHIVE",
+                "Uploaded ZIP archive is corrupt, encrypted, or uses an unsupported compression method.",
+            )
         if len(infos) > MAX_ZIP_ENTRIES:
             raise IngestError(
                 "ZIP_LIMIT_EXCEEDED",
@@ -124,7 +132,7 @@ def safe_extract_zip(
             )
 
         extracted: List[Tuple[Path, str]] = []
-        used_disk_names = set()
+        entry_idx = 0
         written_total = 0
 
         for info in infos:
@@ -172,17 +180,8 @@ def safe_extract_zip(
                 )
                 continue
 
-            disk_name = _sanitize_disk_basename(normalized)
-            if disk_name.lower() in used_disk_names:
-                stem, safe_ext = os.path.splitext(disk_name)
-                unique_index = 1
-                while True:
-                    candidate_name = f"{unique_index:04d}_{stem}{safe_ext}"
-                    if candidate_name.lower() not in used_disk_names:
-                        disk_name = candidate_name
-                        break
-                    unique_index += 1
-            used_disk_names.add(disk_name.lower())
+            disk_name = f"entry_{entry_idx:04d}{ext}"
+            entry_idx += 1
 
             out_path = (dest_root / disk_name).resolve()
             if not out_path.is_relative_to(dest_root):
@@ -204,6 +203,15 @@ def safe_extract_zip(
                                 "ZIP archive exceeds the maximum uncompressed size limit while extracting.",
                             )
                         target.write(chunk)
+            except (zipfile.BadZipFile, RuntimeError, NotImplementedError, zlib.error, EOFError):
+                try:
+                    out_path.unlink()
+                except OSError:
+                    pass
+                raise IngestError(
+                    "INVALID_ZIP_ARCHIVE",
+                    "Uploaded ZIP archive is corrupt, encrypted, or uses an unsupported compression method.",
+                )
             except Exception:
                 try:
                     out_path.unlink()
@@ -467,11 +475,10 @@ def ingest_cad_slot(config: Dict[str, Any]) -> Dict[str, Any]:
             valid_records.append(candidate)
 
         if not valid_records:
-            return {
-                "ok": False,
-                "code": "NO_VALID_CAD_FILES",
-                "message": "No valid .dwg or .dxf CAD drawings were found in the upload.",
-            }
+            raise IngestError(
+                "NO_VALID_CAD_FILES",
+                "No valid .dwg or .dxf CAD drawings were found in the upload.",
+            )
 
         valid_records.sort(key=_sheet_sort_key)
 

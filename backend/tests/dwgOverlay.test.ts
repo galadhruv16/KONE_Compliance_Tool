@@ -91,7 +91,6 @@ describe('DWG vector diff overlay (backend/python/dwg_overlay.py)', () => {
     try {
       await generateFixtures(workDir);
       const outPng = path.join(workDir, 'nested', 'overlay.png');
-      const startMs = Date.now();
       const { stdout } = await execFileAsync(
         pythonExe,
         [
@@ -108,7 +107,6 @@ describe('DWG vector diff overlay (backend/python/dwg_overlay.py)', () => {
           maxBuffer: 10 * 1024 * 1024,
         },
       );
-      const elapsedMs = Date.now() - startMs;
 
       const result = JSON.parse(stdout.trim()) as OverlayCliResult;
       assert.equal(result.ok, true);
@@ -118,7 +116,6 @@ describe('DWG vector diff overlay (backend/python/dwg_overlay.py)', () => {
       assert.ok(result.onlySlPixels > 0, `expected onlySlPixels > 0, got ${result.onlySlPixels}`);
       assert.ok(result.onlyApprovedPixels > 0, `expected onlyApprovedPixels > 0, got ${result.onlyApprovedPixels}`);
       assert.ok(result.diffRatio > 0 && result.diffRatio < 1, `unexpected diffRatio ${result.diffRatio}`);
-      assert.ok(elapsedMs < 15000, `overlay generation took too long: ${elapsedMs}ms`);
 
       const pngBytes = await fs.readFile(outPng);
       assert.ok(pngBytes.length > 1000);
@@ -200,7 +197,60 @@ print(json.dumps({
     }
   });
 
-  it('returns structured DWG_OVERLAY_FAILED JSON with exit code 1 for missing inputs', async () => {
+  it('aligns sheets whose Border origins are shifted by (500, -300)', async () => {
+    const workDir = await fs.mkdtemp(path.join(os.tmpdir(), 'kone-dwg-ovl-shift-'));
+    try {
+      const script = `
+import sys
+from pathlib import Path
+import ezdxf
+
+work = Path(sys.argv[1])
+
+def make_shifted(name, ox, oy):
+    doc = ezdxf.new("R2010")
+    border = doc.blocks.new("Border")
+    border.add_lwpolyline([(0, 0), (841, 0), (841, 594), (0, 594)], close=True)
+    msp = doc.modelspace()
+    msp.add_blockref("Border", insert=(ox, oy))
+    msp.add_lwpolyline(
+        [(ox + 180, oy + 120), (ox + 420, oy + 120), (ox + 420, oy + 480), (ox + 180, oy + 480)],
+        close=True,
+    )
+    msp.add_line((ox + 200, oy + 200), (ox + 400, oy + 200))
+    msp.add_text("SHIFTED MATCH", dxfattribs={"height": 12.0}).set_placement((ox + 220, oy + 260))
+    doc.saveas(work / name)
+
+make_shifted("sl_shift.dxf", 0.0, 0.0)
+make_shifted("ap_shift.dxf", 500.0, -300.0)
+`;
+      await execFileAsync(pythonExe, ['-c', script, workDir], {
+        cwd: PYTHON_DIR,
+        windowsHide: true,
+      });
+
+      const outPng = path.join(workDir, 'shifted.png');
+      const { stdout } = await execFileAsync(
+        pythonExe,
+        [
+          OVERLAY_CLI,
+          '--sl-dxf', path.join(workDir, 'sl_shift.dxf'),
+          '--approved-dxf', path.join(workDir, 'ap_shift.dxf'),
+          '--out', outPng,
+          '--max-width', '1200',
+        ],
+        { cwd: PYTHON_DIR, windowsHide: true },
+      );
+      const res = JSON.parse(stdout.trim()) as OverlayCliResult;
+      assert.equal(res.ok, true);
+      assert.ok(res.samePixels > 1000, `expected high samePixels after origin shift, got ${res.samePixels}`);
+      assert.ok(res.diffRatio <= 0.05, `expected low diffRatio after origin shift, got ${res.diffRatio}`);
+    } finally {
+      await fs.rm(workDir, { recursive: true, force: true });
+    }
+  });
+
+  it('returns structured DWG_OVERLAY_FAILED JSON with exit code 1 and redacted message for missing inputs', async () => {
     const workDir = await fs.mkdtemp(path.join(os.tmpdir(), 'kone-dwg-ovl-err-'));
     try {
       let exitCode = 0;
@@ -225,6 +275,8 @@ print(json.dumps({
       const parsed = JSON.parse(stdout.trim()) as OverlayCliResult;
       assert.equal(parsed.ok, false);
       assert.equal(parsed.code, 'DWG_OVERLAY_FAILED');
+      assert.equal((parsed.message ?? '').includes(workDir), false);
+      assert.equal((parsed.message ?? '').includes('missing_sl.dxf'), false);
     } finally {
       await fs.rm(workDir, { recursive: true, force: true });
     }

@@ -326,7 +326,121 @@ doc.saveas(sys.argv[1])
     }
   });
 
-  it('returns structured JSON error with exit code 1 when DXF path is missing', async () => {
+  it('renders a line-free text-only DXF verifying 0/90/270 deg and multi-line MTEXT line-2 ink', async () => {
+    const workDir = await fs.mkdtemp(path.join(os.tmpdir(), 'kone-dwg-render-textonly-'));
+    try {
+      const stats = await runPythonJson<{
+        hasHorizTextInk: boolean;
+        hasRot90Ink: boolean;
+        hasRot270Ink: boolean;
+        hasMultilineLine1Ink: boolean;
+        hasMultilineLine2Ink: boolean;
+      }>(
+        `
+import json, sys, cv2, numpy as np
+from pathlib import Path
+sys.path.insert(0, ${JSON.stringify(PYTHON_DIR)})
+from dwg.flattener import DwgTextAtom, FlattenedDwgSheet
+from dwg.renderer import render_flattened_sheet_png
+
+work = Path(sys.argv[1])
+atoms = [
+    DwgTextAtom(
+        text="HORIZ ONLY",
+        raw_text="HORIZ ONLY",
+        source="TEXT",
+        x=100.0, y=500.0,
+        nx=0.10, ny=0.12,
+        height_norm=0.025,
+        rotation_deg=0.0,
+        layer="0",
+        block_path="",
+        in_frame=True,
+    ),
+    DwgTextAtom(
+        text="ROT 90 ONLY",
+        raw_text="ROT 90 ONLY",
+        source="TEXT",
+        x=720.0, y=150.0,
+        nx=0.82, ny=0.72,
+        height_norm=0.025,
+        rotation_deg=90.0,
+        layer="0",
+        block_path="",
+        in_frame=True,
+    ),
+    DwgTextAtom(
+        text="ROT 270 ONLY",
+        raw_text="ROT 270 ONLY",
+        source="TEXT",
+        x=780.0, y=450.0,
+        nx=0.92, ny=0.22,
+        height_norm=0.025,
+        rotation_deg=270.0,
+        layer="0",
+        block_path="",
+        in_frame=True,
+    ),
+    DwgTextAtom(
+        text="FIRST LINE\\nSECOND LINE",
+        raw_text="FIRST LINE\\\\PSECOND LINE",
+        source="MTEXT",
+        x=100.0, y=260.0,
+        nx=0.10, ny=0.50,
+        height_norm=0.028,
+        rotation_deg=0.0,
+        layer="0",
+        block_path="",
+        in_frame=True,
+    ),
+]
+sheet = FlattenedDwgSheet(
+    dxf_path="textonly.dxf",
+    dwg_version="AC1024",
+    insunits=4,
+    layout_names=[],
+    frame_bbox=(0.0, 0.0, 841.0, 594.0),
+    frame_source="BLOCK:Border",
+    text_atoms=atoms,
+    paper_space_texts=[],
+    lines=[],
+    dimensions=[],
+    insert_blocks=[],
+    revclouds=[],
+    off_sheet_entity_count=0,
+    raster_underlay_count=0,
+    unresolved_xrefs=[],
+    health_status="HEALTHY",
+    health_warnings=[],
+)
+out_png = work / "textonly.png"
+w, h = render_flattened_sheet_png(sheet, out_png, max_width=1400)
+gray = cv2.imread(str(out_png), cv2.IMREAD_GRAYSCALE)
+fs = max(4.5, min(42.0, 0.028 * h * 0.92))
+dy = fs * 1.2
+l1_y = int(round(0.50 * h))
+l2_y = int(round(0.50 * h + dy))
+print(json.dumps({
+    "hasHorizTextInk": bool(np.sum(gray[int(h * 0.08):int(h * 0.16), int(w * 0.08):int(w * 0.30)] < 180) > 20),
+    "hasRot90Ink": bool(np.sum(gray[int(h * 0.45):int(h * 0.78), int(w * 0.79):int(w * 0.85)] < 180) > 20),
+    "hasRot270Ink": bool(np.sum(gray[int(h * 0.18):int(h * 0.55), int(w * 0.89):int(w * 0.95)] < 180) > 20),
+    "hasMultilineLine1Ink": bool(np.sum(gray[max(0, l1_y - int(fs)):min(h, l1_y + 4), int(w * 0.09):int(w * 0.32)] < 180) > 20),
+    "hasMultilineLine2Ink": bool(np.sum(gray[max(0, l2_y - int(fs)):min(h, l2_y + 4), int(w * 0.09):int(w * 0.35)] < 180) > 20),
+}))
+`,
+        [workDir]
+      );
+      assert.equal(stats.hasHorizTextInk, true);
+      assert.equal(stats.hasRot90Ink, true);
+      assert.equal(stats.hasRot270Ink, true);
+      assert.equal(stats.hasMultilineLine1Ink, true);
+      assert.equal(stats.hasMultilineLine2Ink, true);
+    } finally {
+      await fs.rm(workDir, { recursive: true, force: true });
+    }
+  });
+
+  it('returns structured JSON error with exit code 1 and redacted message when DXF path is missing', async () => {
     const workDir = await fs.mkdtemp(path.join(os.tmpdir(), 'kone-dwg-render-err-'));
     try {
       const missing = path.join(workDir, 'does_not_exist.dxf');
@@ -351,6 +465,8 @@ doc.saveas(sys.argv[1])
       assert.equal(parsed.ok, false);
       assert.equal(parsed.code, 'DWG_RENDER_FAILED');
       assert.ok(parsed.message.length > 0);
+      assert.equal(parsed.message.includes(workDir), false);
+      assert.equal(parsed.message.includes('does_not_exist.dxf'), false);
     } finally {
       await fs.rm(workDir, { recursive: true, force: true });
     }

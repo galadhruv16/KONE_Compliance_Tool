@@ -320,8 +320,25 @@ function warmRapidOcrModels(venvPython) {
   logStep('backend/python/.venv: RapidOCR English PP-OCRv5 model cached');
 }
 
+function readBackendEnvVar(name) {
+  const envPath = path.join(BACKEND_DIR, '.env');
+  if (!fs.existsSync(envPath)) return null;
+  const content = fs.readFileSync(envPath, 'utf8');
+  const pattern = new RegExp(`^${name}\\s*=\\s*(.+)$`);
+  for (const line of content.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+    const match = pattern.exec(trimmed);
+    if (match) {
+      return match[1].trim().replace(/^(['"])(.*)\1$/, '$2').trim() || null;
+    }
+  }
+  return null;
+}
+
 function findOdaConverterExecutable() {
-  const envPath = process.env.DWG_ODA_CONVERTER_PATH?.trim();
+  const envPath =
+    process.env.DWG_ODA_CONVERTER_PATH?.trim() || readBackendEnvVar('DWG_ODA_CONVERTER_PATH');
   if (envPath) {
     try {
       if (fs.statSync(envPath).isFile()) return envPath;
@@ -333,6 +350,7 @@ function findOdaConverterExecutable() {
   const roots = ['C:\\Program Files\\ODA', 'C:\\Program Files (x86)\\ODA'];
   const stack = [...roots];
   const visited = new Set();
+  const matches = [];
 
   while (stack.length > 0) {
     const dir = stack.pop();
@@ -347,13 +365,33 @@ function findOdaConverterExecutable() {
     for (const entry of entries) {
       const fullPath = path.join(dir, entry.name);
       if (entry.isFile() && entry.name.toLowerCase() === 'odafileconverter.exe') {
-        return fullPath;
-      }
-      if (entry.isDirectory()) {
+        matches.push(fullPath);
+      } else if (entry.isDirectory()) {
         stack.push(fullPath);
       }
     }
   }
+
+  if (matches.length > 0) {
+    matches.sort((a, b) => b.localeCompare(a));
+    return matches[0];
+  }
+
+  const pathEntries = (process.env.PATH || '').split(path.delimiter).filter(Boolean);
+  const exeNames = IS_WIN
+    ? ['ODAFileConverter.exe', 'ODAFileConverter']
+    : ['ODAFileConverter'];
+  for (const dir of pathEntries) {
+    for (const exeName of exeNames) {
+      const candidate = path.join(dir, exeName);
+      try {
+        if (fs.statSync(candidate).isFile()) return candidate;
+      } catch {
+        // Continue checking remaining PATH entries
+      }
+    }
+  }
+
   return null;
 }
 

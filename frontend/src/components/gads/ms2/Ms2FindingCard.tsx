@@ -55,6 +55,8 @@ export interface ProofViewerRequest {
   rightPane?: ProofPaneSource | null;
   overlayPane?: ProofOverlayPaneSource | null;
   initialFocusPane?: 'split' | 'left' | 'right' | 'overlay';
+  primaryToggleLabel?: string;
+  altToggleLabel?: string;
 }
 
 export interface Ms2FindingCardProps {
@@ -179,6 +181,11 @@ export const Ms2FindingCard: React.FC<Ms2FindingCardProps> = ({
           }
         : null;
 
+    const hasCropAlt = Boolean(
+      (finding.slCropFilename && slHiResPageUrl) ||
+        (finding.approvedCropFilename && appHiResPageUrl)
+    );
+
     onOpenProofViewer({
       title: `${finding.findingId.toUpperCase()} — ${finding.title}`,
       subtitle: `Sheet ${finding.sheetCode ?? finding.sheetCategory} • SL p.${finding.slPageNumber ?? '—'} vs Approved p.${finding.approvedPageNumber ?? '—'}`,
@@ -186,6 +193,12 @@ export const Ms2FindingCard: React.FC<Ms2FindingCardProps> = ({
       rightPane,
       overlayPane,
       initialFocusPane: focusPane,
+      ...(hasCropAlt
+        ? {
+            primaryToggleLabel: 'Redline Crops',
+            altToggleLabel: 'Full Hi-Res Sheets',
+          }
+        : {}),
     });
   };
 

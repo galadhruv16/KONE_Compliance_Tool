@@ -2428,4 +2428,87 @@ print(json.dumps({"ok": True}))
     const parsed = JSON.parse(stdout.trim());
     assert.strictEqual(parsed.ok, true);
   });
+
+  it('FIX-03: flags missing Floor 1 distance on ascending charts, keeps top blank unflagged, and crops rotated hi_mid_clip upright (REV-024, REV-035)', async () => {
+    const pyExe = await resolvePythonExecutable();
+    const pyDir = path.resolve(process.cwd(), 'python');
+    const pyScript = `
+import fitz, inspect, json, sys
+sys.path.insert(0, ${JSON.stringify(pyDir)})
+import extractors.floor_chart as fc_mod
+from extractors.tokens import SpatialToken
+import discovery.ocr_regions as ocr_regions
+import redline.pipeline as redline_pipe
+
+# 1. REV-024: ascending floorNo 1..5 with Floor 1 and Floor 5 both missing floorDistanceMm
+doc = fitz.open()
+pg = doc.new_page(width=1190, height=842)
+asc_fc = {
+    "stops": [
+        {"floorNo": 1, "floorMark": "G", "floorDistanceMm": None},
+        {"floorNo": 2, "floorMark": "1", "floorDistanceMm": 3200},
+        {"floorNo": 3, "floorMark": "2", "floorDistanceMm": 3050},
+        {"floorNo": 4, "floorMark": "3", "floorDistanceMm": 3050},
+        {"floorNo": 5, "floorMark": "4", "floorDistanceMm": None},
+    ]
+}
+asc_rows = [SpatialToken(0.3, 0.2 + i * 0.05, 0.32, 0.22 + i * 0.05, str(i + 1), "RAPIDOCR_CROP") for i in range(5)]
+
+desc_fc = {
+    "stops": [
+        {"floorNo": 5, "floorMark": "4", "floorDistanceMm": None},
+        {"floorNo": 4, "floorMark": "3", "floorDistanceMm": 3050},
+        {"floorNo": 3, "floorMark": "2", "floorDistanceMm": 3050},
+        {"floorNo": 2, "floorMark": "1", "floorDistanceMm": 3200},
+        {"floorNo": 1, "floorMark": "G", "floorDistanceMm": 3100},
+    ]
+}
+desc_rows = [SpatialToken(0.3, 0.2 + i * 0.05, 0.32, 0.22 + i * 0.05, str(5 - i), "RAPIDOCR_CROP") for i in range(5)]
+
+orig_recrop = fc_mod.recrop_verify_token
+fc_mod.recrop_verify_token = lambda *a, **kw: []
+try:
+    fc_mod.verify_floor_chart_outliers(pg, asc_fc, asc_rows, 0.42, 0, 0.0, None)
+    assert asc_fc["stops"][0].get("distanceVerification") == "NEEDS_VERIFICATION", asc_fc["stops"][0]
+    assert asc_fc["stops"][4].get("distanceVerification") is None, asc_fc["stops"][4]
+
+    fc_mod.verify_floor_chart_outliers(pg, desc_fc, desc_rows, 0.42, 0, 0.0, None)
+    assert desc_fc["stops"][0].get("distanceVerification") is None, desc_fc["stops"][0]
+finally:
+    fc_mod.recrop_verify_token = orig_recrop
+
+# 2. REV-035: discovery/ocr_regions.py routes hi_mid_clip through render_crop_bgr in upright rotated coords
+pg_rot = doc.new_page(width=842, height=1190)
+pg_rot.draw_rect(fitz.Rect(20, 20, 822, 1170), color=(0, 0, 0), width=1.0)
+calls = []
+orig_render_crop = ocr_regions.render_crop_bgr
+def fake_render_crop(page, norm_rect, rot_deg, skew_deg, scale, max_side=2400):
+    calls.append((norm_rect, rot_deg, skew_deg, scale, max_side))
+    return orig_render_crop(page, norm_rect, rot_deg, skew_deg, scale=scale, max_side=max_side)
+ocr_regions.render_crop_bgr = fake_render_crop
+class FakeOcr:
+    def __call__(self, img):
+        class Out:
+            txts = ["INSTALLATION LAYOUT"]
+        return Out()
+try:
+    ocr_regions.run_rapidocr_regions(pg_rot, 90, 0.0, "", lambda: FakeOcr())
+    assert len(calls) == 1, calls
+    assert calls[0][0] == (0.04, 0.20, 0.96, 0.72), calls[0]
+    assert calls[0][1] == 90 and calls[0][3] == 3.2 and calls[0][4] == 2100, calls[0]
+finally:
+    ocr_regions.render_crop_bgr = orig_render_crop
+    doc.close()
+
+# 3. REV-035: redline/pipeline.py drops app_cache and evicts sl_cache / sl_surf_cache after last use
+src = inspect.getsource(redline_pipe.hunt_redlines_for_project)
+assert "app_cache" not in src, "app_cache should be removed"
+assert "sl_cache.pop(sl_pno, None)" in src and "sl_surf_cache.pop(sl_pno, None)" in src
+
+print(json.dumps({"ok": True}))
+`;
+    const { stdout } = await execFileAsync(pyExe, ['-c', pyScript], { timeout: 60000 });
+    const parsed = JSON.parse(stdout.trim());
+    assert.strictEqual(parsed.ok, true);
+  });
 });

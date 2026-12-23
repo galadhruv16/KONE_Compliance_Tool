@@ -1,5 +1,6 @@
 import { Request, Response, NextFunction } from 'express';
 import { logger } from '../logging/logger.js';
+import { sanitizeWorkerText } from '../services/gads/pythonWorker.js';
 import { ApiResponse } from '../types/api.js';
 
 export function errorHandler(
@@ -24,6 +25,7 @@ export function errorHandler(
       error: {
         code: 'INVALID_JSON',
         message: 'Request body contains malformed JSON.',
+        correlationId: req.correlationId,
       },
     } satisfies ApiResponse);
     return;
@@ -40,6 +42,7 @@ export function errorHandler(
       error: {
         code: 'PAYLOAD_TOO_LARGE',
         message: 'Request JSON payload exceeds the 5 MB limit.',
+        correlationId: req.correlationId,
       },
     } satisfies ApiResponse);
     return;
@@ -47,7 +50,8 @@ export function errorHandler(
 
   logger.error('Unhandled server error', {
     correlationId: req.correlationId,
-    error: err.message,
+    errorName: err.name,
+    error: sanitizeWorkerText(err.message),
     path: req.path,
     method: req.method,
   });
@@ -57,6 +61,7 @@ export function errorHandler(
     error: {
       code: 'INTERNAL_SERVER_ERROR',
       message: 'An unexpected internal error occurred.',
+      correlationId: req.correlationId,
     },
   };
 

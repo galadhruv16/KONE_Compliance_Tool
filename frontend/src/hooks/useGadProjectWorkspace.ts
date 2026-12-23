@@ -119,7 +119,20 @@ export function useGadProjectWorkspace(projectId: string) {
     setRedlines(null);
     setResults(null);
     setPreviewModal(null);
+    setUploadingSlot(null);
     setUploadPercent(null);
+    setIsTriaging(false);
+    setIsScanningGSheets(false);
+    setIsConfirmingRoster(false);
+    setIsDiscovering(false);
+    setIsDiscoveringAndProposing(false);
+    setIsUpdatingPage(false);
+    setIsProposingMapping(false);
+    setIsSavingMapping(false);
+    setIsExtractingSpecs(false);
+    setIsHuntingRedlines(false);
+    setIsComparing(false);
+    setIsAnalyzing(false);
     setSlotErrors({ slPdf: null, approvedPdf: null });
 
     const load = async () => {
@@ -174,6 +187,7 @@ export function useGadProjectWorkspace(projectId: string) {
     setUploadPercent(0);
     setSlotErrors((prev) => ({ ...prev, [slot]: null }));
     setActionError(null);
+    setAnalyzeError(null);
 
     try {
       const updated = await uploadGadProjectFilesWithProgress(
@@ -208,6 +222,7 @@ export function useGadProjectWorkspace(projectId: string) {
     const targetId = projectId;
     setIsTriaging(true);
     setActionError(null);
+    setAnalyzeError(null);
     try {
       const updated = await runGadPageTriage(targetId);
       if (!isCurrent(targetId)) return;
@@ -230,6 +245,7 @@ export function useGadProjectWorkspace(projectId: string) {
     const targetId = projectId;
     setIsScanningGSheets(true);
     setActionError(null);
+    setAnalyzeError(null);
     try {
       const updated = await scanGadGSheetsForRoster(targetId);
       if (!isCurrent(targetId)) return null;
@@ -257,6 +273,7 @@ export function useGadProjectWorkspace(projectId: string) {
     const targetId = projectId;
     setIsConfirmingRoster(true);
     setActionError(null);
+    setAnalyzeError(null);
     try {
       const confirmed = await confirmGadRoster(targetId, decisions);
       if (!isCurrent(targetId)) return null;
@@ -295,6 +312,7 @@ export function useGadProjectWorkspace(projectId: string) {
     const targetId = projectId;
     setIsDiscoveringAndProposing(true);
     setActionError(null);
+    setAnalyzeError(null);
     try {
       const res = await discoverAndProposeGadMapping(targetId);
       if (!isCurrent(targetId)) return null;
@@ -320,6 +338,7 @@ export function useGadProjectWorkspace(projectId: string) {
     const targetId = projectId;
     setIsDiscovering(true);
     setActionError(null);
+    setAnalyzeError(null);
     try {
       const updated = await discoverGadSheets(targetId);
       if (!isCurrent(targetId)) return;
@@ -343,6 +362,7 @@ export function useGadProjectWorkspace(projectId: string) {
     const targetId = projectId;
     setIsProposingMapping(true);
     setActionError(null);
+    setAnalyzeError(null);
     try {
       const res = await proposeGadMapping(targetId);
       if (!isCurrent(targetId)) return;
@@ -370,6 +390,7 @@ export function useGadProjectWorkspace(projectId: string) {
     const targetId = projectId;
     setIsSavingMapping(true);
     setActionError(null);
+    setAnalyzeError(null);
     try {
       const res = await saveGadMapping(targetId, { elevators, sheetPairs, lock });
       if (!isCurrent(targetId)) return null;
@@ -421,6 +442,7 @@ export function useGadProjectWorkspace(projectId: string) {
     const targetId = projectId;
     setIsExtractingSpecs(true);
     setActionError(null);
+    setAnalyzeError(null);
     try {
       const res = await extractGadProjectSpecs(targetId);
       if (!isCurrent(targetId)) return;
@@ -443,6 +465,7 @@ export function useGadProjectWorkspace(projectId: string) {
     const targetId = projectId;
     setIsHuntingRedlines(true);
     setActionError(null);
+    setAnalyzeError(null);
     try {
       const res = await huntGadProjectRedlines(targetId);
       if (!isCurrent(targetId)) return;
@@ -464,6 +487,7 @@ export function useGadProjectWorkspace(projectId: string) {
     const targetId = projectId;
     setIsComparing(true);
     setActionError(null);
+    setAnalyzeError(null);
     try {
       const res = await runGadProjectComparison(targetId);
       if (!isCurrent(targetId)) return;
@@ -530,6 +554,7 @@ export function useGadProjectWorkspace(projectId: string) {
     const targetId = projectId;
     setIsUpdatingPage(true);
     setActionError(null);
+    setAnalyzeError(null);
     try {
       const updated = await updateGadPageTriageOverride(targetId, {
         slot,
@@ -561,6 +586,7 @@ export function useGadProjectWorkspace(projectId: string) {
     const targetId = projectId;
     setIsUpdatingPage(true);
     setActionError(null);
+    setAnalyzeError(null);
     try {
       const updated = await updateGadPageTriageOverride(targetId, {
         slot,

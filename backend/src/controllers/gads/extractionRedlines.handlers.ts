@@ -50,6 +50,10 @@ export function createExtractionRedlineHandlers(
           throw new ProjectNotFoundError();
         }
 
+        if (req.destroyed || res.destroyed || res.writableEnded) {
+          return;
+        }
+
         res.setHeader('Content-Type', 'text/event-stream');
         res.setHeader('Cache-Control', 'no-cache, no-transform');
         res.setHeader('Connection', 'keep-alive');
@@ -58,17 +62,31 @@ export function createExtractionRedlineHandlers(
 
         let closed = false;
         let heartbeat: NodeJS.Timeout | null = null;
-        let unsubscribe: () => void = () => undefined;
+        let unsubscribe: (() => void) | null = null;
 
         const cleanup = () => {
-          if (closed) return;
           closed = true;
           if (heartbeat) {
             clearInterval(heartbeat);
             heartbeat = null;
           }
-          unsubscribe();
+          if (unsubscribe) {
+            const unsub = unsubscribe;
+            unsubscribe = null;
+            try {
+              unsub();
+            } catch {
+              // Ensure teardown stays idempotent even if unsubscribe throws
+            }
+          }
+          req.removeListener?.('close', cleanup);
+          res.removeListener?.('close', cleanup);
+          res.removeListener?.('error', cleanup);
         };
+
+        req.on('close', cleanup);
+        res.on('close', cleanup);
+        res.on('error', cleanup);
 
         const sendEvent = (evt: unknown) => {
           if (closed || res.writableEnded || res.destroyed) return;
@@ -81,8 +99,17 @@ export function createExtractionRedlineHandlers(
 
         // Emit immediate snapshot
         sendEvent(store.progressTracker.getSnapshot(projectId));
+        if (closed || res.writableEnded || res.destroyed) {
+          cleanup();
+          return;
+        }
 
         unsubscribe = store.progressTracker.subscribe(projectId, sendEvent);
+        if (closed || res.writableEnded || res.destroyed) {
+          cleanup();
+          return;
+        }
+
         heartbeat = setInterval(() => {
           if (closed || res.writableEnded || res.destroyed) {
             cleanup();
@@ -95,10 +122,6 @@ export function createExtractionRedlineHandlers(
           }
         }, 15_000);
         heartbeat.unref();
-
-        req.on('close', cleanup);
-        res.on('close', cleanup);
-        res.on('error', cleanup);
       } catch (err) {
         if (handleKnownWorkspaceError(err, req, res)) return;
         next(err);

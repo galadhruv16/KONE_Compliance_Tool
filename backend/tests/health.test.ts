@@ -1,7 +1,11 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert';
+import express from 'express';
+import { MulterError } from 'multer';
 import request from 'supertest';
 import { createApp } from '../src/app.js';
+import { errorHandler } from '../src/middleware/errorHandler.js';
+import { createMulterUploadErrorHandler } from '../src/middleware/uploadErrorHandler.js';
 
 describe('Health Check API', () => {
   const app = createApp();
@@ -48,5 +52,80 @@ describe('Health Check API', () => {
       .get('/api/v1/health')
       .set('Origin', 'http://127.0.0.1:3030');
     assert.strictEqual(secondAllowed.headers['access-control-allow-origin'], 'http://127.0.0.1:3030');
+  });
+
+  it('errorHandler includes correlationId on 400 malformed JSON and redacts paths in 500 logs', async () => {
+    const corrId = 'corr-malformed-json-1';
+    const badJsonRes = await request(app)
+      .post('/api/v1/health')
+      .set('x-correlation-id', corrId)
+      .set('Content-Type', 'application/json')
+      .send('{"broken":');
+
+    assert.strictEqual(badJsonRes.status, 400);
+    assert.strictEqual(badJsonRes.body.error.code, 'INVALID_JSON');
+    assert.strictEqual(badJsonRes.body.error.correlationId, corrId);
+
+    const errApp = express();
+    errApp.use((req, _res, next) => {
+      req.correlationId = 'corr-boom-500';
+      next();
+    });
+    errApp.get('/boom', () => {
+      throw new Error(
+        'Cannot read C:\\Program Files (x86)\\ODA\\secret.exe or \\\\fileserver\\kone\\G-1.dwg'
+      );
+    });
+    errApp.use(errorHandler);
+
+    const loggedLines: string[] = [];
+    const origConsoleError = console.error;
+    console.error = (...args: unknown[]) => {
+      loggedLines.push(args.map(String).join(' '));
+    };
+    try {
+      const boomRes = await request(errApp).get('/boom');
+      assert.strictEqual(boomRes.status, 500);
+      assert.strictEqual(boomRes.body.error.code, 'INTERNAL_SERVER_ERROR');
+      assert.strictEqual(boomRes.body.error.correlationId, 'corr-boom-500');
+      assert.ok(loggedLines.length >= 1, 'Expected unhandled error to be logged');
+      const parsedLog = JSON.parse(loggedLines[0]!) as {
+        errorName?: string;
+        error?: string;
+        correlationId?: string;
+      };
+      assert.strictEqual(parsedLog.correlationId, 'corr-boom-500');
+      assert.strictEqual(parsedLog.errorName, 'Error');
+      assert.ok(parsedLog.error && !parsedLog.error.includes('Program Files'), 'Expected drive path redacted');
+      assert.ok(parsedLog.error && !parsedLog.error.includes('fileserver'), 'Expected UNC path redacted');
+      assert.ok(parsedLog.error && parsedLog.error.includes('<path>'));
+    } finally {
+      console.error = origConsoleError;
+    }
+  });
+
+  it('uploadErrorHandler includes correlationId on 413 and 400 Multer errors', async () => {
+    const uploadApp = express();
+    uploadApp.use((req, _res, next) => {
+      req.correlationId = 'corr-upload-err';
+      next();
+    });
+    uploadApp.post('/too-big', (_req, _res, next) => {
+      next(new MulterError('LIMIT_FILE_SIZE'));
+    });
+    uploadApp.post('/bad-field', (_req, _res, next) => {
+      next(new MulterError('LIMIT_UNEXPECTED_FILE', 'extra'));
+    });
+    uploadApp.use(createMulterUploadErrorHandler(50));
+
+    const tooBigRes = await request(uploadApp).post('/too-big');
+    assert.strictEqual(tooBigRes.status, 413);
+    assert.strictEqual(tooBigRes.body.error.code, 'FILE_TOO_LARGE');
+    assert.strictEqual(tooBigRes.body.error.correlationId, 'corr-upload-err');
+
+    const badFieldRes = await request(uploadApp).post('/bad-field');
+    assert.strictEqual(badFieldRes.status, 400);
+    assert.strictEqual(badFieldRes.body.error.code, 'INVALID_UPLOAD_FIELDS');
+    assert.strictEqual(badFieldRes.body.error.correlationId, 'corr-upload-err');
   });
 });

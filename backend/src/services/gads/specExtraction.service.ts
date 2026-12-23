@@ -4,7 +4,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { GadPageExtractionResult, GadSheetCategory, GadSubViewTag } from '../../types/gad.js';
 import { PdfValidationError } from './pdfInventory.service.js';
-import { PythonWorkerError, PythonWorkerProgressEvent, runPythonWorkerJson } from './pythonWorker.js';
+import {
+  PythonWorkerError,
+  PythonWorkerProgressEvent,
+  runPythonWorkerJson,
+  sanitizeWorkerText,
+} from './pythonWorker.js';
 
 export interface SpecExtractionPageInput {
   pageNumber: number;
@@ -128,7 +133,7 @@ export class PythonSpecExtractionWorker implements SpecExtractionWorker {
       if (!parsed.ok || !Array.isArray(parsed.slPages) || !Array.isArray(parsed.approvedPages)) {
         throw new PdfValidationError(
           parsed.code || 'SPEC_EXTRACTION_FAILED',
-          parsed.message || 'Drawing spec and floor-chart extraction failed.',
+          sanitizeWorkerText(parsed.message ?? '') || 'Drawing spec and floor-chart extraction failed.',
           422
         );
       }

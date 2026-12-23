@@ -178,7 +178,6 @@ def hunt_redlines_for_project(payload: Dict[str, Any]) -> Dict[str, Any]:
     filtered_noise: List[Dict[str, Any]] = []
     scanned_app_pages: Set[int] = set()
     sl_cache: Dict[int, np.ndarray] = {}
-    app_cache: Dict[int, np.ndarray] = {}
     sl_surf_cache: Dict[int, Tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
 
     # Consolidate unique Approved pages across pairs so each Approved page is scanned once
@@ -212,161 +211,170 @@ def hunt_redlines_for_project(payload: Dict[str, Any]) -> Dict[str, Any]:
         sl_doc = fitz.open(sl_pdf_path) if sl_pdf_path else None
         app_doc = fitz.open(app_pdf_path) if app_pdf_path else None
 
-        crop_seq = 1
-        for app_pno in sorted(app_page_plan.keys()):
-            if not app_doc or app_pno < 1 or app_pno > len(app_doc):
-                continue
+        sorted_app_pnos = sorted(app_page_plan.keys())
+        sl_last_idx: Dict[int, int] = {}
+        for loop_idx, pno in enumerate(sorted_app_pnos):
+            sc = app_page_plan[pno]["slPage"]
+            if sc:
+                sl_last_idx[int(sc["pageNumber"])] = loop_idx
 
+        crop_seq = 1
+        for loop_idx, app_pno in enumerate(sorted_app_pnos):
             plan = app_page_plan[app_pno]
-            app_cfg = plan["approvedPage"]
             sl_cfg = plan["slPage"]
             sl_pno = int(sl_cfg["pageNumber"]) if sl_cfg else None
+            try:
+                if not app_doc or app_pno < 1 or app_pno > len(app_doc):
+                    continue
 
-            if app_pno not in app_cache:
-                app_cache[app_pno] = render_upright_bgr(
+                app_cfg = plan["approvedPage"]
+                app_bgr = render_upright_bgr(
                     app_doc[app_pno - 1],
                     int(app_cfg.get("rotationDeg") or 0),
                     float(app_cfg.get("skewDeg") or 0.0),
                 )
-            app_bgr = app_cache[app_pno]
-            img_h, img_w = app_bgr.shape[:2]
-            scanned_app_pages.add(app_pno)
+                img_h, img_w = app_bgr.shape[:2]
+                scanned_app_pages.add(app_pno)
 
-            sl_bgr: Optional[np.ndarray] = None
-            if sl_pno and sl_doc and 1 <= sl_pno <= len(sl_doc):
-                if sl_pno not in sl_cache:
-                    sl_cache[sl_pno] = render_upright_bgr(
-                        sl_doc[sl_pno - 1],
-                        int(sl_cfg.get("rotationDeg") or 0),
-                        float(sl_cfg.get("skewDeg") or 0.0),
-                    )
-                sl_bgr = sl_cache[sl_pno]
+                sl_bgr: Optional[np.ndarray] = None
+                if sl_pno and sl_doc and 1 <= sl_pno <= len(sl_doc):
+                    if sl_pno not in sl_cache:
+                        sl_cache[sl_pno] = render_upright_bgr(
+                            sl_doc[sl_pno - 1],
+                            int(sl_cfg.get("rotationDeg") or 0),
+                            float(sl_cfg.get("skewDeg") or 0.0),
+                        )
+                    sl_bgr = sl_cache[sl_pno]
 
-            noise_mask, page_noise = build_noise_mask_and_log(app_bgr, app_pno)
-            filtered_noise.extend(page_noise)
+                noise_mask, page_noise = build_noise_mask_and_log(app_bgr, app_pno)
+                filtered_noise.extend(page_noise)
 
-            # 1. Digital PDF Annotations (FreeText, Text, Ink, Popup, Line, Highlight, StrikeOut, etc.)
-            digital_annots = detect_digital_annotations(
-                app_doc[app_pno - 1],
-                int(app_cfg.get("rotationDeg") or 0),
-                img_w,
-                img_h,
-            )
-
-            # 2. Colored-Ink Comments & Markups (Red, Blue, Green, Purple, Highlighter)
-            ink_boxes = detect_color_ink_regions(app_bgr, noise_mask)
-
-            # 3. Black-Ink Handwritten Comments & Cross-Outs (Stroke morphology + diagonal cross checks)
-            annot_boxes = [d["box"] for d in digital_annots]
-            bw_boxes = detect_black_handwriting_regions(app_bgr, noise_mask, ink_boxes + annot_boxes)
-
-            work_items: List[Tuple[str, Tuple[int, int, int, int, str], Optional[Dict[str, Any]]]] = (
-                [("DIGITAL_ANNOTATION", d["box"], d) for d in digital_annots]
-                + [("COLOR_INK_HSV", b, None) for b in ink_boxes]
-                + [("BLACK_HANDWRITING", b, None) for b in bw_boxes]
-            )
-            if not work_items:
-                continue
-
-            engine = get_ocr()
-            sl_surfaces: Optional[Tuple[np.ndarray, np.ndarray, np.ndarray]] = None
-            if sl_pno and sl_bgr is not None:
-                if sl_pno not in sl_surf_cache:
-                    sl_surf_cache[sl_pno] = prepare_sl_match_surfaces(sl_bgr)
-                sl_surfaces = sl_surf_cache[sl_pno]
-
-            safe_pair_id = _sanitize_pair_id(plan["pairId"])
-            for det_kind, box, meta in work_items[:25]:
-                base_name = f"redline_{safe_pair_id}_p{app_pno}_{crop_seq:03d}"
-                crop_seq += 1
-
-                rect_norm, sl_rect_norm, app_crop_file, sl_crop_file, app_crop_img, sl_crop_img, _ = (
-                    save_padded_crop_pair(
-                        app_bgr,
-                        sl_bgr,
-                        box[:4],
-                        crops_dir,
-                        base_name,
-                        det_kind=det_kind,
-                        sl_surfaces=sl_surfaces,
-                        ocr_engine=engine,
-                    )
+                # 1. Digital PDF Annotations (FreeText, Text, Ink, Popup, Line, Highlight, StrikeOut, etc.)
+                digital_annots = detect_digital_annotations(
+                    app_doc[app_pno - 1],
+                    int(app_cfg.get("rotationDeg") or 0),
+                    img_w,
+                    img_h,
                 )
-                location_label = compute_location_label(rect_norm)
 
-                if det_kind == "DIGITAL_ANNOTATION" and meta is not None:
-                    ocr_txt = str(meta.get("content") or "").strip()
-                    ocr_conf = 0.98
-                elif det_kind == "COLOR_INK_HSV":
-                    ink_only_crop = isolate_color_ink_for_ocr(app_crop_img)
-                    ocr_txt, ocr_conf, _ = run_ocr_on_crop(engine, ink_only_crop)
-                    if len(ocr_txt.strip()) <= 2:
-                        full_app_txt, full_conf, _ = run_ocr_on_crop(engine, app_crop_img)
-                        if full_app_txt.strip():
-                            ocr_txt = full_app_txt
-                            ocr_conf = max(ocr_conf, full_conf)
-                else:
-                    ocr_txt, ocr_conf, _ = run_ocr_on_crop(engine, app_crop_img)
+                # 2. Colored-Ink Comments & Markups (Red, Blue, Green, Purple, Highlighter)
+                ink_boxes = detect_color_ink_regions(app_bgr, noise_mask)
 
-                is_seal = det_kind != "DIGITAL_ANNOTATION" and is_circular_seal_crop(app_bgr, box[:4])
-                is_stamp_txt = det_kind != "DIGITAL_ANNOTATION" and is_approval_stamp_text(ocr_txt, rect_norm)
-                has_safety_cue = has_engineering_safety_cue(ocr_txt) and not is_formal_title_block_zone(rect_norm)
+                # 3. Black-Ink Handwritten Comments & Cross-Outs (Stroke morphology + diagonal cross checks)
+                annot_boxes = [d["box"] for d in digital_annots]
+                bw_boxes = detect_black_handwriting_regions(app_bgr, noise_mask, ink_boxes + annot_boxes)
 
-                if is_stamp_txt or (is_seal and not has_safety_cue):
-                    if sl_crop_file:
-                        (crops_dir / sl_crop_file).unlink(missing_ok=True)
-                    filtered_noise.append(
-                        {
-                            "sourcePage": app_pno,
-                            "category": "APPROVAL_STAMP",
-                            "label": ocr_txt[:60] or ("Circular approval seal" if is_seal else "Approval stamp/signature"),
-                            "rectNorm": list(rect_norm),
-                            "locationLabel": location_label,
-                            "inkColor": box[4],
-                            "cropFilename": app_crop_file,
-                            "reason": "Circular approval seal" if is_seal else "Title-block / approval signature zone",
-                        }
-                    )
+                work_items: List[Tuple[str, Tuple[int, int, int, int, str], Optional[Dict[str, Any]]]] = (
+                    [("DIGITAL_ANNOTATION", d["box"], d) for d in digital_annots]
+                    + [("COLOR_INK_HSV", b, None) for b in ink_boxes]
+                    + [("BLACK_HANDWRITING", b, None) for b in bw_boxes]
+                )
+                if not work_items:
                     continue
 
-                sl_ctx_lines: List[str] = []
-                if sl_crop_img is not None:
-                    _, _, sl_ctx_lines = run_ocr_on_crop(engine, sl_crop_img)
+                engine = get_ocr()
+                sl_surfaces: Optional[Tuple[np.ndarray, np.ndarray, np.ndarray]] = None
+                if sl_pno and sl_bgr is not None:
+                    if sl_pno not in sl_surf_cache:
+                        sl_surf_cache[sl_pno] = prepare_sl_match_surfaces(sl_bgr)
+                    sl_surfaces = sl_surf_cache[sl_pno]
 
-                if det_kind == "DIGITAL_ANNOTATION":
-                    subtype = meta.get("subtype") if meta else "Markup"
-                    review_reason = f"Digital {subtype} annotation at {location_label}; verify engineering impact."
-                elif det_kind == "BLACK_HANDWRITING":
-                    review_reason = f"Handwritten black-ink comment or cross-out at {location_label}; confirm visually."
-                else:
-                    review_reason = f"Colored-ink ({box[4]}) markup at {location_label}; inspect crop preview."
+                safe_pair_id = _sanitize_pair_id(plan["pairId"])
+                for det_kind, box, meta in work_items[:25]:
+                    base_name = f"redline_{safe_pair_id}_p{app_pno}_{crop_seq:03d}"
+                    crop_seq += 1
 
-                provisional.append(
-                    {
-                        "findingId": "",
-                        "pairId": str(plan["pairId"]),
-                        "slPageNumber": sl_pno,
-                        "approvedPageNumber": app_pno,
-                        "sheetCategory": plan["sheetCategory"],
-                        "sheetCode": plan["sheetCode"],
-                        "elevatorIds": list(plan["elevatorIds"]),
-                        "detectorKind": det_kind,
-                        "inkColor": box[4],
-                        "locationLabel": location_label,
-                        "approvedRectNorm": list(rect_norm),
-                        "slRectNorm": list(sl_rect_norm) if sl_rect_norm else None,
-                        "approvedCropFilename": app_crop_file,
-                        "slCropFilename": sl_crop_file,
-                        "ocrText": ocr_txt,
-                        "nearestCadContext": sl_ctx_lines,
-                        "ocrConfidence": ocr_conf,
-                        "visionReaderMode": "OFFLINE_OCR",
-                        "requiresHumanReview": True,
-                        "reviewReason": review_reason,
-                        "_words": _ocr_word_tokens(ocr_txt),
-                        "_hist": _compute_crop_hist(app_crop_img),
-                    }
-                )
+                    rect_norm, sl_rect_norm, app_crop_file, sl_crop_file, app_crop_img, sl_crop_img, _ = (
+                        save_padded_crop_pair(
+                            app_bgr,
+                            sl_bgr,
+                            box[:4],
+                            crops_dir,
+                            base_name,
+                            det_kind=det_kind,
+                            sl_surfaces=sl_surfaces,
+                            ocr_engine=engine,
+                        )
+                    )
+                    location_label = compute_location_label(rect_norm)
+
+                    if det_kind == "DIGITAL_ANNOTATION" and meta is not None:
+                        ocr_txt = str(meta.get("content") or "").strip()
+                        ocr_conf = 0.98
+                    elif det_kind == "COLOR_INK_HSV":
+                        ink_only_crop = isolate_color_ink_for_ocr(app_crop_img)
+                        ocr_txt, ocr_conf, _ = run_ocr_on_crop(engine, ink_only_crop)
+                        if len(ocr_txt.strip()) <= 2:
+                            full_app_txt, full_conf, _ = run_ocr_on_crop(engine, app_crop_img)
+                            if full_app_txt.strip():
+                                ocr_txt = full_app_txt
+                                ocr_conf = max(ocr_conf, full_conf)
+                    else:
+                        ocr_txt, ocr_conf, _ = run_ocr_on_crop(engine, app_crop_img)
+
+                    is_seal = det_kind != "DIGITAL_ANNOTATION" and is_circular_seal_crop(app_bgr, box[:4])
+                    is_stamp_txt = det_kind != "DIGITAL_ANNOTATION" and is_approval_stamp_text(ocr_txt, rect_norm)
+                    has_safety_cue = has_engineering_safety_cue(ocr_txt) and not is_formal_title_block_zone(rect_norm)
+
+                    if is_stamp_txt or (is_seal and not has_safety_cue):
+                        if sl_crop_file:
+                            (crops_dir / sl_crop_file).unlink(missing_ok=True)
+                        filtered_noise.append(
+                            {
+                                "sourcePage": app_pno,
+                                "category": "APPROVAL_STAMP",
+                                "label": ocr_txt[:60] or ("Circular approval seal" if is_seal else "Approval stamp/signature"),
+                                "rectNorm": list(rect_norm),
+                                "locationLabel": location_label,
+                                "inkColor": box[4],
+                                "cropFilename": app_crop_file,
+                                "reason": "Circular approval seal" if is_seal else "Title-block / approval signature zone",
+                            }
+                        )
+                        continue
+
+                    sl_ctx_lines: List[str] = []
+                    if sl_crop_img is not None:
+                        _, _, sl_ctx_lines = run_ocr_on_crop(engine, sl_crop_img)
+
+                    if det_kind == "DIGITAL_ANNOTATION":
+                        subtype = meta.get("subtype") if meta else "Markup"
+                        review_reason = f"Digital {subtype} annotation at {location_label}; verify engineering impact."
+                    elif det_kind == "BLACK_HANDWRITING":
+                        review_reason = f"Handwritten black-ink comment or cross-out at {location_label}; confirm visually."
+                    else:
+                        review_reason = f"Colored-ink ({box[4]}) markup at {location_label}; inspect crop preview."
+
+                    provisional.append(
+                        {
+                            "findingId": "",
+                            "pairId": str(plan["pairId"]),
+                            "slPageNumber": sl_pno,
+                            "approvedPageNumber": app_pno,
+                            "sheetCategory": plan["sheetCategory"],
+                            "sheetCode": plan["sheetCode"],
+                            "elevatorIds": list(plan["elevatorIds"]),
+                            "detectorKind": det_kind,
+                            "inkColor": box[4],
+                            "locationLabel": location_label,
+                            "approvedRectNorm": list(rect_norm),
+                            "slRectNorm": list(sl_rect_norm) if sl_rect_norm else None,
+                            "approvedCropFilename": app_crop_file,
+                            "slCropFilename": sl_crop_file,
+                            "ocrText": ocr_txt,
+                            "nearestCadContext": sl_ctx_lines,
+                            "ocrConfidence": ocr_conf,
+                            "visionReaderMode": "OFFLINE_OCR",
+                            "requiresHumanReview": True,
+                            "reviewReason": review_reason,
+                            "_words": _ocr_word_tokens(ocr_txt),
+                            "_hist": _compute_crop_hist(app_crop_img),
+                        }
+                    )
+            finally:
+                if sl_pno is not None and sl_last_idx.get(sl_pno) == loop_idx:
+                    sl_cache.pop(sl_pno, None)
+                    sl_surf_cache.pop(sl_pno, None)
 
     finally:
         if sl_doc:

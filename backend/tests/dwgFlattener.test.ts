@@ -456,4 +456,222 @@ print(json.dumps({
       await fs.rm(workDir, { recursive: true, force: true });
     }
   });
+
+  it('never probes UNC, absolute, drive-prefixed, or parent-traversal XREF paths and redacts warnings', async () => {
+    const workDir = await fs.mkdtemp(path.join(os.tmpdir(), 'kone-dwg-flat-unc-'));
+    try {
+      const script = `
+import json, sys
+from pathlib import Path
+import ezdxf
+sys.path.insert(0, ${JSON.stringify(PYTHON_DIR)})
+from dwg import flattener
+
+work = Path(sys.argv[1])
+doc = ezdxf.new("R2010")
+b = doc.blocks.new("Border")
+b.add_lwpolyline([(0, 0), (1000, 0), (1000, 700), (0, 700)], close=True)
+msp = doc.modelspace()
+msp.add_blockref("Border", insert=(0, 0))
+for i in range(20):
+    msp.add_text(f"LABEL {i}", dxfattribs={"height": 2.5}).set_placement((50, 50 + i * 15))
+
+doc.add_xref_def(filename=r"\\\\192.0.2.99\\secret_share\\dir\\unc_ref.dwg", name="UNC_XREF")
+doc.add_xref_def(filename=r"C:\\Users\\alice\\private\\abs_ref.dwg", name="ABS_XREF")
+doc.add_xref_def(filename="../escape/parent_ref.dwg", name="PARENT_XREF")
+# Valid bare filename sitting in base_dir
+(work / "local_ok.dwg").write_bytes(b"AC1024")
+doc.add_xref_def(filename="local_ok.dwg", name="LOCAL_OK")
+
+out = work / "unc_xref.dxf"
+doc.saveas(out)
+
+# Also verify in-memory unnamed xref block falls back to sanitized basename (ezdxf drops empty block names on save)
+doc_unnamed = ezdxf.new("R2010")
+doc_unnamed.add_xref_def(filename=r"\\\\192.0.2.99\\secret_share\\dir\\unc_ref.dwg", name="")
+
+probed = []
+orig_is_file = Path.is_file
+def spy_is_file(self):
+    probed.append(str(self))
+    return orig_is_file(self)
+
+Path.is_file = spy_is_file
+try:
+    flat = flattener.flatten_dxf_sheet(out)
+    unnamed_unresolved = flattener._collect_unresolved_xrefs(doc_unnamed, out)
+finally:
+    Path.is_file = orig_is_file
+
+print(json.dumps({
+    "unresolved": flat.unresolved_xrefs,
+    "unnamedUnresolved": unnamed_unresolved,
+    "warnings": flat.health_warnings,
+    "probed": probed,
+}))
+`;
+      const res = await runPythonJson<{
+        unresolved: string[];
+        unnamedUnresolved: string[];
+        warnings: string[];
+        probed: string[];
+      }>(script, [workDir]);
+
+      assert.ok(res.unresolved.includes('UNC_XREF'));
+      assert.deepEqual(res.unnamedUnresolved, ['unc_ref.dwg']);
+      assert.ok(res.unresolved.includes('ABS_XREF'));
+      assert.ok(res.unresolved.includes('PARENT_XREF'));
+      assert.equal(res.unresolved.includes('LOCAL_OK'), false);
+      assert.equal(
+        res.warnings.some((w) => w.includes('192.0.2.99') || w.includes('secret_share') || w.includes('alice')),
+        false
+      );
+      assert.equal(
+        res.probed.some((p) => p.includes('192.0.2.99') || p.includes('alice') || p.includes('escape')),
+        false
+      );
+    } finally {
+      await fs.rm(workDir, { recursive: true, force: true });
+    }
+  });
+
+  it('skips dimlfac on angular dims and extracts X/Y ordinate axes via group-70 bit 64', async () => {
+    const workDir = await fs.mkdtemp(path.join(os.tmpdir(), 'kone-dwg-flat-dimlfac-'));
+    try {
+      const script = `
+import json, sys
+from pathlib import Path
+import ezdxf
+from ezdxf.math import Vec3
+sys.path.insert(0, ${JSON.stringify(PYTHON_DIR)})
+from dwg.flattener import _safe_dimension_measurement
+
+doc = ezdxf.new("R2010")
+style = doc.dimstyles.new("SCALED10")
+style.dxf.dimlfac = 10.0
+msp = doc.modelspace()
+lin = msp.add_linear_dim(base=(0, 20), p1=(0, 0), p2=(100, 0), dimstyle="SCALED10").dimension
+ang = msp.add_angular_dim_3p((5, 5), (0, 0), (10, 0), (0, 10), dimstyle="SCALED10").dimension
+
+class FakeDxf:
+    def __init__(self, dt):
+        self._dt = dt
+    def hasattr(self, k):
+        return k == "dimtype"
+    def get(self, k, default=None):
+        return self._dt if k == "dimtype" else default
+
+class FakeOrdinate:
+    def __init__(self, dt, vec):
+        self.dxf = FakeDxf(dt)
+        self.dimtype = dt & 15
+        self._vec = vec
+    def get_measurement(self):
+        return self._vec
+    def override(self):
+        return {"dimlfac": 2.0}
+
+ord_x = FakeOrdinate(102, Vec3(-123.0, 456.0, 0.0))  # 6 | 64 | 32
+ord_y = FakeOrdinate(38, Vec3(-123.0, 456.0, 0.0))   # 6 | 32
+
+print(json.dumps({
+    "linear": _safe_dimension_measurement(lin),
+    "angular": _safe_dimension_measurement(ang),
+    "ordinateX": _safe_dimension_measurement(ord_x),
+    "ordinateY": _safe_dimension_measurement(ord_y),
+}))
+`;
+      const res = await runPythonJson<{
+        linear: number;
+        angular: number;
+        ordinateX: number;
+        ordinateY: number;
+      }>(script, [workDir]);
+      assert.equal(res.linear, 1000);
+      assert.equal(res.angular, 90);
+      assert.equal(res.ordinateX, 246);
+      assert.equal(res.ordinateY, 912);
+    } finally {
+      await fs.rm(workDir, { recursive: true, force: true });
+    }
+  });
+
+  it('preserves \\pxql; before stripping, cleans MLEADER, detects 5-vertex unclosed border, and extracts ACAD_TABLE', async () => {
+    const workDir = await fs.mkdtemp(path.join(os.tmpdir(), 'kone-dwg-flat-rev007-021-'));
+    try {
+      const script = `
+import json, sys
+from pathlib import Path
+import ezdxf
+sys.path.insert(0, ${JSON.stringify(PYTHON_DIR)})
+from dwg.flattener import _plain_mtext_safe, clean_cad_text, flatten_dxf_sheet
+
+work = Path(sys.argv[1])
+
+# Direct clean_cad_text check: lowercase \\pxql; must not turn into newline + "xql;"
+direct_pxql = clean_cad_text(_plain_mtext_safe(r"\\pxql;\\LTEST\\l\\PSECOND"))
+direct_raw_px = clean_cad_text(r"\\pxql;TEXT")
+
+# 5-vertex unclosed-flag rectangular border (no Border block)
+doc = ezdxf.new("R2010")
+msp = doc.modelspace()
+msp.add_lwpolyline([(0, 0), (1000, 0), (1000, 700), (0, 700), (0, 0)], close=False)
+msp.add_text("KONE", dxfattribs={"height": 5.0}).set_placement((850, 50))
+msp.add_mtext(r"\\pxql;\\LHEADING\\l\\PVALUE 123").set_location((100, 500))
+
+# MLEADER with MTEXT formatting codes
+ml = msp.add_multileader_mtext("Standard")
+ml.quick_leader(content=r"{\\fArial;\\LNOTE LINE\\l\\PDETAIL 456}", target=ezdxf.math.Vec2(300, 400), segment1=ezdxf.math.Vec2(50, 50))
+
+# Block *T1 backing an ACAD_TABLE entity with real DXF AcDbBlockReference/AcDbTable tags
+tbl_blk = doc.blocks.new("*T1")
+tbl_blk.add_text("TABLE CELL A1", dxfattribs={"height": 4.0}).set_placement((10, 20))
+
+out = work / "combo.dxf"
+doc.saveas(out)
+# Inject raw ACAD_TABLE tags because ezdxf's factory.new() omits geometry/insert on export
+txt = out.read_text(encoding="utf-8")
+owner = msp.block_record_handle
+tbl_tags = (
+    f"0\\nACAD_TABLE\\n5\\nFEFE\\n330\\n{owner}\\n"
+    "100\\nAcDbEntity\\n8\\n0\\n"
+    "100\\nAcDbBlockReference\\n2\\n*T1\\n"
+    "10\\n200.0\\n20\\n300.0\\n30\\n0.0\\n"
+    "100\\nAcDbTable\\n"
+)
+marker = "ENTITIES\\n"
+idx = txt.find(marker) + len(marker)
+out.write_text(txt[:idx] + tbl_tags + txt[idx:], encoding="utf-8")
+flat = flatten_dxf_sheet(out)
+
+print(json.dumps({
+    "directPxql": direct_pxql,
+    "directRawPx": direct_raw_px,
+    "frameSource": flat.frame_source,
+    "texts": [{"text": t.text, "source": t.source, "x": round(t.x, 1), "y": round(t.y, 1)} for t in flat.text_atoms],
+}))
+`;
+      const res = await runPythonJson<{
+        directPxql: string;
+        directRawPx: string;
+        frameSource: string;
+        texts: Array<{ text: string; source: string; x: number; y: number }>;
+      }>(script, [workDir]);
+
+      assert.equal(res.directPxql, 'TEST\nSECOND');
+      assert.equal(res.directRawPx.includes('\n'), false);
+      assert.equal(res.frameSource, 'OUTER_RECT');
+      assert.ok(res.texts.some((t) => t.source === 'MTEXT' && t.text === 'HEADING\nVALUE 123'));
+      assert.ok(
+        res.texts.some((t) => t.source === 'MLEADER' && t.text === 'NOTE LINE\nDETAIL 456')
+      );
+      assert.ok(
+        res.texts.some(
+          (t) => t.source === 'ACAD_TABLE' && t.text === 'TABLE CELL A1' && t.x === 210 && t.y === 320
+        )
+      );
+    } finally {
+      await fs.rm(workDir, { recursive: true, force: true });
+    }
+  });
 });

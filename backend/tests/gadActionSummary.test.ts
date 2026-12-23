@@ -1269,4 +1269,145 @@ describe('Per-Elevator Action Summary Builder & Live Reactivity', () => {
     assert.equal(verifyRes.body.data.results.ms2Verdict, 'CLEAR_WITH_LOCAL_NOTES');
     assert.equal(verifyRes.body.data.results.actionSummary.totals.missingValues, 0);
   });
+
+  it('REV-011: honors signOff effectiveClassification on MATCH and MISSING table rows', () => {
+    const matchRowSl = makeTableRow({
+      rowId: 'row--L1--G_SHEET_CORE--rated_load',
+      elevatorId: 'L1',
+      parameterKey: 'rated_load',
+      parameterLabel: 'Rated Load',
+      slValue: '1000 kg',
+      approvedValue: '1000 kg',
+      status: 'MATCH',
+      linkedFindingId: 'f-match-sl',
+    });
+    const matchRowRev = makeTableRow({
+      rowId: 'row--L1--G_SHEET_CORE--rated_speed',
+      elevatorId: 'L1',
+      parameterKey: 'rated_speed',
+      parameterLabel: 'Rated Speed',
+      slValue: '1.5 m/s',
+      approvedValue: '1.5 m/s',
+      status: 'MATCH',
+      linkedFindingId: 'f-match-rev',
+    });
+    const missingRowSl = makeTableRow({
+      rowId: 'row--L1--G_SHEET_CORE--door_height',
+      elevatorId: 'L1',
+      parameterKey: 'door_height',
+      parameterLabel: 'Door Height',
+      slValue: '2100 mm',
+      approvedValue: null,
+      status: 'MISSING',
+      linkedFindingId: 'f-miss-sl',
+    });
+
+    const findings: GadComparisonFinding[] = [
+      {
+        findingId: 'f-match-sl',
+        layer: 'SPEC_DIMENSION_DIFF',
+        classification: 'REQUIRES_ENGINEERING_REVIEW',
+        elevatorIds: ['L1'],
+        sheetCategory: 'G_SHEET',
+        sheetCode: 'G-1',
+        slPageNumber: 1,
+        approvedPageNumber: 2,
+        parameterKey: 'rated_load',
+        title: 'Rated Load Review',
+        slValue: '1000 kg',
+        approvedValue: '1000 kg',
+        rationale: 'Signed off as SL impact.',
+        slCropFilename: null,
+        approvedCropFilename: null,
+        similarToExpanded: false,
+        signOff: {
+          decision: 'CONFIRMED_SL_IMPACT',
+          effectiveClassification: 'SUPPLY_LINE_IMPACT',
+          comment: 'Manual override SL',
+          signedOffAt: '2026-12-23T00:00:00.000Z',
+        },
+      },
+      {
+        findingId: 'f-match-rev',
+        layer: 'SPEC_DIMENSION_DIFF',
+        classification: 'SUPPLY_LINE_IMPACT',
+        elevatorIds: ['L1'],
+        sheetCategory: 'G_SHEET',
+        sheetCode: 'G-1',
+        slPageNumber: 1,
+        approvedPageNumber: 2,
+        parameterKey: 'rated_speed',
+        title: 'Rated Speed Review',
+        slValue: '1.5 m/s',
+        approvedValue: '1.5 m/s',
+        rationale: 'Re-opened for review.',
+        slCropFilename: null,
+        approvedCropFilename: null,
+        similarToExpanded: false,
+        signOff: {
+          decision: 'REOPEN_REVIEW',
+          effectiveClassification: 'REQUIRES_ENGINEERING_REVIEW',
+          comment: 'Need speed check',
+          signedOffAt: '2026-12-23T00:00:00.000Z',
+        },
+      },
+      {
+        findingId: 'f-miss-sl',
+        layer: 'SPEC_DIMENSION_DIFF',
+        classification: 'REQUIRES_ENGINEERING_REVIEW',
+        elevatorIds: ['L1'],
+        sheetCategory: 'G_SHEET',
+        sheetCode: 'G-1',
+        slPageNumber: 1,
+        approvedPageNumber: 2,
+        parameterKey: 'door_height',
+        title: 'Door Height Missing on Approved',
+        slValue: '2100 mm',
+        approvedValue: null,
+        rationale: 'Confirmed SL impact.',
+        slCropFilename: null,
+        approvedCropFilename: null,
+        similarToExpanded: false,
+        signOff: {
+          decision: 'CONFIRMED_SL_IMPACT',
+          effectiveClassification: 'SUPPLY_LINE_IMPACT',
+          comment: 'Door height changed',
+          signedOffAt: '2026-12-23T00:00:00.000Z',
+        },
+      },
+    ];
+
+    const summary = buildProjectActionSummary({
+      hydratedElevators: ['L1'],
+      similarToExpansions: [],
+      elevatorTables: [
+        {
+          elevatorId: 'L1',
+          inheritedFrom: null,
+          counts: { total: 3, match: 2, mismatch: 0, verify: 0, missing: 1 },
+          rows: [matchRowSl, matchRowRev, missingRowSl],
+        },
+      ],
+      floorDiffMatrices: [],
+      findings,
+    });
+
+    const l1 = summary.elevators[0]!;
+    assert.equal(l1.counts.slChanges, 2);
+    assert.equal(l1.counts.needsVerification, 1);
+    assert.equal(l1.counts.missingValues, 0);
+    assert.equal(
+      l1.items.find((i) => i.parameterKey === 'rated_load')?.bucket,
+      'SL_CHANGE'
+    );
+    assert.equal(
+      l1.items.find((i) => i.parameterKey === 'rated_speed')?.bucket,
+      'NEEDS_VERIFICATION'
+    );
+    assert.equal(
+      l1.items.find((i) => i.parameterKey === 'door_height')?.bucket,
+      'SL_CHANGE'
+    );
+    assert.equal(summary.totals.cleanElevators, 0);
+  });
 });

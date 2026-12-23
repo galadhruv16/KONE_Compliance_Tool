@@ -1,7 +1,12 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { GadPageEncodingKind, GadPageInventoryItem } from '../../types/gad.js';
-import { PythonWorkerError, PythonWorkerProgressEvent, runPythonWorkerJson } from './pythonWorker.js';
+import {
+  PythonWorkerError,
+  PythonWorkerProgressEvent,
+  runPythonWorkerJson,
+  sanitizeWorkerText,
+} from './pythonWorker.js';
 
 export interface PdfInspectionResult {
   pageCount: number;
@@ -112,7 +117,7 @@ export class PythonPdfInventoryInspector implements PdfInventoryInspector {
       const httpStatus = code.startsWith('INVALID_WORKER') ? 500 : 400;
       throw new PdfValidationError(
         code,
-        parsed.message || 'Uploaded PDF could not be processed.',
+        sanitizeWorkerText(parsed.message ?? '') || 'Uploaded PDF could not be processed.',
         httpStatus
       );
     }

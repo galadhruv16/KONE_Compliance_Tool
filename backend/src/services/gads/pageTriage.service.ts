@@ -1,7 +1,12 @@
 import path from 'node:path';
 import { GadPageTriageState } from '../../types/gad.js';
 import { PdfValidationError } from './pdfInventory.service.js';
-import { PythonWorkerError, PythonWorkerProgressEvent, runPythonWorkerJson } from './pythonWorker.js';
+import {
+  PythonWorkerError,
+  PythonWorkerProgressEvent,
+  runPythonWorkerJson,
+  sanitizeWorkerText,
+} from './pythonWorker.js';
 
 export interface PageTriageWorker {
   triagePdf(
@@ -63,7 +68,7 @@ export class PythonPageTriageWorker implements PageTriageWorker {
     if (!parsed.ok || !Array.isArray(parsed.pages)) {
       throw new PdfValidationError(
         parsed.code || 'TRIAGE_FAILED',
-        parsed.message || 'Page cleanup and classification failed.',
+        sanitizeWorkerText(parsed.message ?? '') || 'Page cleanup and classification failed.',
         500
       );
     }
@@ -103,7 +108,7 @@ export class PythonPageTriageWorker implements PageTriageWorker {
     if (!parsed.ok) {
       throw new PdfValidationError(
         parsed.code || 'ROTATE_THUMB_FAILED',
-        parsed.message || 'Could not update rotated page thumbnail.',
+        sanitizeWorkerText(parsed.message ?? '') || 'Could not update rotated page thumbnail.',
         500
       );
     }

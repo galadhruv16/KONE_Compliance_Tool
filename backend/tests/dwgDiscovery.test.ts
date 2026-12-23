@@ -802,9 +802,9 @@ p_i = work / "T-200-I-2.dxf"
 doc_i.saveas(p_i)
 
 confirmed = [
-    {"canonicalId": "T1-PE01", "sapNumber": "46296785", "aliases": []},
-    {"canonicalId": "T1-PE02", "sapNumber": "46296786", "aliases": []},
-    {"canonicalId": "T1-PE03", "sapNumber": "46296787", "aliases": []},
+    {"canonicalId": "T1-PE01", "sapNumbers": ["46296785"], "aliases": []},
+    {"canonicalId": "T1-PE02", "sapNumbers": ["46296786"], "aliases": []},
+    {"canonicalId": "T1-PE03", "sapNumbers": ["46296787"], "aliases": []},
 ]
 disc_i = discover_single_dxf_sheet({
     "pageNumber": 1,
@@ -881,6 +881,112 @@ print(json.dumps({
       assert.equal(res.p1, 'T1-PE01');
       assert.equal(res.p2, 'T1-PE01');
       assert.equal(res.p3, 'T1-PE01');
+    } finally {
+      await fs.rm(workDir, { recursive: true, force: true });
+    }
+  });
+
+  it('handles body SAP isolation, abbreviations stop on Similar To, trusted-slot IDs, G_SHEETS_ONLY index exclusion, and dot ranges', async () => {
+    const workDir = await fs.mkdtemp(path.join(os.tmpdir(), 'kone-dwg-disc-fix02-'));
+    try {
+      const pyScript = `
+import json, sys
+from pathlib import Path
+import ezdxf
+sys.path.insert(0, ${JSON.stringify(PYTHON_DIR)})
+from dwg.discovery import (
+    _extract_similar_and_exceptions,
+    discover_single_dxf_sheet,
+    expand_dwg_lift_ranges,
+    run_dwg_discovery,
+    strip_abbrev_blocks,
+)
+
+work = Path(sys.argv[1])
+
+def make_border(doc):
+    b = doc.blocks.new("Border")
+    b.add_lwpolyline([(0, 0), (841, 0), (841, 594), (0, 594)], close=True)
+    doc.modelspace().add_blockref("Border", insert=(0, 0))
+
+confirmed = [
+    {"canonicalId": "T1-PE01", "sapNumbers": ["46296785"], "aliases": []},
+    {"canonicalId": "T1-PE02", "sapNumbers": ["46296786"], "aliases": []},
+    {"canonicalId": "T1-PE03", "sapNumbers": ["46296787"], "aliases": []},
+]
+
+# Body-SAP-only diagram (no lift token in body, SAP 46296786 under Equipment number in body)
+doc_sap = ezdxf.new("R2010")
+make_border(doc_sap)
+ms = doc_sap.modelspace()
+ms.add_text("CAR AND SHAFT PLAN", dxfattribs={"height": 3.5}).set_placement((120, 420))
+ms.add_text("Equipment number: 46296786", dxfattribs={"height": 3.0}).set_placement((120, 390))
+ms.add_text("Equipment number(s)", dxfattribs={"height": 3.0}).set_placement((600, 120))
+ms.add_text("46296785, 46296786, 46296787", dxfattribs={"height": 2.5}).set_placement((600, 100))
+ms.add_text("Drg no T-200-I-3", dxfattribs={"height": 3.0}).set_placement((600, 60))
+p_sap = work / "T-200-I-3.dxf"
+doc_sap.saveas(p_sap)
+disc_sap = discover_single_dxf_sheet({
+    "pageNumber": 1,
+    "originalFilename": "T-200-I-3.dxf",
+    "dxfPath": str(p_sap),
+    "confirmedRoster": confirmed,
+})
+
+# DRAWING INDEX mentioning "G-1 Technical Specification" must be excluded from G_SHEETS_ONLY
+doc_idx = ezdxf.new("R2010")
+make_border(doc_idx)
+mi = doc_idx.modelspace()
+mi.add_text("DRAWING INDEX", dxfattribs={"height": 6.0}).set_placement((100, 500))
+mi.add_text("G-1 Technical Specification", dxfattribs={"height": 3.5}).set_placement((100, 450))
+p_idx = work / "index.dxf"
+doc_idx.saveas(p_idx)
+gsheet_scan = run_dwg_discovery({
+    "mode": "G_SHEETS_ONLY",
+    "sheets": [{"pageNumber": 1, "originalFilename": "index.dxf", "dxfPath": str(p_idx)}],
+})
+
+# strip_abbrev_blocks preserves subsequent Similar To line
+after_abbrev = strip_abbrev_blocks([
+    "ABBREVIATIONS USED:",
+    "WW - SHAFT WIDTH",
+    "T1-PE01 similar to T1-PE02",
+])
+
+# Similar To prose without lift IDs emits zero rules
+no_lift_rules, _ = _extract_similar_and_exceptions(["Finish similar to approved sample"])
+
+print(json.dumps({
+    "bodySapElevs": disc_sap["elevatorIds"],
+    "bodySapContract": disc_sap["contractElevatorIds"],
+    "gIndexCount": len(gsheet_scan["scan"]["gSheetPages"]),
+    "afterAbbrev": after_abbrev,
+    "trustedSlot": expand_dwg_lift_ranges("L1, L2, P1, LIFT-1", trusted_slot=True),
+    "noLiftRules": len(no_lift_rules),
+    "dotRange": expand_dwg_lift_ranges("TB-GL01..TB-GL04"),
+}))
+`;
+      const { stdout } = await execFileAsync(pythonExe, ['-c', pyScript, workDir], {
+        cwd: PYTHON_DIR,
+        env: { ...process.env, PYTHONUNBUFFERED: '1' },
+        windowsHide: true,
+      });
+      const res = JSON.parse(String(stdout).trim()) as {
+        bodySapElevs: string[];
+        bodySapContract: string[];
+        gIndexCount: number;
+        afterAbbrev: string[];
+        trustedSlot: string[];
+        noLiftRules: number;
+        dotRange: string[];
+      };
+      assert.deepEqual(res.bodySapElevs, ['T1-PE02']);
+      assert.deepEqual(res.bodySapContract, ['T1-PE02', 'T1-PE01', 'T1-PE03']);
+      assert.equal(res.gIndexCount, 0);
+      assert.deepEqual(res.afterAbbrev, ['T1-PE01 similar to T1-PE02']);
+      assert.deepEqual([...res.trustedSlot].sort(), ['L1', 'L2', 'LIFT-1', 'P1']);
+      assert.equal(res.noLiftRules, 0);
+      assert.deepEqual(res.dotRange, ['TB-GL01', 'TB-GL02', 'TB-GL03', 'TB-GL04']);
     } finally {
       await fs.rm(workDir, { recursive: true, force: true });
     }

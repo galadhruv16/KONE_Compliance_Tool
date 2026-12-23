@@ -4,6 +4,7 @@ import crypto from 'node:crypto';
 import {
   GadComparisonFinding,
   GadDocumentSlotMetadata,
+  GadElevatorComparisonTable,
   GadEngineerSignOff,
   GadExtractionSummary,
   GadProjectComparisonResult,
@@ -430,6 +431,61 @@ export async function runProjectComparisonStage(
   return { project: workspace, results };
 }
 
+export function syncElevatorTablesForFindingSignOff(
+  tables: GadElevatorComparisonTable[] | undefined,
+  findingId: string,
+  signOff: GadEngineerSignOff
+): GadElevatorComparisonTable[] | undefined {
+  if (!tables || tables.length === 0) return tables;
+  let anyTableChanged = false;
+  const updated = tables.map((tbl) => {
+    let rowChanged = false;
+    const nextRows = tbl.rows.map((row) => {
+      if (row.linkedFindingId !== findingId) return row;
+      rowChanged = true;
+      if (signOff.decision === 'CONFIRMED_SL_IMPACT') {
+        return {
+          ...row,
+          status: 'MISMATCH' as const,
+          override: {
+            decision: 'CONFIRMED_SL_IMPACT' as const,
+            correctedSlValue: row.override?.correctedSlValue ?? null,
+            correctedApprovedValue: row.override?.correctedApprovedValue ?? null,
+            comment: signOff.comment,
+            verifiedAt: signOff.signedOffAt,
+          },
+        };
+      }
+      if (signOff.decision === 'CONFIRMED_LOCAL_ONLY') {
+        return {
+          ...row,
+          status: 'MATCH' as const,
+          override: {
+            decision: 'CONFIRMED_LOCAL_ONLY' as const,
+            correctedSlValue: row.override?.correctedSlValue ?? null,
+            correctedApprovedValue: row.override?.correctedApprovedValue ?? null,
+            comment: signOff.comment,
+            verifiedAt: signOff.signedOffAt,
+          },
+        };
+      }
+      return {
+        ...row,
+        status: (row.initialStatus === 'MATCH' ? 'VERIFY' : row.initialStatus) as typeof row.status,
+        override: null,
+      };
+    });
+    if (!rowChanged) return tbl;
+    anyTableChanged = true;
+    return {
+      ...tbl,
+      counts: recomputeTableCounts(nextRows),
+      rows: nextRows,
+    };
+  });
+  return anyTableChanged ? updated : tables;
+}
+
 export async function updateFindingSignOffStage(
   fsOps: WorkspaceFilesystem,
   getProject: (projectId: string) => Promise<GadProjectWorkspace | null>,
@@ -481,12 +537,18 @@ export async function updateFindingSignOffStage(
   );
 
   const { ms2Verdict, findingCounts } = computeVerdictFromFindings(updatedFindings);
+  const updatedTables = syncElevatorTablesForFindingSignOff(
+    results.elevatorTables,
+    findingId,
+    signOff
+  );
 
   const baseUpdatedResults = {
     ...results,
     ms2Verdict,
     findingCounts,
     findings: updatedFindings,
+    ...(updatedTables ? { elevatorTables: updatedTables } : {}),
   };
   const shouldPersistActionSummary =
     Boolean(results.actionSummary) ||

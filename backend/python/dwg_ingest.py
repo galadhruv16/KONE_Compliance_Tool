@@ -33,7 +33,7 @@ def main() -> int:
             {
                 "ok": False,
                 "code": "INVALID_INPUT_JSON",
-                "message": f"Failed to read ingest payload: {exc}",
+                "message": f"Failed to read ingest payload ({type(exc).__name__}).",
             }
         )
         return 1
@@ -51,7 +51,7 @@ def main() -> int:
             {
                 "ok": False,
                 "code": "DWG_INGEST_FAILED",
-                "message": f"CAD ingest failed: {exc}",
+                "message": f"CAD ingest failed ({type(exc).__name__}).",
             }
         )
         return 1

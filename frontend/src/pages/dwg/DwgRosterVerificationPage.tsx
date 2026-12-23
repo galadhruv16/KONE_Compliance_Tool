@@ -226,7 +226,11 @@ export const DwgRosterVerificationPage: React.FC<DwgRosterVerificationPageProps>
             <button
               type="button"
               disabled={isAnyActionRunning || !bothSlotsReady}
-              style={styles.primaryBtn}
+              style={{
+                ...styles.primaryBtn,
+                opacity: isAnyActionRunning || !bothSlotsReady ? 0.55 : 1,
+                cursor: isAnyActionRunning || !bothSlotsReady ? 'not-allowed' : 'pointer',
+              }}
               onClick={onScanGSheets}
             >
               Scan G-Sheets Now
@@ -244,7 +248,11 @@ export const DwgRosterVerificationPage: React.FC<DwgRosterVerificationPageProps>
             <button
               type="button"
               disabled={isAnyActionRunning || !bothSlotsReady}
-              style={styles.ghostBtn}
+              style={{
+                ...styles.ghostBtn,
+                opacity: isAnyActionRunning || !bothSlotsReady ? 0.55 : 1,
+                cursor: isAnyActionRunning || !bothSlotsReady ? 'not-allowed' : 'pointer',
+              }}
               onClick={onSkipToLegacyDiscovery}
             >
               Skip Roster Check (Legacy Full Discovery)

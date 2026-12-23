@@ -81,6 +81,17 @@ def _extract_single_sheet(task: Dict[str, Any]) -> Tuple[str, Dict[str, Any], Di
         return _fallback_sheet_result(task, exc)
 
 
+_DIMENSIONAL_SUBVIEWS = frozenset(
+    {
+        "CAR_SHAFT_PLAN",
+        "LIFT_SECTION_VIEW",
+        "CAR_SHAFT_SECTION",
+        "MACHINE_ROOM_PLAN",
+        "SHAFT_OVERVIEW",
+    }
+)
+
+
 def _extract_single_sheet_unchecked(
     task: Dict[str, Any]
 ) -> Tuple[str, Dict[str, Any], Dict[str, Any]]:
@@ -109,12 +120,19 @@ def _extract_single_sheet_unchecked(
         sheet_category=sheet_category,
         sub_views=sub_views,
     )
-    dimension_callouts = extract_dwg_dimensions(
-        flattened,
-        page_number,
-        elevator_ids,
-        sheet_category=sheet_category,
-        sub_views=sub_views,
+    skip_dimensions = sheet_category in ("G_SHEET", "FLOOR_CHART") and not (
+        set(sub_views) & _DIMENSIONAL_SUBVIEWS
+    )
+    dimension_callouts = (
+        []
+        if skip_dimensions
+        else extract_dwg_dimensions(
+            flattened,
+            page_number,
+            elevator_ids,
+            sheet_category=sheet_category,
+            sub_views=sub_views,
+        )
     )
     msl_params, landing_inventory = extract_dwg_msl_and_landing(
         flattened,
@@ -270,7 +288,7 @@ def main() -> int:
             {
                 "ok": False,
                 "code": "INVALID_INPUT_JSON",
-                "message": f"Failed to read DWG extract payload: {exc}",
+                "message": f"Failed to read DWG extract payload ({type(exc).__name__}).",
             }
         )
         return 1
@@ -283,7 +301,7 @@ def main() -> int:
             {
                 "ok": False,
                 "code": "DWG_EXTRACT_FAILED",
-                "message": f"DWG extraction failed: {exc}",
+                "message": f"DWG extraction failed ({type(exc).__name__}).",
             }
         )
         return 1

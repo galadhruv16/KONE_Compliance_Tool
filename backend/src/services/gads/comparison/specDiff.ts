@@ -497,44 +497,51 @@ export function collectGCoreSpecMapForLift(
   targetLift: string,
   inheritedFromLift: string | null
 ): Map<string, GadSpecParamEntry> {
-  const map = new Map<string, GadSpecParamEntry>();
+  const bestByKey = new Map<
+    string,
+    { item: GadSpecParamEntry; scopeTier: number; regionRank: number; scopeSpecificity: number }
+  >();
 
-  const applyEntries = (predicate: (scope: string[]) => boolean) => {
-    for (const pg of pages) {
-      const candidates = pg.specParams.filter(
-        (item) =>
-          item.canonicalKey &&
-          G_SHEET_CORE_KEYS.has(item.canonicalKey) &&
-          item.sourceRegion !== 'DIMENSION_CALLOUT' &&
-          (item.sourceRegion === 'SPEC_TABLE' || pg.sheetCategory === 'G_SHEET')
-      );
-      candidates.sort((a, b) => {
-        const aSpec = a.sourceRegion === 'SPEC_TABLE' ? 1 : 0;
-        const bSpec = b.sourceRegion === 'SPEC_TABLE' ? 1 : 0;
-        return aSpec - bSpec;
-      });
-      for (const item of candidates) {
-        if (!item.canonicalKey || !predicate(item.elevatorScope)) continue;
-        const existing = map.get(item.canonicalKey);
-        if (
-          existing &&
-          existing.sourceRegion === 'SPEC_TABLE' &&
-          item.sourceRegion !== 'SPEC_TABLE' &&
-          predicate(existing.elevatorScope)
-        ) {
-          continue;
-        }
-        map.set(item.canonicalKey, item);
+  for (const pg of pages) {
+    for (const item of pg.specParams) {
+      if (
+        !item.canonicalKey ||
+        !G_SHEET_CORE_KEYS.has(item.canonicalKey) ||
+        item.sourceRegion === 'DIMENSION_CALLOUT' ||
+        (item.sourceRegion !== 'SPEC_TABLE' && pg.sheetCategory !== 'G_SHEET')
+      ) {
+        continue;
+      }
+      const scope = item.elevatorScope;
+      let scopeTier = -1;
+      if (scope.includes(targetLift)) {
+        scopeTier = 2;
+      } else if (inheritedFromLift && scope.includes(inheritedFromLift)) {
+        scopeTier = 1;
+      } else if (scope.length === 0) {
+        scopeTier = 0;
+      } else {
+        continue;
+      }
+      const regionRank = item.sourceRegion === 'SPEC_TABLE' ? 1 : 0;
+      const scopeSpecificity = scope.length === 0 ? 0 : 1000 - scope.length;
+      const prev = bestByKey.get(item.canonicalKey);
+      if (
+        !prev ||
+        scopeTier > prev.scopeTier ||
+        (scopeTier === prev.scopeTier &&
+          (regionRank > prev.regionRank ||
+            (regionRank === prev.regionRank && scopeSpecificity > prev.scopeSpecificity)))
+      ) {
+        bestByKey.set(item.canonicalKey, { item, scopeTier, regionRank, scopeSpecificity });
       }
     }
-  };
-
-  applyEntries((scope) => scope.length === 0);
-  if (inheritedFromLift) {
-    applyEntries((scope) => scope.includes(inheritedFromLift));
   }
-  applyEntries((scope) => scope.includes(targetLift));
 
+  const map = new Map<string, GadSpecParamEntry>();
+  for (const [key, entry] of bestByKey.entries()) {
+    map.set(key, entry.item);
+  }
   return map;
 }
 
@@ -577,25 +584,42 @@ export function collectSpecMapForLift(
   targetLift: string,
   inheritedFromLift: string | null
 ): Map<string, GadSpecParamEntry> {
-  const map = new Map<string, GadSpecParamEntry>();
+  const bestByKey = new Map<
+    string,
+    { item: GadSpecParamEntry; scopeTier: number; scopeSpecificity: number }
+  >();
 
-  const applyEntries = (predicate: (scope: string[]) => boolean) => {
-    for (const pg of pages) {
-      for (const item of [...pg.specParams, ...pg.dimensionCallouts]) {
-        if (!item.canonicalKey || item.canonicalKey === 'equipment_number') continue;
-        if (isOutOfScopeKey(item.canonicalKey)) continue;
-        if (!predicate(item.elevatorScope)) continue;
-        map.set(item.canonicalKey, item);
+  for (const pg of pages) {
+    for (const item of [...pg.specParams, ...pg.dimensionCallouts]) {
+      if (!item.canonicalKey || item.canonicalKey === 'equipment_number') continue;
+      if (isOutOfScopeKey(item.canonicalKey)) continue;
+      const scope = item.elevatorScope;
+      let scopeTier = -1;
+      if (scope.includes(targetLift)) {
+        scopeTier = 2;
+      } else if (inheritedFromLift && scope.includes(inheritedFromLift)) {
+        scopeTier = 1;
+      } else if (scope.length === 0) {
+        scopeTier = 0;
+      } else {
+        continue;
+      }
+      const scopeSpecificity = scope.length === 0 ? 0 : 1000 - scope.length;
+      const prev = bestByKey.get(item.canonicalKey);
+      if (
+        !prev ||
+        scopeTier > prev.scopeTier ||
+        (scopeTier === prev.scopeTier && scopeSpecificity > prev.scopeSpecificity)
+      ) {
+        bestByKey.set(item.canonicalKey, { item, scopeTier, scopeSpecificity });
       }
     }
-  };
-
-  applyEntries((scope) => scope.length === 0);
-  if (inheritedFromLift) {
-    applyEntries((scope) => scope.includes(inheritedFromLift));
   }
-  applyEntries((scope) => scope.includes(targetLift));
 
+  const map = new Map<string, GadSpecParamEntry>();
+  for (const [key, entry] of bestByKey.entries()) {
+    map.set(key, entry.item);
+  }
   return map;
 }
 
@@ -620,8 +644,11 @@ export function buildLayer1SpecDiffs(params: {
     approvedDiscovery,
   } = params;
   const specDiffBuckets = new Map<string, GadComparisonFinding>();
-  const pairedSheetPairs = mapping.sheetPairs.filter(
+  const allPairedSheetPairs = mapping.sheetPairs.filter(
     (p) => p.slPageNumbers.length > 0 && p.approvedPageNumbers.length > 0
+  );
+  const pairedSheetPairs = allPairedSheetPairs.filter(
+    (p) => p.resolutionStatus !== 'INTENTIONALLY_OMITTED'
   );
   const slPagesByNo = new Map(extraction.slPages.map((p) => [p.pageNumber, p]));
   const appPagesByNo = new Map(extraction.approvedPages.map((p) => [p.pageNumber, p]));
@@ -1199,7 +1226,7 @@ export function buildLayer1SpecDiffs(params: {
     }
   }
 
-  if (pairedSheetPairs.length === 0) {
+  if (allPairedSheetPairs.length === 0) {
     for (const liftId of hydratedElevators) {
       const inheritedFrom = inheritanceMap.get(liftId) ?? null;
       const slSpecs = collectSpecMapForLift(extraction.slPages, liftId, inheritedFrom);

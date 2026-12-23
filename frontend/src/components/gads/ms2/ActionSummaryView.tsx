@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { getGadThumbnailUrl } from '../../../services/gadApi.js';
 import type {
   GadActionSummaryBucket,
@@ -52,6 +52,7 @@ export interface ActionSummaryViewProps {
   onOpenEmailModal: (initialOptions: ActionSummaryFilterOptions) => void;
   getThumbnailUrl?: typeof getGadThumbnailUrl;
   getOverlayUrl?: (slPageNumber: number, approvedPageNumber: number) => string;
+  isCadMode?: boolean;
 }
 
 const SUBSECTION_META: Array<{
@@ -106,12 +107,23 @@ export const ActionSummaryView: React.FC<ActionSummaryViewProps> = ({
   onOpenEmailModal,
   getThumbnailUrl = getGadThumbnailUrl,
   getOverlayUrl,
+  isCadMode,
 }) => {
+  const resolvedCadMode = isCadMode ?? Boolean(getOverlayUrl);
   const [includeMissing, setIncludeMissing] = useState<boolean>(true);
   const [includeVerification, setIncludeVerification] = useState<boolean>(false);
   const [includeLocalNotes, setIncludeLocalNotes] = useState<boolean>(false);
   const [groupIdenticalLifts, setGroupIdenticalLifts] = useState<boolean>(false);
   const [selectedElevator, setSelectedElevator] = useState<string>('ALL');
+
+  useEffect(() => {
+    if (
+      selectedElevator !== 'ALL' &&
+      !actionSummary.elevators.some((elev) => elev.elevatorId === selectedElevator)
+    ) {
+      setSelectedElevator('ALL');
+    }
+  }, [actionSummary.elevators, selectedElevator]);
 
   const [editingItemId, setEditingItemId] = useState<string | null>(null);
   const [draftSlVal, setDraftSlVal] = useState<string>('');
@@ -177,7 +189,9 @@ export const ActionSummaryView: React.FC<ActionSummaryViewProps> = ({
             cacheVersion,
             'normalized'
           ),
-          altLabel: `Normalized Scan (p.${item.slPageNumber})`,
+          altLabel: resolvedCadMode
+            ? `Standard CAD Preview (p.${item.slPageNumber})`
+            : `Normalized Scan (p.${item.slPageNumber})`,
         }
       : null;
 
@@ -198,7 +212,9 @@ export const ActionSummaryView: React.FC<ActionSummaryViewProps> = ({
             cacheVersion,
             'normalized'
           ),
-          altLabel: `Normalized Scan (p.${item.approvedPageNumber})`,
+          altLabel: resolvedCadMode
+            ? `Standard CAD Preview (p.${item.approvedPageNumber})`
+            : `Normalized Scan (p.${item.approvedPageNumber})`,
         }
       : null;
 

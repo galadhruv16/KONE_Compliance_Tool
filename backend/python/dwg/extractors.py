@@ -81,9 +81,12 @@ _NUM_UNIT_RE = re.compile(
 
 _DIM_NUMBER_PATTERN = r"(?:\d{1,3}(?:,\d{3})+|\d{2,6})(?:\.\d+)?"
 _DIM_CODES_NO_E = r"TRAVEL(?:\s+HEIGHT)?|SH|PH|CH|HT|BB|DD|WW|WD|LL|HH|LR|HR|DBG"
-_DIM_CODES_GROUP = rf"{_DIM_CODES_NO_E}|E"
 _DIM_VAL_CODE_RE = re.compile(
-    rf"(?<![A-Za-z0-9/])({_DIM_NUMBER_PATTERN})\s*(?:mm\s*)?({_DIM_CODES_GROUP})(?![A-Za-z0-9])",
+    rf"(?<![A-Za-z0-9/])({_DIM_NUMBER_PATTERN})\s*(?:mm\s*)?({_DIM_CODES_NO_E})(?![A-Za-z0-9])",
+    re.IGNORECASE,
+)
+_DIM_E_VAL_CODE_RE = re.compile(
+    rf"(?<![A-Za-z0-9/])({_DIM_NUMBER_PATTERN})(?:\s+|\s*mm\s*)(E)(?![A-Za-z0-9])",
     re.IGNORECASE,
 )
 _DIM_CODE_VAL_RE = re.compile(
@@ -101,7 +104,7 @@ _FLOOR_DIST_RE = re.compile(r"fl[o0]{2}r\s*d[il]st|interfloor|floor\s*height", r
 _FC_SKIP_ROW_RE = re.compile(
     r"(?:main\s*floor|served\s*floor|non[- ]?served|emergency\s*floor|abbreviations|"
     r"floor\s*n[o0]\b|floor\s*m[ao]rk|floor\s*d[il]st|service\s*floor|landing\s*n[o0]\b|"
-    r"side\s*[ac]\s*served|legend\b|remarks?\b|note\s*:)",
+    r"side\s*[ac]\s*served|legend\b|remarks?\b|note\s*:|total\b)",
     re.IGNORECASE,
 )
 _SERVICE_TOKEN_VALID = frozenset({"X", "N", "M", "E", "-"})
@@ -150,6 +153,10 @@ _NON_DIM_TEXT_RE = re.compile(
 )
 _LANDING_TAG_DEF_RE = re.compile(
     r"^\s*(?:LCS|HLI|LCI|LOP|FRD|FRM)\s*[-–:=]\s*\S", re.IGNORECASE
+)
+_LANDING_PRECEDE_NOISE_RE = re.compile(
+    r"\b(?:AND|FOR|OF|WITH|WITHOUT|NO|DELETE|REMOVE|OMIT|PROVISION|SWITCH|STATION)\s+$",
+    re.IGNORECASE,
 )
 
 
@@ -449,7 +456,7 @@ def _locate_spec_table_region(
         [
             a
             for a in visible_in_frame
-            if label_x0 <= a.nx <= max_x and a.ny > hdr_y + row_tol * 0.5
+            if label_x0 <= a.nx <= label_x1 + 0.08 and a.ny > hdr_y + row_tol * 0.5
         ],
         key=lambda a: (a.ny, a.nx),
     )
@@ -461,11 +468,25 @@ def _locate_spec_table_region(
             stop_y = atom.ny - row_tol * 0.5
             break
 
+    matched_label_ys = [
+        a.ny
+        for a in label_col_atoms
+        if a.ny <= stop_y and _match_g_spec_key(a.text.strip(), rules)
+    ]
+    last_spec_row_y = max(matched_label_ys) if matched_label_ys else hdr_y
+    tight_y1 = min(stop_y, last_spec_row_y + row_tol * 1.5)
+    col_half_pad = (
+        (col_centers[-1] - col_centers[-2]) * 0.5
+        if len(col_centers) >= 2
+        else 0.08
+    )
+    tight_x1 = min(max_x, col_centers[-1] + col_half_pad)
+
     bbox = (
         round(_clamp01(label_x0), 4),
         round(_clamp01(hdr_y - row_tol * 1.5), 4),
-        round(_clamp01(max_x), 4),
-        round(_clamp01(stop_y), 4),
+        round(_clamp01(tight_x1), 4),
+        round(_clamp01(tight_y1), 4),
     )
     return {
         "in_frame": in_frame,
@@ -522,6 +543,7 @@ def extract_dwg_spec_table(
         return (left, right)
 
     col_elevators: List[List[str]] = [[] for _ in col_centers]
+    col_ambiguous: Dict[int, bool] = {}
     hdr_vals = [
         a
         for a in in_frame
@@ -531,7 +553,7 @@ def extract_dwg_spec_table(
     ]
     for atom in sorted(hdr_vals, key=lambda a: (a.nx, a.ny)):
         ci = _nearest_col(atom.nx)
-        expanded = expand_dwg_lift_ranges(atom.text)
+        expanded = expand_dwg_lift_ranges(atom.text, trusted_slot=True)
         for eid in expanded:
             if eid not in col_elevators[ci]:
                 col_elevators[ci].append(eid)
@@ -558,6 +580,8 @@ def extract_dwg_spec_table(
                 initial_claimed[ci].add(remaining[0])
         elif remaining:
             col_elevators[ci] = list(remaining)
+            if len(col_centers) > 1:
+                col_ambiguous[ci] = True
 
     def _is_complete_unit_value(text: str) -> bool:
         match = _NUM_UNIT_RE.fullmatch(text.strip())
@@ -618,7 +642,7 @@ def extract_dwg_spec_table(
             row_labels[-1].append(atom)
 
     entries: List[Dict[str, Any]] = []
-    seen_entries: Set[Tuple[str, Tuple[str, ...]]] = set()
+    seen_entries: Set[Tuple[str, Tuple[str, ...], int]] = set()
     for group in row_labels:
         group_sorted = sorted(group, key=lambda a: a.nx)
         row_label = " ".join(a.text.replace("\n", " ").strip() for a in group_sorted).strip()
@@ -679,6 +703,11 @@ def extract_dwg_spec_table(
                     if value not in alternate_values:
                         alternate_values.append(value)
                 verif_notes.append("Multiple distinct values detected in the same cell.")
+            if col_ambiguous.get(ci):
+                needs_verif = True
+                verif_notes.append(
+                    "Ambiguous multi-column G-sheet header scope; verify column-to-lift assignment"
+                )
 
             num_val, unit = _parse_num_unit(raw_val)
             if canon_key in ("equipment_number", "safety_code", "kone_product_type", "floors_stops"):
@@ -688,7 +717,11 @@ def extract_dwg_spec_table(
             elif not _is_valid_g_spec_value(canon_key, row_label, raw_val, num_val, unit, bounds_map):
                 continue
 
-            dedupe_key = (canon_key, tuple(col_elevators[ci]))
+            dedupe_key = (
+                canon_key,
+                tuple(col_elevators[ci]),
+                ci if col_ambiguous.get(ci) else -1,
+            )
             if dedupe_key in seen_entries:
                 continue
             seen_entries.add(dedupe_key)
@@ -1062,7 +1095,11 @@ def extract_dwg_floor_charts(
             ]
             if a is not None
         ]
-        hdr_bottom_y = max(hdr_ys) + 0.004
+        hdr_max_y = max(hdr_ys)
+        if first_numeric_y is not None and first_numeric_y > hdr_max_y:
+            hdr_bottom_y = min(hdr_max_y + 0.004, (hdr_max_y + first_numeric_y) * 0.5)
+        else:
+            hdr_bottom_y = hdr_max_y + 0.004
 
         # Extract lift scope right above the strip header.
         above_tokens = [
@@ -1269,6 +1306,17 @@ def _parse_dim_pairs(text: str) -> List[Tuple[str, float]]:
         code = _normalize_dim_code(match.group(2))
         out.append((code, val))
         seen_spans.append(match.span())
+    for match in _DIM_E_VAL_CODE_RE.finditer(text):
+        sp = match.span()
+        if any(not (sp[1] <= s[0] or sp[0] >= s[1]) for s in seen_spans):
+            continue
+        try:
+            val = float(match.group(1).replace(",", ""))
+        except ValueError:
+            continue
+        code = _normalize_dim_code(match.group(2))
+        out.append((code, val))
+        seen_spans.append(sp)
     for regex in (_DIM_CODE_VAL_RE, _DIM_E_CODE_VAL_RE):
         for match in regex.finditer(text):
             sp = match.span()
@@ -1412,7 +1460,13 @@ def extract_dwg_dimensions(
                 hit["canonKey"] = "car_dbg"
             else:
                 hit["canonKey"] = "cwt_dbg"
-            hit["needsVerif"] = False
+            if len(distinct_dbg_vals) >= 3:
+                hit["needsVerif"] = True
+                hit["verifNote"] = (
+                    "Three or more distinct unlabeled DBG values detected; verify car/counterweight mapping."
+                )
+            else:
+                hit["needsVerif"] = False
         else:
             hit["canonKey"] = "guide_rail_dbg"
             hit["needsVerif"] = True
@@ -1500,8 +1554,11 @@ def _locate_description_table(
     hdr = sorted(desc_hdrs, key=lambda a: (a.ny, a.nx))[0]
     max_desc_x = min(1.0, hdr.nx + 0.42)
     for atom in in_frame:
-        if atom.nx > hdr.nx + 0.22 and any(
-            pat.search(atom.text) for pat, _ in _VIEW_CAPTION_TAGS
+        if (
+            atom.nx > hdr.nx + 0.22
+            and abs(atom.ny - hdr.ny) <= 0.15
+            and not _is_title_block_atom(atom)
+            and any(pat.search(atom.text) for pat, _ in _VIEW_CAPTION_TAGS)
         ):
             max_desc_x = min(max_desc_x, atom.nx - 0.01)
     left_x0 = max(0.0, hdr.nx - 0.12)
@@ -1630,7 +1687,10 @@ def _local_car_plan_cluster(
         cy1 = int(math.floor(by1 * inv_cell))
         # Guard against huge segments inserting into hundreds of cells.
         if (cx1 - cx0 + 1) * (cy1 - cy0 + 1) > 120:
-            for cx, cy in ((cx0, cy0), (cx1, cy1)):
+            x0, y0, x1, y1 = candidates[i]
+            ep0 = (int(math.floor(x0 * inv_cell)), int(math.floor(y0 * inv_cell)))
+            ep1 = (int(math.floor(x1 * inv_cell)), int(math.floor(y1 * inv_cell)))
+            for cx, cy in (ep0, ep1):
                 grid.setdefault((cx, cy), []).append(i)
         else:
             for cx in range(cx0, cx1 + 1):
@@ -2049,15 +2109,19 @@ def extract_dwg_msl_and_landing(
             continue
         if _LANDING_TAG_DEF_RE.match(cleaned):
             continue
+        if any(pat.search(cleaned) for pat, _ in _VIEW_CAPTION_TAGS):
+            continue
         for match in _LANDING_TAG_RE.finditer(cleaned):
             family = match.group(1).upper()
+            code = match.group(0).strip().upper()
+            if code == family and _LANDING_PRECEDE_NOISE_RE.search(cleaned[: match.start()]):
+                continue
             if any(
                 fam == family
                 and math.hypot(atom.nx - ix, atom.ny - iy) <= 0.03
                 for ix, iy, fam in kds_inserts
             ):
                 continue
-            code = match.group(0).strip().upper()
             family_counts[family] = family_counts.get(family, 0) + 1
             family_codes.setdefault(family, set()).add(code)
 
@@ -2091,12 +2155,39 @@ def get_excluded_rects_for_notes(
         rects.append(desc_table["bbox"])
     for strip in _locate_floor_chart_strips(sheet, sheet_category=sheet_category, sub_views=sub_views):
         hdr: DwgTextAtom = strip["hdr"]
+        s_left: float = strip["strip_left"]
+        s_right: float = strip["strip_right"]
+        s_bot: float = strip["bot_y"]
+        s_atoms: List[DwgTextAtom] = strip["atoms"]
+        stop_ys = sorted(
+            {
+                round(a.ny, 5)
+                for a in s_atoms
+                if s_left <= a.nx < s_right
+                and abs(a.nx - hdr.nx) <= 0.025
+                and hdr.ny + 0.002 < a.ny < s_bot
+                and re.fullmatch(r"\d{1,3}", a.text.strip())
+                and 1 <= int(a.text.strip()) <= 160
+            }
+        )
+        if stop_ys:
+            diffs = [b - a for a, b in zip(stop_ys, stop_ys[1:]) if (b - a) > 0.002]
+            row_pitch = statistics.median(diffs) if diffs else 0.02
+            last_stop_y = stop_ys[0]
+            max_gap = max(0.08, row_pitch * 3.5)
+            for y_val in stop_ys[1:]:
+                if (y_val - last_stop_y) > max_gap:
+                    break
+                last_stop_y = y_val
+            tight_bot = min(s_bot, last_stop_y + row_pitch)
+        else:
+            tight_bot = min(s_bot, hdr.ny + 0.06)
         rects.append(
             (
-                round(_clamp01(strip["strip_left"]), 4),
+                round(_clamp01(s_left), 4),
                 round(_clamp01(hdr.ny - 0.05), 4),
-                round(_clamp01(strip["strip_right"]), 4),
-                round(_clamp01(strip["bot_y"]), 4),
+                round(_clamp01(s_right), 4),
+                round(_clamp01(tight_bot), 4),
             )
         )
     return rects

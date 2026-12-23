@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { AppHeader } from '../../components/common/AppHeader.js';
-import { MS2_BADGE_MAP, STAGE_LABELS } from '../../constants/gadLabels.js';
+import { DWG_STAGE_LABELS, MS2_BADGE_MAP } from '../../constants/gadLabels.js';
 import { deleteDwgProject, listDwgProjects } from '../../services/dwgApi.js';
 import type { DwgProjectWorkspace, DwgSlotMetadata } from '../../types/dwg.js';
 import { formatDate } from '../../utils/formatters.js';
@@ -146,7 +146,7 @@ export const DwgWorkspacesPage: React.FC<DwgWorkspacesPageProps> = ({
             <div style={styles.projectList}>
               {projects.map((project) => {
                 const ms2 = MS2_BADGE_MAP[project.ms2Verdict] ?? MS2_BADGE_MAP.PENDING;
-                const stageLabel = STAGE_LABELS[project.stage] ?? project.stage;
+                const stageLabel = DWG_STAGE_LABELS[project.stage] ?? project.stage;
                 const isConfirmingDelete = confirmDeleteId === project.projectId;
                 const isDeleting = deletingId === project.projectId;
 

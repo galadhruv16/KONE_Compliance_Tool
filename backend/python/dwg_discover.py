@@ -28,7 +28,13 @@ def main() -> int:
     try:
         args = parser.parse_args()
     except Exception as exc:
-        _write_json({"ok": False, "code": "INVALID_ARGUMENTS", "message": str(exc)})
+        _write_json(
+            {
+                "ok": False,
+                "code": "INVALID_ARGUMENTS",
+                "message": f"Invalid arguments ({type(exc).__name__}).",
+            }
+        )
         return 1
 
     try:
@@ -42,7 +48,7 @@ def main() -> int:
             {
                 "ok": False,
                 "code": "DWG_DISCOVERY_FAILED",
-                "message": str(exc),
+                "message": f"CAD discovery failed ({type(exc).__name__}).",
             }
         )
         return 1

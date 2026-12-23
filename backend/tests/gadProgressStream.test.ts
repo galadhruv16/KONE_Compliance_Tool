@@ -417,6 +417,47 @@ describe('Phase W4 — Real-Time Progress Streaming (stderr IPC + Tracker + SSE 
       sanitizeWorkerText('Root file C:\\file.txt ok'),
       'Root file <path> ok'
     );
+    assert.strictEqual(
+      sanitizeWorkerText('C:\\Program Files (x86)\\ODA\\ODAFileConverter 25.4\\ODAFileConverter.exe'),
+      '<path>'
+    );
+    assert.strictEqual(
+      sanitizeWorkerText('C:\\Users\\Dhruv Gala\\Desktop\\Customer Tower 1\\G-1 Sheet.dwg (page 1/5)'),
+      '<path> (page 1/5)'
+    );
+    assert.strictEqual(
+      sanitizeWorkerText('\\\\fileserver\\kone\\secret\\G-1.dwg'),
+      '<path>'
+    );
+    assert.strictEqual(
+      sanitizeWorkerText(
+        'Failed opening \\\\fileserver\\kone\\G-1 Sheet.dwg and C:\\Program Files (x86)\\ODA\\ODAFileConverter 25.4\\ODAFileConverter.exe (page 1/5) on 2026/12/21'
+      ),
+      'Failed opening <path> and <path> (page 1/5) on 2026/12/21'
+    );
+    assert.strictEqual(
+      sanitizeWorkerText('Cannot reach \\\\fileserver'),
+      'Cannot reach <path>'
+    );
+    assert.strictEqual(
+      sanitizeWorkerText('No path here: 2026/12/21 (page 1/5) and ok'),
+      'No path here: 2026/12/21 (page 1/5) and ok'
+    );
+
+    // Non-object JSON outputs must fail with PDF_WORKER_INVALID_OUTPUT (REV-031)
+    const tmpJsonDir = await fs.mkdtemp(path.join(os.tmpdir(), 'kone-w4-json-'));
+    tempRoots.push(tmpJsonDir);
+    for (const payload of ['null', '123', '[]']) {
+      const badJsonScript = path.join(tmpJsonDir, `bad_${payload.length}.py`);
+      await fs.writeFile(badJsonScript, `print(${JSON.stringify(payload)})\n`, 'utf8');
+      await assert.rejects(
+        () => runPythonWorkerJson<{ ok: boolean }>(badJsonScript, [], 15_000),
+        (err: unknown) =>
+          err instanceof PythonWorkerError &&
+          err.code === 'PDF_WORKER_INVALID_OUTPUT' &&
+          err.httpStatus === 500
+      );
+    }
 
     const tracker = new GadProgressTracker();
     const failEvt = tracker.fail('p-redact', 'ERR', 'Boom at C:/Users/Alice/secret.pdf');

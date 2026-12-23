@@ -94,7 +94,7 @@ KONE_Compliance_Tool/
 │   │           ├── comparison/      # MS2 classifier, actionSummaryBuilder, spec/elevator-table/floor-chart/coverage diff modules
 │   │           ├── workspace.store.ts / comparisonEngine.service.ts  # Service facades
 │   │           └── ...              # Mapping proposal, triage, workers & checklist export
-│   └── tests/                       # Node test suite: npm test runs 24 active files / 29 suites / 175 tests (gad*.test.ts, dwg*.test.ts, health.test.ts)
+│   └── tests/                       # Node test suite: npm test runs 24 active files / 29 suites / 199 tests (gad*.test.ts, dwg*.test.ts, health.test.ts)
 └── frontend/
     └── src/
         ├── App.tsx                  # Client routes: /, /gads, /gads/projects/:id, /ktoc-tds, /ktoc-tds/projects/:id
@@ -213,6 +213,6 @@ npm run eval:corpus
 ## Verification Status
 
 - **`npm run build`:** Backend TypeScript (`tsc`) and Frontend (`tsc -b && vite build`, `87` modules) pass cleanly.
-- **`npm test`:** **`175 / 175` tests passing across `29 / 29` suites** in `24` test files (`fail 0`, `cancelled 0`, `skipped 0`, `todo 0`), covering **GAD comparison and shared health checks only** (`15` `gad*.test.ts`, `8` `dwg*.test.ts`, `1` `health.test.ts` — legacy Branch A test files were removed).
+- **`npm test`:** **`199 / 199` tests passing across `29 / 29` suites** in `24` test files (`fail 0`, `cancelled 0`, `skipped 0`, `todo 0`), covering **GAD comparison and shared health checks only** (`15` `gad*.test.ts`, `8` `dwg*.test.ts`, `1` `health.test.ts` — legacy Branch A test files were removed).
 - **`npm run eval:corpus`:** Local corpus evaluation harness (`backend/scripts/evalCorpus.ts`) computes `FMR`, `Discrepancy Recall`, `Missing Rate`, `Verification Burden`, `Sheet Class Accuracy`, and runtime (exits `0` gracefully when no local `eval_corpus/` folder is present).
 - **Development Log:** See [`CHANGELOG.md`](CHANGELOG.md) for the complete chronological change history.

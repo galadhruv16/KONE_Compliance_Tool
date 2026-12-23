@@ -16,15 +16,24 @@ const ELEVATOR_STATUS_STYLE: Record<
   },
 };
 
+const MISSING_IN_BOTH_STYLE = {
+  label: 'Missing in Both',
+  bg: '#FFFBEB',
+  color: '#B45309',
+  border: '#FDE68A',
+};
+
 export interface ElevatorInventoryTableProps {
   elevators: GadElevatorMappingEntry[];
   locked: boolean;
+  isCadMode?: boolean;
   onUpdateElevator: (elevatorId: string, patch: Partial<GadElevatorMappingEntry>) => void;
 }
 
 export const ElevatorInventoryTable: React.FC<ElevatorInventoryTableProps> = ({
   elevators,
   locked,
+  isCadMode = false,
   onUpdateElevator,
 }) => (
   <div style={styles.subPanel}>
@@ -33,7 +42,9 @@ export const ElevatorInventoryTable: React.FC<ElevatorInventoryTableProps> = ({
         1. Elevator Inventory &amp; &quot;Similar To&quot; Matrix ({elevators.length} Lifts)
       </h3>
       <span style={styles.subHint}>
-        Cross-check elevator presence between Supply-Line and Approved PDFs.
+        {isCadMode
+          ? 'Cross-check elevator presence between Supply-Line and Approved CAD sheets.'
+          : 'Cross-check elevator presence between Supply-Line and Approved PDFs.'}
       </span>
     </div>
 
@@ -56,7 +67,10 @@ export const ElevatorInventoryTable: React.FC<ElevatorInventoryTableProps> = ({
           </thead>
           <tbody>
             {elevators.map((elev) => {
-              const badge = ELEVATOR_STATUS_STYLE[elev.status];
+              const badge =
+                !elev.inSl && !elev.inApproved
+                  ? MISSING_IN_BOTH_STYLE
+                  : ELEVATOR_STATUS_STYLE[elev.status];
               const otherLifts = elevators.filter((o) => o.elevatorId !== elev.elevatorId);
               return (
                 <tr key={elev.elevatorId} style={styles.tr}>

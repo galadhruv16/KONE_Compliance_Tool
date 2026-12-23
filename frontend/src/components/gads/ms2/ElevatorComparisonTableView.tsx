@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { getGadThumbnailUrl } from '../../../services/gadApi.js';
 import type {
   GadElevatorComparisonRow,
@@ -26,6 +26,7 @@ export interface ElevatorComparisonTableViewProps {
   ) => Promise<void>;
   getThumbnailUrl?: typeof getGadThumbnailUrl;
   getOverlayUrl?: (slPageNumber: number, approvedPageNumber: number) => string;
+  isCadMode?: boolean;
 }
 
 const SECTION_LABELS: Record<GadTableRowSection, string> = {
@@ -58,10 +59,21 @@ export const ElevatorComparisonTableView: React.FC<ElevatorComparisonTableViewPr
   onVerifyRow,
   getThumbnailUrl = getGadThumbnailUrl,
   getOverlayUrl,
+  isCadMode,
 }) => {
+  const resolvedCadMode = isCadMode ?? Boolean(getOverlayUrl);
   const [selectedElevator, setSelectedElevator] = useState<string>('ALL');
   const [statusFilter, setStatusFilter] = useState<'ALL' | GadTableRowStatus>('ALL');
   const [sectionFilter, setSectionFilter] = useState<'ALL' | GadTableRowSection>('ALL');
+
+  useEffect(() => {
+    if (
+      selectedElevator !== 'ALL' &&
+      !tables.some((t) => t.elevatorId === selectedElevator)
+    ) {
+      setSelectedElevator('ALL');
+    }
+  }, [tables, selectedElevator]);
 
   const [editingRowId, setEditingRowId] = useState<string | null>(null);
   const [draftSlVal, setDraftSlVal] = useState<string>('');
@@ -158,7 +170,9 @@ export const ElevatorComparisonTableView: React.FC<ElevatorComparisonTableViewPr
             cacheVersion,
             'normalized'
           ),
-          altLabel: `Normalized Scan (p.${row.slPageNumber})`,
+          altLabel: resolvedCadMode
+            ? `Standard CAD Preview (p.${row.slPageNumber})`
+            : `Normalized Scan (p.${row.slPageNumber})`,
         }
       : null;
 
@@ -179,7 +193,9 @@ export const ElevatorComparisonTableView: React.FC<ElevatorComparisonTableViewPr
             cacheVersion,
             'normalized'
           ),
-          altLabel: `Normalized Scan (p.${row.approvedPageNumber})`,
+          altLabel: resolvedCadMode
+            ? `Standard CAD Preview (p.${row.approvedPageNumber})`
+            : `Normalized Scan (p.${row.approvedPageNumber})`,
         }
       : null;
 

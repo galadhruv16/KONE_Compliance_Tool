@@ -6,7 +6,8 @@ import numpy as np
 
 from discovery.classifiers import count_view_signature_hits
 from extractors.table_grid import extract_raster_table_cells, extract_vector_table_cells
-from pdf_utils import pixmap_to_bgr, render_page_bgr, rotate_bgr_clockwise
+from extractors.tokens import render_crop_bgr
+from pdf_utils import render_page_bgr
 
 MAX_TB_OCR_WIDTH = 880
 _TB_CUE_KEYWORDS = (
@@ -93,8 +94,6 @@ def run_rapidocr_regions(
     """Run multi-region RapidOCR on title block, top strip, side panel, and center canvas."""
     engine = get_ocr()
     bgr_norm = render_normalized_page_bgr(page, rot_deg, skew_deg)
-    w_pt = max(float(page.rect.width), 1.0)
-    h_pt = max(float(page.rect.height), 1.0)
 
     vec_tb = extract_vector_table_cells(page, rot_deg).get("titleBlockBbox")
     dyn_tb = vec_tb or extract_raster_table_cells(bgr_norm).get("titleBlockBbox")
@@ -169,12 +168,9 @@ def run_rapidocr_regions(
         and not has_explicit_i_view
         and "for elevator" not in "\n".join(panel_res).lower()
     ):
-        hi_mid_clip = fitz.Rect(w_pt * 0.04, h_pt * 0.20, w_pt * 0.96, h_pt * 0.72)
-        hi_s = min(3.2, 2100.0 / max(hi_mid_clip.width, hi_mid_clip.height, 1.0))
-        hi_pix = page.get_pixmap(matrix=fitz.Matrix(hi_s, hi_s), clip=hi_mid_clip, alpha=False)
-        hi_bgr = pixmap_to_bgr(hi_pix)
-        if rot_deg:
-            hi_bgr = rotate_bgr_clockwise(hi_bgr, rot_deg)
+        hi_bgr = render_crop_bgr(
+            page, (0.04, 0.20, 0.96, 0.72), rot_deg, skew_deg, scale=3.2, max_side=2100
+        )
         mid_res.extend(ocr_crop(engine, hi_bgr))
 
     # CLAHE contrast fallback for very faint bracket/detail scans

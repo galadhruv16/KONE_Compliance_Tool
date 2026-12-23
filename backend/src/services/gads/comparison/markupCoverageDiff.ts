@@ -54,7 +54,11 @@ export function buildLayer3MarkupAndCoverageDiffs(params: {
   }
 
   for (const pair of mapping.sheetPairs) {
-    if (pair.pairKind === 'UNMATCHED_SL_SHEET' && pair.resolutionStatus === 'FLAGGED_MISSING') {
+    if (
+      pair.slPageNumbers.length > 0 &&
+      pair.approvedPageNumbers.length === 0 &&
+      pair.resolutionStatus === 'FLAGGED_MISSING'
+    ) {
       findings.push({
         findingId: `unmatched-${pair.pairId}`,
         layer: 'MARKUP_OR_COVERAGE',
@@ -76,7 +80,8 @@ export function buildLayer3MarkupAndCoverageDiffs(params: {
         signOff: null,
       });
     } else if (
-      pair.pairKind === 'UNMATCHED_APPROVED_SHEET' &&
+      pair.approvedPageNumbers.length > 0 &&
+      pair.slPageNumbers.length === 0 &&
       pair.resolutionStatus !== 'INTENTIONALLY_OMITTED'
     ) {
       findings.push({

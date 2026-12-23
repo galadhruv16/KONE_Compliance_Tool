@@ -96,6 +96,7 @@ export function buildFloorDiffForLift(
   const slStops = slChart?.stops ?? [];
   const appStops = appChart?.stops ?? [];
   const findings: GadComparisonFinding[] = [];
+  const emitPerStopFindings = Boolean(slChart && appChart);
 
   if (slChart && !appChart) {
     findings.push({
@@ -112,6 +113,26 @@ export function buildFloorDiffForLift(
       slValue: `${slChart.totalRows} stops on SL p${slChart.sourcePage}`,
       approvedValue: null,
       rationale: 'Supply-Line Floor Chart has no matching Approved schedule for this elevator.',
+      slCropFilename: null,
+      approvedCropFilename: null,
+      similarToExpanded: false,
+      signOff: null,
+    });
+  } else if (!slChart && appChart) {
+    findings.push({
+      findingId: `fc-missing-sl-${elevatorId}`,
+      layer: 'FLOOR_CHART_DIFF',
+      classification: 'REQUIRES_ENGINEERING_REVIEW',
+      elevatorIds: [elevatorId],
+      sheetCategory: 'FLOOR_CHART',
+      sheetCode: sheetCodeLabel,
+      slPageNumber: null,
+      approvedPageNumber: appChart.sourcePage,
+      parameterKey: 'floor_chart_coverage',
+      title: `Missing Supply-Line Floor Chart (${elevatorId})`,
+      slValue: null,
+      approvedValue: `${appChart.totalRows} stops on Approved p${appChart.sourcePage}`,
+      rationale: 'Customer-Approved Floor Chart has no matching Supply-Line schedule for this elevator.',
       slCropFilename: null,
       approvedCropFilename: null,
       similarToExpanded: false,
@@ -189,22 +210,37 @@ export function buildFloorDiffForLift(
     slStops.length !== appStops.length && slUniqueMarks && appUniqueMarks;
 
   const stopEntries: Array<[number, StopPair]> = [];
+  const integrityIssues: string[] = [];
   if (alignByFloorMark) {
     const byMark = new Map<string, StopPair>();
+    let appBlankMarks = 0;
+    let slBlankMarks = 0;
     for (const a of appStops) {
       const mKey = normalizeText(a.floorMark);
-      if (!mKey) continue;
+      if (!mKey) {
+        appBlankMarks += 1;
+        continue;
+      }
       byMark.set(mKey, { ...(byMark.get(mKey) ?? { sortFloorNo: a.floorNo ?? 0 }), app: a, sortFloorNo: a.floorNo ?? 0 });
     }
     for (const s of slStops) {
       const mKey = normalizeText(s.floorMark);
-      if (!mKey) continue;
+      if (!mKey) {
+        slBlankMarks += 1;
+        continue;
+      }
       const existing = byMark.get(mKey);
       byMark.set(mKey, {
         ...(existing ?? { sortFloorNo: s.floorNo ?? 0 }),
         sl: s,
         sortFloorNo: existing?.app?.floorNo ?? s.floorNo ?? existing?.sortFloorNo ?? 0,
       });
+    }
+    if (slBlankMarks > 0) {
+      integrityIssues.push(`SL: ${slBlankMarks} blank floorMark stop(s)`);
+    }
+    if (appBlankMarks > 0) {
+      integrityIssues.push(`Approved: ${appBlankMarks} blank floorMark stop(s)`);
     }
     const sorted = Array.from(byMark.values()).sort((x, y) => y.sortFloorNo - x.sortFloorNo);
     for (const item of sorted) {
@@ -215,20 +251,74 @@ export function buildFloorDiffForLift(
       number,
       { sl?: (typeof slStops)[number]; app?: (typeof appStops)[number]; sortFloorNo: number }
     >();
+    const seenSlFloorNos = new Set<number>();
+    const seenAppFloorNos = new Set<number>();
+    let slNullFloorNos = 0;
+    let appNullFloorNos = 0;
+    let slDupFloorNos = 0;
+    let appDupFloorNos = 0;
     for (const s of slStops) {
       if (s.floorNo !== null) {
+        if (seenSlFloorNos.has(s.floorNo)) {
+          slDupFloorNos += 1;
+        } else {
+          seenSlFloorNos.add(s.floorNo);
+        }
         byFloorNo.set(s.floorNo, { ...(byFloorNo.get(s.floorNo) ?? { sortFloorNo: s.floorNo }), sl: s, sortFloorNo: s.floorNo });
+      } else {
+        slNullFloorNos += 1;
       }
     }
     for (const a of appStops) {
       if (a.floorNo !== null) {
+        if (seenAppFloorNos.has(a.floorNo)) {
+          appDupFloorNos += 1;
+        } else {
+          seenAppFloorNos.add(a.floorNo);
+        }
         byFloorNo.set(a.floorNo, { ...(byFloorNo.get(a.floorNo) ?? { sortFloorNo: a.floorNo }), app: a, sortFloorNo: a.floorNo });
+      } else {
+        appNullFloorNos += 1;
       }
+    }
+    if (slDupFloorNos > 0) {
+      integrityIssues.push(`SL: ${slDupFloorNos} duplicate floorNo collision(s)`);
+    }
+    if (appDupFloorNos > 0) {
+      integrityIssues.push(`Approved: ${appDupFloorNos} duplicate floorNo collision(s)`);
+    }
+    if (slNullFloorNos > 0) {
+      integrityIssues.push(`SL: ${slNullFloorNos} null floorNo stop(s)`);
+    }
+    if (appNullFloorNos > 0) {
+      integrityIssues.push(`Approved: ${appNullFloorNos} null floorNo stop(s)`);
     }
     const sortedFloorNos = Array.from(byFloorNo.keys()).sort((a, b) => b - a);
     for (const fno of sortedFloorNos) {
       stopEntries.push([fno, byFloorNo.get(fno)!]);
     }
+  }
+
+  if (integrityIssues.length > 0) {
+    findings.push({
+      findingId: `fc-integrity-${elevatorId}`,
+      layer: 'FLOOR_CHART_DIFF',
+      classification: 'REQUIRES_ENGINEERING_REVIEW',
+      elevatorIds: [elevatorId],
+      sheetCategory: 'FLOOR_CHART',
+      sheetCode: sheetCodeLabel,
+      slPageNumber: slChart?.sourcePage ?? null,
+      approvedPageNumber: appChart?.sourcePage ?? null,
+      parameterKey: 'floor_chart_stop_integrity',
+      title: `Floor Chart Stop Integrity Anomaly (${elevatorId})`,
+      slValue: slChart ? `${slStops.length} stops` : null,
+      approvedValue: appChart ? `${appStops.length} stops` : null,
+      rationale: `Floor Chart contains ambiguous or unkeyed stop entries (${integrityIssues.join('; ')}); verify schedule rows manually.`,
+      slCropFilename: null,
+      approvedCropFilename: null,
+      similarToExpanded: false,
+      signOff: null,
+    });
   }
 
   const rows: GadFloorDiffCell[] = [];
@@ -307,29 +397,31 @@ export function buildFloorDiffForLift(
     const hasDifference = reasons.length > 0;
     if (hasDifference) {
       diffCount += 1;
-      const baseId = `fc-${elevatorId}-f${fno}`;
-      const findingId = seenFindingIds.has(baseId) ? `${baseId}-r${idx}` : baseId;
-      seenFindingIds.add(findingId);
+      if (emitPerStopFindings) {
+        const baseId = `fc-${elevatorId}-f${fno}`;
+        const findingId = seenFindingIds.has(baseId) ? `${baseId}-r${idx}` : baseId;
+        seenFindingIds.add(findingId);
 
-      findings.push({
-        findingId,
-        layer: 'FLOOR_CHART_DIFF',
-        classification: rowClass ?? 'REQUIRES_ENGINEERING_REVIEW',
-        elevatorIds: [elevatorId],
-        sheetCategory: 'FLOOR_CHART',
-        sheetCode: sheetCodeLabel,
-        slPageNumber: slChart?.sourcePage ?? null,
-        approvedPageNumber: appChart?.sourcePage ?? null,
-        parameterKey: `floor_stop_${fno}`,
-        title: `Floor ${fno} (${s?.floorMark ?? a?.floorMark ?? fno}) Schedule Delta — ${elevatorId}`,
-        slValue: s ? formatStopSummary(s) : 'Missing',
-        approvedValue: a ? formatStopSummary(a) : 'Missing',
-        rationale: reasons.join('; '),
-        slCropFilename: null,
-        approvedCropFilename: null,
-        similarToExpanded: false,
-        signOff: null,
-      });
+        findings.push({
+          findingId,
+          layer: 'FLOOR_CHART_DIFF',
+          classification: rowClass ?? 'REQUIRES_ENGINEERING_REVIEW',
+          elevatorIds: [elevatorId],
+          sheetCategory: 'FLOOR_CHART',
+          sheetCode: sheetCodeLabel,
+          slPageNumber: slChart?.sourcePage ?? null,
+          approvedPageNumber: appChart?.sourcePage ?? null,
+          parameterKey: `floor_stop_${fno}`,
+          title: `Floor ${fno} (${s?.floorMark ?? a?.floorMark ?? fno}) Schedule Delta — ${elevatorId}`,
+          slValue: s ? formatStopSummary(s) : 'Missing',
+          approvedValue: a ? formatStopSummary(a) : 'Missing',
+          rationale: reasons.join('; '),
+          slCropFilename: null,
+          approvedCropFilename: null,
+          similarToExpanded: false,
+          signOff: null,
+        });
+      }
     }
 
     rows.push({

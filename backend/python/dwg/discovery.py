@@ -29,6 +29,7 @@ from pdf_utils import (
     _OCR_SLIP_ZERO_I_PAT,
     canonicalize_lift_display,
     emit_progress,
+    extract_slot_lift_ids,
     lift_canonical_key,
 )
 from rule_pack import get_cover_page_exclusions, get_view_signatures
@@ -41,7 +42,7 @@ _CROSS_REF_TECH_SPEC_RE = re.compile(
 )
 _MTEXT_FORMAT_RE = re.compile(r"\{|\}|\\P|\\[LlOoKk~]|\\[A-Za-z][^;\r\n{}\\]*;")
 _DOT_RANGE_RE = re.compile(
-    r"\b((?:[A-Za-z]\d{1,2}-)?[A-Za-z]{1,4}\d{1,3})\s*\.{2,3}\s*((?:[A-Za-z]\d{1,2}-)?[A-Za-z]{1,4}\d{1,3})\b"
+    r"\b((?:[A-Za-z]{1,2}\d{0,2}-)?[A-Za-z]{1,4}\d{1,3})\s*\.{2,3}\s*((?:[A-Za-z]{1,2}\d{0,2}-)?[A-Za-z]{1,4}\d{1,3})\b"
 )
 _ALPHA_DASH_NUM_RE = re.compile(r"^[A-Z]-\d+$")
 _FILENAME_SHEET_CODE_RE = re.compile(
@@ -72,6 +73,10 @@ _ABBREV_STOP_RE = re.compile(
 )
 _ABBREV_HARD_STOP_RE = re.compile(
     r"(?:technical\s+specification|floor\s*chart|equipment\s*numb|cop\s+drawing|car\s+interior\s+drawing)",
+    re.IGNORECASE,
+)
+_ABBREV_NON_LEGEND_RE = re.compile(
+    r"\b(?:similar|same\s+as|mirror|typical|note|refer)\b",
     re.IGNORECASE,
 )
 _ABBREV_DEF_LINE_RE = re.compile(
@@ -215,7 +220,7 @@ def _is_valid_dwg_lift_token(token: str) -> bool:
     return True
 
 
-def expand_dwg_lift_ranges(raw: str) -> List[str]:
+def expand_dwg_lift_ranges(raw: str, *, trusted_slot: bool = False) -> List[str]:
     """Expand standard/shorthand lift ranges and single tokens in source order."""
     if not raw:
         return []
@@ -267,6 +272,16 @@ def expand_dwg_lift_ranges(raw: str) -> List[str]:
             if _is_valid_dwg_lift_token(canon) and canon not in result:
                 result.append(canon)
 
+    if trusted_slot:
+        for slot_tok in extract_slot_lift_ids(cleaned):
+            canon = canonicalize_lift_display(slot_tok)
+            if not canon or any(bad in canon for bad in _BAD_LIFT_SUBSTRINGS):
+                continue
+            if _NON_LIFT_COMPOUND_PAT.match(canon):
+                continue
+            if _is_valid_dwg_lift_token(canon) and canon not in result:
+                result.append(canon)
+
     prefixed_suffixes = {item.split("-", 1)[1] for item in result if "-" in item}
     return [item for item in result if "-" in item or item not in prefixed_suffixes]
 
@@ -301,7 +316,17 @@ def strip_abbrev_blocks(texts: List[str]) -> List[str]:
                 is_def = bool(_ABBREV_DEF_LINE_RE.match(stripped)) and not bool(
                     _ABBREV_HARD_STOP_RE.search(low)
                 )
-                if not stripped or (not is_def and _ABBREV_STOP_RE.search(low)) or abbrev_chars > 2600:
+                if (
+                    not stripped
+                    or (
+                        not is_def
+                        and (
+                            _ABBREV_STOP_RE.search(low)
+                            or _ABBREV_NON_LEGEND_RE.search(low)
+                        )
+                    )
+                    or abbrev_chars > 2600
+                ):
                     in_abbrev = False
                 else:
                     abbrev_chars += len(stripped) + 1
@@ -336,13 +361,19 @@ def _group_atoms_into_lines(
         return []
     if use_raw_y:
         ys = [float(a.y) for a in visible]
+        xs = [float(a.x) for a in visible]
         y_span = max(ys) - min(ys) if len(ys) > 1 else 0.0
+        x_span = max(xs) - min(xs) if len(xs) > 1 else 0.0
         tol = y_tol if y_tol is not None else max(1e-3, 0.005 * y_span)
+        y_gap_break = max(1e-3, 0.03 * y_span) if y_span > 0.0 else float("inf")
+        x_gap_split = max(1e-3, 0.25 * x_span) if x_span > 0.0 else float("inf")
         ordered = sorted(visible, key=lambda a: (-float(a.y), float(a.x)))
         get_y = lambda a: float(a.y)
         get_x = lambda a: float(a.x)
     else:
         tol = y_tol if y_tol is not None else 0.005
+        y_gap_break = 0.03
+        x_gap_split = 0.25
         ordered = sorted(visible, key=lambda a: (float(a.ny), float(a.nx)))
         get_y = lambda a: float(a.ny)
         get_x = lambda a: float(a.nx)
@@ -359,11 +390,30 @@ def _group_atoms_into_lines(
             rows.append((ay, [atom]))
 
     lines: List[str] = []
-    for _, row_atoms in rows:
+    prev_y: Optional[float] = None
+    for row_y, row_atoms in rows:
+        if prev_y is not None and abs(row_y - prev_y) > y_gap_break:
+            lines.append("")
+        prev_y = row_y
         row_atoms.sort(key=get_x)
-        joined = " ".join(re.sub(r"\s+", " ", atom.text).strip() for atom in row_atoms if atom.text.strip())
-        if joined:
-            lines.append(joined)
+        x_chunks: List[List[DwgTextAtom]] = []
+        for atom in row_atoms:
+            if not atom.text.strip():
+                continue
+            if x_chunks and (get_x(atom) - get_x(x_chunks[-1][-1])) > x_gap_split:
+                x_chunks.append([atom])
+            elif x_chunks:
+                x_chunks[-1].append(atom)
+            else:
+                x_chunks.append([atom])
+        for chunk in x_chunks:
+            joined = " ".join(
+                re.sub(r"\s+", " ", atom.text).strip()
+                for atom in chunk
+                if atom.text.strip()
+            )
+            if joined:
+                lines.append(joined)
     return lines
 
 
@@ -650,11 +700,11 @@ def _extract_equipment_raw_and_lifts(lines_src: List[str]) -> Tuple[Optional[str
             seg_clean = _BUILDER_NOTE_STOP_RE.split(seg, maxsplit=1)[0].strip()
             if not seg_clean:
                 continue
-            for m_sap in _SAP_4_RE.finditer(seg_clean):
+            for m_sap in _SAP_8_RE.finditer(seg_clean):
                 sap_id = m_sap.group(1)
                 if sap_id not in sap_parts:
                     sap_parts.append(sap_id)
-            seg_lifts = expand_dwg_lift_ranges(seg_clean)
+            seg_lifts = expand_dwg_lift_ranges(seg_clean, trusted_slot=True)
             if seg_lifts:
                 if seg_clean not in raw_parts:
                     raw_parts.append(seg_clean)
@@ -662,7 +712,11 @@ def _extract_equipment_raw_and_lifts(lines_src: List[str]) -> Tuple[Optional[str
                     if lid not in lifts:
                         lifts.append(lid)
     if lifts:
-        return ", ".join(raw_parts), lifts
+        combined_raw = list(raw_parts)
+        for sap_id in sap_parts:
+            if not any(sap_id in part for part in combined_raw):
+                combined_raw.append(sap_id)
+        return ", ".join(combined_raw), lifts
     if sap_parts:
         return ", ".join(sap_parts), []
     return None, []
@@ -682,7 +736,7 @@ def _extract_similar_and_exceptions(lines: List[str]) -> Tuple[List[Dict[str, An
         entry: Dict[str, Any] = {
             "rawText": normalized,
             "ruleType": rule_type,
-            "coveredLiftIds": expand_dwg_lift_ranges(normalized),
+            "coveredLiftIds": expand_dwg_lift_ranges(normalized, trusted_slot=True),
         }
         if primary is not None:
             entry["primaryLiftId"] = primary
@@ -693,30 +747,41 @@ def _extract_similar_and_exceptions(lines: List[str]) -> Tuple[List[Dict[str, An
         if not line:
             continue
         low = line.lower()
-        lifts = expand_dwg_lift_ranges(line)
+        lifts = expand_dwg_lift_ranges(line, trusted_slot=True)
         has_explicit_mirror_view = bool(
             re.search(r"\bmirror\s+(?:view|image|layout)\b", low, re.IGNORECASE)
         )
 
         if "similar" in low or "same as" in low:
-            primary: Optional[str] = None
-            m_pair = re.search(
-                r"\b([A-Za-z0-9-]{2,14})\s+(?:is\s+)?"
-                r"(similar(?:\s+elevator)?\s+(?:of|to)|same\s+as)\s+(.+)$",
-                line,
-                re.IGNORECASE,
-            )
-            if m_pair:
-                left_id = canonicalize_lift_display(m_pair.group(1))
-                rel_low = m_pair.group(2).lower()
-                right_lifts = expand_dwg_lift_ranges(m_pair.group(3))
-                if rel_low.endswith(" of") or "same as" in rel_low:
-                    primary = right_lifts[0] if right_lifts else (lifts[-1] if lifts else None)
+            if lifts:
+                primary: Optional[str] = None
+                m_pair = re.search(
+                    r"\b([A-Za-z0-9-]{2,14})\s+(?:is\s+)?"
+                    r"(similar(?:\s+elevator)?\s+(?:of|to)|same\s+as)\s+(.+)$",
+                    line,
+                    re.IGNORECASE,
+                )
+                if m_pair:
+                    left_id = canonicalize_lift_display(m_pair.group(1))
+                    rel_low = m_pair.group(2).lower()
+                    right_lifts = expand_dwg_lift_ranges(
+                        m_pair.group(3), trusted_slot=True
+                    )
+                    if rel_low.endswith(" of") or "same as" in rel_low:
+                        primary = (
+                            right_lifts[0]
+                            if right_lifts
+                            else (lifts[-1] if lifts else None)
+                        )
+                    else:
+                        primary = (
+                            left_id
+                            if left_id in lifts
+                            else (lifts[0] if lifts else None)
+                        )
                 else:
-                    primary = left_id if left_id in lifts else (lifts[0] if lifts else None)
-            elif lifts:
-                primary = lifts[0]
-            _add_rule("SIMILAR_TO", line, primary=primary)
+                    primary = lifts[0]
+                _add_rule("SIMILAR_TO", line, primary=primary)
         elif "mirror" in low:
             if lifts or has_explicit_mirror_view:
                 _add_rule("MIRROR", line)
@@ -1012,7 +1077,7 @@ def _discover_single_dxf_internal(cfg: Dict[str, Any]) -> Tuple[Dict[str, Any], 
             if _BUILDER_NOTE_STOP_RE.search(line) and "technical specification" not in line.lower():
                 break
             if _EQUIP_NUM_LABEL_RE.search(line) or "technical specification" in line.lower():
-                for lid in expand_dwg_lift_ranges(line):
+                for lid in expand_dwg_lift_ranges(line, trusted_slot=True):
                     if lid not in spec_hdr_lifts:
                         spec_hdr_lifts.append(lid)
 
@@ -1033,7 +1098,7 @@ def _discover_single_dxf_internal(cfg: Dict[str, Any]) -> Tuple[Dict[str, Any], 
     if has_diagram_view:
         for line in body_lines:
             if _CAPTION_KW_RE.search(line):
-                for lid in expand_dwg_lift_ranges(line):
+                for lid in expand_dwg_lift_ranges(line, trusted_slot=True):
                     if lid not in caption_lifts:
                         caption_lifts.append(lid)
 
@@ -1335,8 +1400,13 @@ def run_dwg_discovery(config: Dict[str, Any]) -> Dict[str, Any]:
             is_g_sheet = (
                 discovery["sheetCategory"] == "G_SHEET"
                 or "TECH_SPEC_TABLE" in (discovery.get("subViews") or [])
-                or "technical specification" in cleaned_all
-                or "kone product type" in cleaned_all
+                or (
+                    discovery["sheetCategory"] != "UNKNOWN_NEEDS_REVIEW"
+                    and (
+                        "technical specification" in cleaned_all
+                        or "kone product type" in cleaned_all
+                    )
+                )
             )
             if not is_g_sheet:
                 continue

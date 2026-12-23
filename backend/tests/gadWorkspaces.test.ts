@@ -475,4 +475,136 @@ d2.save(sys.argv[2]); d2.close()
     assert.strictEqual(revertRes.body.data.project.stage, 'TRIAGED');
     assert.strictEqual(revertRes.body.data.project.discoverySummary, undefined);
   });
+
+  it('FIX-06: rejects stale Hi-Res render on concurrent rotation change (409 WORKSPACE_STALE) and avoids resurrecting deleted project dirs (REV-013)', async () => {
+    const app = createApp({ gadWorkspaceStore: store });
+    const created = await store.createProject({ projectName: 'HiRes Race Guard' });
+
+    const upRes = await request(app)
+      .post(`/api/v1/gads/projects/${created.projectId}/files`)
+      .attach('slPdf', samplePdfPath)
+      .attach('approvedPdf', samplePdfPath);
+    assert.strictEqual(upRes.status, 200);
+
+    const triageRes = await request(app).post(
+      `/api/v1/gads/projects/${created.projectId}/triage`
+    );
+    assert.strictEqual(triageRes.status, 200);
+
+    const projectDir = store.resolveProjectDir(created.projectId);
+    const hiresDir = path.join(projectDir, 'pages', 'sl_hires');
+    await fs.rm(hiresDir, { recursive: true, force: true });
+
+    // 1. Concurrent rotation change invalidates in-flight Hi-Res render with 409 WORKSPACE_STALE
+    let renderStarted!: () => void;
+    const startedPromise = new Promise<void>((r) => {
+      renderStarted = r;
+    });
+    let releaseRender!: () => void;
+    const gatePromise = new Promise<void>((r) => {
+      releaseRender = r;
+    });
+
+    const slowTriageWorker = {
+      async renderSingleNormalizedThumb(
+        _pdfPath: string,
+        _pageNumber: number,
+        outPngPath: string
+      ) {
+        await fs.writeFile(outPngPath, Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+        renderStarted();
+        await gatePromise;
+      },
+    };
+    const fastTriageWorker = {
+      async renderSingleNormalizedThumb(
+        _pdfPath: string,
+        _pageNumber: number,
+        outPngPath: string
+      ) {
+        await fs.writeFile(outPngPath, Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+      },
+    };
+
+    const currentProj = await store.getProject(created.projectId);
+    const origRot = currentProj?.files.slPdf?.triage?.[0]?.effectiveRotationDeg ?? 0;
+    const nextRot = origRot === 90 ? 180 : 90;
+
+    const staleRenderPromise = store.ensureHiResPageImage(
+      created.projectId,
+      'sl',
+      1,
+      slowTriageWorker as never
+    );
+    await startedPromise;
+    await store.updatePageTriageOverride(
+      created.projectId,
+      { slot: 'slPdf', pageNumber: 1, rotationDeg: nextRot as 0 | 90 | 180 | 270 },
+      fastTriageWorker as never
+    );
+    releaseRender();
+
+    await assert.rejects(
+      () => staleRenderPromise,
+      (err: unknown) => {
+        const e = err as { code?: string; httpStatus?: number };
+        return e.code === 'WORKSPACE_STALE' && e.httpStatus === 409;
+      }
+    );
+
+    // 2. Concurrent deleteProject during in-flight render does not resurrect pages/sl_hires
+    const created2 = await store.createProject({ projectName: 'HiRes Delete Guard' });
+    await request(app)
+      .post(`/api/v1/gads/projects/${created2.projectId}/files`)
+      .attach('slPdf', samplePdfPath)
+      .attach('approvedPdf', samplePdfPath)
+      .expect(200);
+    await request(app)
+      .post(`/api/v1/gads/projects/${created2.projectId}/triage`)
+      .expect(200);
+    const project2Dir = store.resolveProjectDir(created2.projectId);
+
+    let delStarted!: () => void;
+    const delStartedPromise = new Promise<void>((r) => {
+      delStarted = r;
+    });
+    let delRelease!: () => void;
+    const delGatePromise = new Promise<void>((r) => {
+      delRelease = r;
+    });
+    const delSlowWorker = {
+      async renderSingleNormalizedThumb(
+        _pdfPath: string,
+        _pageNumber: number,
+        outPngPath: string
+      ) {
+        await fs.writeFile(outPngPath, Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+        delStarted();
+        await delGatePromise;
+      },
+    };
+
+    const delRenderPromise = store.ensureHiResPageImage(
+      created2.projectId,
+      'sl',
+      1,
+      delSlowWorker as never
+    );
+    await delStartedPromise;
+    await store.deleteProject(created2.projectId);
+    delRelease();
+
+    await assert.rejects(
+      () => delRenderPromise,
+      (err: unknown) => {
+        const e = err as { code?: string; name?: string };
+        return e.code === 'PROJECT_NOT_FOUND' && e.name === 'ProjectNotFoundError';
+      }
+    );
+    const resurrected = await fs
+      .access(project2Dir)
+      .then(() => true)
+      .catch(() => false);
+    assert.strictEqual(resurrected, false);
+  });
 });

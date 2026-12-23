@@ -1239,4 +1239,320 @@ describe('DWG comparison integrator & isolated DwgWorkspaceStore', () => {
       await fs.rm(tempRoot, { recursive: true, force: true });
     }
   });
+
+  it('REV-026: prefers human-verified mapping pair coveredElevators over raw discovery elevatorIds for CAD signals', () => {
+    const result = runDwgDeterministicComparison({
+      mapping: {
+        version: 1,
+        locked: true,
+        generatedAt: new Date().toISOString(),
+        lockedAt: new Date().toISOString(),
+        elevators: [
+          { elevatorId: 'PE01', inSl: true, inApproved: true, status: 'MATCHED', similarToElevatorId: null, notes: '' },
+          { elevatorId: 'PE02', inSl: true, inApproved: true, status: 'MATCHED', similarToElevatorId: null, notes: '' },
+        ],
+        sheetPairs: [
+          {
+            pairId: 'pair-human',
+            pairKind: 'EXACT_MATCH',
+            sheetCategory: 'I_SHEET',
+            label: 'I-1',
+            slPageNumbers: [1],
+            approvedPageNumbers: [1],
+            coveredElevators: ['PE02'],
+            resolutionStatus: 'CONFIRMED',
+            notes: 'Human-corrected assignment',
+          },
+        ],
+      },
+      extraction: {
+        version: 1,
+        mappingVersion: 1,
+        extractedAt: new Date().toISOString(),
+        slPages: [],
+        approvedPages: [],
+        slCadExtras: [],
+        approvedCadExtras: [
+          {
+            pageNumber: 1,
+            dimensionOverrides: [
+              {
+                signalId: 'ovr-rev026',
+                slot: 'approved',
+                pageNumber: 1,
+                sheetCode: 'I-1',
+                rawText: '4550 PH',
+                displayedValue: 4550,
+                measuredValue: 4600,
+                deltaMm: -50,
+                dimCode: 'PH',
+                rectNorm: [0.2, 0.2, 0.3, 0.3],
+                layer: 'DIM',
+              },
+            ],
+            revClouds: [
+              {
+                signalId: 'rc-rev026',
+                slot: 'approved',
+                pageNumber: 1,
+                sheetCode: 'I-1',
+                rectNorm: [0.5, 0.5, 0.6, 0.6],
+                locationLabel: 'Middle-Center',
+                enclosedTexts: ['CHECK'],
+                layer: 'REV',
+              },
+            ],
+            freeTextNotes: [],
+            healthStatus: 'UNRESOLVED_XREF',
+            healthWarnings: ['Missing xref'],
+          },
+        ],
+        summary: {
+          extractedAt: new Date().toISOString(),
+          mappingVersion: 1,
+          slPagesExtracted: 0,
+          approvedPagesExtracted: 0,
+          specParamCount: 0,
+          dimensionCalloutCount: 0,
+          floorChartCount: 0,
+          digitalAnnotationCount: 0,
+        },
+      },
+      slDiscovery: [makeDiscovery(1, 'I_SHEET', 'I-1', ['PE01'])],
+      approvedDiscovery: [makeDiscovery(1, 'I_SHEET', 'I-1', ['PE01'])],
+      slSheets: [makeSheet(1, 'SL_I1.dxf')],
+      approvedSheets: [
+        makeSheet(1, 'APP_I1.dxf', 'UNRESOLVED_XREF', ['Missing xref']),
+        makeSheet(2, 'APP_CONV_FAIL.dxf', 'CONVERSION_FAILED', ['ODA failed']),
+      ],
+    });
+
+    const ovr = result.findings.find((f) => f.parameterKey === 'dwg_dimension_override');
+    const rc = result.findings.find((f) => f.parameterKey === 'dwg_revcloud');
+    const health = result.findings.find(
+      (f) => f.parameterKey === 'dwg_sheet_health' && f.approvedPageNumber === 1
+    );
+    const unmappedHealth = result.findings.find(
+      (f) => f.parameterKey === 'dwg_sheet_health' && f.approvedPageNumber === 2
+    );
+    assert.deepEqual(ovr?.elevatorIds, ['PE02']);
+    assert.deepEqual(rc?.elevatorIds, ['PE02']);
+    assert.deepEqual(health?.elevatorIds, ['PE02']);
+    assert.deepEqual(unmappedHealth?.elevatorIds, ['GROUP']);
+  });
+
+  it('FIX-06: reconciles pairKind on saveMapping, syncs elevatorTables on updateFindingSignOff, blocks empty-mapping extraction, skips partial workspace.json, and omits unused crops/ (REV-010, REV-011, REV-027, REV-032)', async () => {
+    const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'kone-dwg-fix06-'));
+    const store = new DwgWorkspaceStore(tempRoot);
+    try {
+      // REV-032: listProjects skips partial JSON {"projectId":"valid-id"} missing updatedAt
+      const valid = await store.createProject({ projectName: 'Fix06 Workspace' });
+      const partialDir = path.join(tempRoot, 'valid-id');
+      await fs.mkdir(partialDir, { recursive: true });
+      await fs.writeFile(
+        path.join(partialDir, 'workspace.json'),
+        JSON.stringify({ projectId: 'valid-id' }),
+        'utf8'
+      );
+      const listed = await store.listProjects();
+      assert.equal(listed.length, 1);
+      assert.equal(listed[0]!.projectId, valid.projectId);
+
+      // Seed both slots
+      const dummySrc = path.join(tempRoot, 'upload.dxf');
+      await fs.writeFile(dummySrc, 'DXF', 'utf8');
+      const ingestWorker: DwgIngestWorker = {
+        async ingestSlot(input) {
+          await fs.mkdir(input.outDxfDir, { recursive: true });
+          await fs.mkdir(input.outThumbsDir, { recursive: true });
+          await fs.writeFile(path.join(input.outDxfDir, 'sheet_0001.dxf'), 'DXF1', 'utf8');
+          await fs.writeFile(path.join(input.outThumbsDir, 'page_0001.png'), 'PNG1', 'utf8');
+          return {
+            uploadKind: 'MULTI_FILE',
+            totalFilesReceived: 1,
+            activeSheetCount: 1,
+            ignoredFiles: [],
+            sheets: [makeSheet(1, 'T1-G-1.dxf')],
+          };
+        },
+      };
+      const discoveryWorker: DwgDiscoveryWorker = {
+        async discover() {
+          return { pages: [makeDiscovery(1, 'G_SHEET', 'G-1', ['PE01'])] };
+        },
+      };
+      await store.uploadSlotBundle(valid.projectId, 'slDwg', [{ tempPath: dummySrc, originalName: 'sl.dxf' }], 'MULTI_FILE', 'sl.dxf', ingestWorker);
+      await store.uploadSlotBundle(valid.projectId, 'approvedDwg', [{ tempPath: dummySrc, originalName: 'app.dxf' }], 'MULTI_FILE', 'app.dxf', ingestWorker);
+      const { mapping } = await store.discoverAndProposeMapping(valid.projectId, discoveryWorker);
+
+      // REV-032: DWG discoverAndProposeMapping does not create unused crops/ dir
+      const cropsAfterDiscover = await fs
+        .access(path.join(tempRoot, valid.projectId, 'crops'))
+        .then(() => true)
+        .catch(() => false);
+      assert.equal(cropsAfterDiscover, false);
+
+      // REV-010: clearing Approved pages on EXACT_MATCH pair reconciles to UNMATCHED_SL_SHEET + FLAGGED_MISSING
+      const clearedSave = await store.saveMapping(valid.projectId, {
+        ...mapping,
+        locked: true,
+        sheetPairs: [
+          {
+            ...mapping.sheetPairs[0]!,
+            pairKind: 'EXACT_MATCH',
+            resolutionStatus: 'PROPOSED',
+            slPageNumbers: [1],
+            approvedPageNumbers: [],
+          },
+        ],
+      });
+      assert.equal(clearedSave.mapping.sheetPairs[0]!.pairKind, 'UNMATCHED_SL_SHEET');
+      assert.equal(clearedSave.mapping.sheetPairs[0]!.resolutionStatus, 'FLAGGED_MISSING');
+
+      const cropsAfterSave = await fs
+        .access(path.join(tempRoot, valid.projectId, 'crops'))
+        .then(() => true)
+        .catch(() => false);
+      assert.equal(cropsAfterSave, false);
+
+      const unmatchedCmp = await store.analyzeProject(valid.projectId, {
+        async extract() {
+          return { slPages: [], approvedPages: [], slCadExtras: [], approvedCadExtras: [] };
+        },
+      });
+      assert.ok(
+        unmatchedCmp.results.findings.some(
+          (f) => f.layer === 'MARKUP_OR_COVERAGE' && f.parameterKey === 'unmatched_sl_sheet'
+        ),
+        'Expected coverage finding for reconciled UNMATCHED_SL_SHEET pair'
+      );
+
+      // REV-010: filling Approved pages on UNMATCHED_SL_SHEET reconciles to MANUAL_LINK + CONFIRMED
+      const refilledSave = await store.saveMapping(valid.projectId, {
+        ...clearedSave.mapping,
+        locked: true,
+        sheetPairs: [
+          {
+            ...clearedSave.mapping.sheetPairs[0]!,
+            pairKind: 'UNMATCHED_SL_SHEET',
+            resolutionStatus: 'FLAGGED_MISSING',
+            slPageNumbers: [1],
+            approvedPageNumbers: [1],
+          },
+        ],
+      });
+      assert.equal(refilledSave.mapping.sheetPairs[0]!.pairKind, 'MANUAL_LINK');
+      assert.equal(refilledSave.mapping.sheetPairs[0]!.resolutionStatus, 'CONFIRMED');
+
+      // REV-011: verifyTableRow -> CONFIRMED_MATCH_OCR_CORRECTED, then updateFindingSignOff -> CONFIRMED_SL_IMPACT
+      const analyzed = await store.analyzeProject(valid.projectId, {
+        async extract(input) {
+          return {
+            slPages: input.slSheets.map((s) => ({
+              slot: 'slPdf' as const,
+              pageNumber: s.pageNumber,
+              sheetCategory: s.sheetCategory,
+              sheetCode: s.sheetCode,
+              extractionMethod: 'NATIVE_TEXT' as const,
+              specParams: [
+                {
+                  parameterName: 'Rated load',
+                  canonicalKey: 'rated_load',
+                  component: 'Technical Specification',
+                  elevatorScope: ['PE01'],
+                  rawValue: '1000 kg',
+                  numericValue: 1000,
+                  unit: 'kg',
+                  sourcePage: s.pageNumber,
+                  sourceRegion: 'SPEC_TABLE' as const,
+                  extractionMethod: 'NATIVE_TEXT' as const,
+                  confidence: 1,
+                  verificationStatus: 'VERIFIED' as const,
+                  sourceView: 'TECH_SPEC_TABLE' as const,
+                },
+              ],
+              dimensionCallouts: [],
+              floorCharts: [],
+              digitalAnnotations: [],
+              warnings: [],
+            })),
+            approvedPages: input.approvedSheets.map((s) => ({
+              slot: 'approvedPdf' as const,
+              pageNumber: s.pageNumber,
+              sheetCategory: s.sheetCategory,
+              sheetCode: s.sheetCode,
+              extractionMethod: 'NATIVE_TEXT' as const,
+              specParams: [
+                {
+                  parameterName: 'Rated load',
+                  canonicalKey: 'rated_load',
+                  component: 'Technical Specification',
+                  elevatorScope: ['PE01'],
+                  rawValue: '1250 kg',
+                  numericValue: 1250,
+                  unit: 'kg',
+                  sourcePage: s.pageNumber,
+                  sourceRegion: 'SPEC_TABLE' as const,
+                  extractionMethod: 'NATIVE_TEXT' as const,
+                  confidence: 1,
+                  verificationStatus: 'VERIFIED' as const,
+                  sourceView: 'TECH_SPEC_TABLE' as const,
+                },
+              ],
+              dimensionCallouts: [],
+              floorCharts: [],
+              digitalAnnotations: [],
+              warnings: [],
+            })),
+            slCadExtras: [],
+            approvedCadExtras: [],
+          };
+        },
+      });
+      const loadRow = analyzed.results.elevatorTables
+        ?.find((t) => t.elevatorId === 'PE01')
+        ?.rows.find((r) => r.parameterKey === 'rated_load');
+      assert.ok(loadRow?.linkedFindingId);
+
+      const afterVerify = await store.verifyTableRow(valid.projectId, loadRow.rowId, {
+        decision: 'CONFIRMED_MATCH_OCR_CORRECTED',
+        correctedApprovedValue: '1000 kg',
+        comment: 'Initial OCR correction',
+      });
+      assert.equal(afterVerify.results.actionSummary?.totals.slChanges, 0);
+
+      const afterSignOff = await store.updateFindingSignOff(valid.projectId, loadRow.linkedFindingId, {
+        decision: 'CONFIRMED_SL_IMPACT',
+        comment: 'Re-opened as genuine SL impact',
+      });
+      assert.ok((afterSignOff.results.actionSummary?.totals.slChanges ?? 0) >= 1);
+      const pe01Summary = afterSignOff.results.actionSummary?.elevators.find((e) => e.elevatorId === 'PE01');
+      assert.ok(pe01Summary && pe01Summary.counts.slChanges >= 1);
+      const syncedRow = afterSignOff.results.elevatorTables
+        ?.find((t) => t.elevatorId === 'PE01')
+        ?.rows.find((r) => r.rowId === loadRow.rowId);
+      assert.equal(syncedRow?.status, 'MISMATCH');
+      assert.equal(syncedRow?.override?.decision, 'CONFIRMED_SL_IMPACT');
+
+      // REV-027: locked mapping with sheetPairs: [] extracts 0 sheets
+      await store.saveMapping(valid.projectId, {
+        ...refilledSave.mapping,
+        locked: true,
+        sheetPairs: [],
+      });
+      let slCount = -1;
+      let appCount = -1;
+      await store.analyzeProject(valid.projectId, {
+        async extract(input) {
+          slCount = input.slSheets.length;
+          appCount = input.approvedSheets.length;
+          return { slPages: [], approvedPages: [], slCadExtras: [], approvedCadExtras: [] };
+        },
+      });
+      assert.equal(slCount, 0);
+      assert.equal(appCount, 0);
+    } finally {
+      await fs.rm(tempRoot, { recursive: true, force: true });
+    }
+  });
 });

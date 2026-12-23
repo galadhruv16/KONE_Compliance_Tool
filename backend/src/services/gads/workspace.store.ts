@@ -146,7 +146,7 @@ export class GadWorkspaceStore {
         logger.warn('Skipping unreadable GAD workspace metadata', {
           event: 'gad.workspace.metadata_corrupt',
           projectId: entry.name,
-          reason: err instanceof Error ? err.message : 'Unknown error',
+          errorName: err instanceof Error ? err.name : 'UnknownError',
         });
       }
     }

@@ -37,7 +37,10 @@ _CODE_DIM_NOTE_RE = re.compile(
 )
 _ABBREV_DEF_NOTE_RE = re.compile(
     r"^\s*(?:WW|WD|BB|DD|D0|D1|DBG|LL|HH|LR|HR|CH|CL|PH|SH|H|COP|LOP|LCS|HLI|KDS|"
-    r"FFL|SSL|OC|MR|MRL|E|HT|TH|TRAVEL)\s*[-–:=]\s*\S+",
+    r"FFL|SSL|OC|MR|MRL|E|HT|TH|TRAVEL)\s*[-–:=]\s*"
+    r"(?:SHAFT|CAR|DOOR|DISTANCE|CENTRE|CENTER|PIT|HEADROOM|TRAVEL|"
+    r"OPERATING\s+PANEL|LANDING\s+CALL|HALL\s+LANTERN|FINISHED\s+FLOOR|"
+    r"STRUCTURAL\s+SLAB|MACHINE\s+ROOM|OVERHEAD|WIDTH|DEPTH|HEIGHT|CLEAR)\b",
     re.IGNORECASE,
 )
 _NOISE_NOTE_RE = re.compile(
@@ -51,9 +54,9 @@ _NOTE_SOURCES = frozenset({"TEXT", "MTEXT", "MLEADER"})
 def _strip_mtext_wrappers(text: str) -> str:
     """Strip benign MTEXT alignment/style wrappers while preserving override text."""
     cleaned = str(text or "")
-    cleaned = re.sub(r"\\P", " ", cleaned, flags=re.IGNORECASE)
-    cleaned = cleaned.replace("\\~", " ")
-    cleaned = re.sub(r"\\[ACFHQTWf][^;]*;", "", cleaned)
+    cleaned = re.sub(r"\\[A-Za-z][^;\r\n{}\\]*;", "", cleaned)
+    cleaned = re.sub(r"\\P", " ", cleaned)
+    cleaned = re.sub(r"\\[LlOoKk~]", " ", cleaned)
     cleaned = cleaned.replace("{", "").replace("}", "")
     return re.sub(r"\s+", " ", cleaned).strip()
 

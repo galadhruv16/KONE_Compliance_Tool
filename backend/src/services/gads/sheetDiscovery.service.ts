@@ -9,7 +9,12 @@ import {
   GadPageDiscovery,
 } from '../../types/gad.js';
 import { PdfValidationError } from './pdfInventory.service.js';
-import { PythonWorkerError, PythonWorkerProgressEvent, runPythonWorkerJson } from './pythonWorker.js';
+import {
+  PythonWorkerError,
+  PythonWorkerProgressEvent,
+  runPythonWorkerJson,
+  sanitizeWorkerText,
+} from './pythonWorker.js';
 
 export interface SheetDiscoveryPageInput {
   pageNumber: number;
@@ -86,7 +91,7 @@ export class PythonSheetDiscoveryWorker implements SheetDiscoveryWorker {
       if (!parsed.ok || !Array.isArray(parsed.pages)) {
         throw new PdfValidationError(
           parsed.code || 'SHEET_DISCOVERY_FAILED',
-          parsed.message || 'Sheet classification and elevator discovery failed.',
+          sanitizeWorkerText(parsed.message ?? '') || 'Sheet classification and elevator discovery failed.',
           500
         );
       }
@@ -138,7 +143,7 @@ export class PythonSheetDiscoveryWorker implements SheetDiscoveryWorker {
       if (!parsed.ok) {
         throw new PdfValidationError(
           parsed.code || 'GSHEET_SCAN_FAILED',
-          parsed.message || 'G-Sheet elevator pre-scan failed.',
+          sanitizeWorkerText(parsed.message ?? '') || 'G-Sheet elevator pre-scan failed.',
           500
         );
       }
