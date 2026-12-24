@@ -23,7 +23,13 @@ from dwg.extractors import (  # noqa: E402
     extract_dwg_spec_table,
     get_excluded_rects_for_notes,
 )
-from dwg.flattener import flatten_dxf_sheet  # noqa: E402
+from dwg.flattener import (  # noqa: E402
+    _collect_unresolved_xrefs,
+    _get_active_viewports,
+    build_world_model_cache,
+    flatten_dxf_doc_layout,
+    flatten_dxf_sheet,
+)
 from pdf_utils import emit_progress  # noqa: E402
 
 
@@ -92,8 +98,9 @@ _DIMENSIONAL_SUBVIEWS = frozenset(
 )
 
 
-def _extract_single_sheet_unchecked(
-    task: Dict[str, Any]
+def _extract_flattened_sheet(
+    task: Dict[str, Any],
+    flattened: Any,
 ) -> Tuple[str, Dict[str, Any], Dict[str, Any]]:
     slot_key = str(task["slotKey"])  # "sl" | "approved"
     gad_slot = "slPdf" if slot_key == "sl" else "approvedPdf"
@@ -102,9 +109,6 @@ def _extract_single_sheet_unchecked(
     sheet_code = task.get("sheetCode")
     sub_views = [str(v) for v in (task.get("subViews") or [])]
     elevator_ids = [str(e) for e in (task.get("elevatorIds") or [])]
-    dxf_path = Path(str(task["dxfPath"]))
-
-    flattened = flatten_dxf_sheet(dxf_path)
 
     spec_params = extract_dwg_spec_table(
         flattened,
@@ -191,6 +195,86 @@ def _extract_single_sheet_unchecked(
     return (slot_key, page_result, cad_extra)
 
 
+def _extract_single_sheet_unchecked(
+    task: Dict[str, Any]
+) -> Tuple[str, Dict[str, Any], Dict[str, Any]]:
+    dxf_path = Path(str(task["dxfPath"]))
+    layout_name = task.get("layoutName")
+    flattened = flatten_dxf_sheet(
+        dxf_path,
+        layout_name=str(layout_name) if layout_name else None,
+    )
+    return _extract_flattened_sheet(task, flattened)
+
+
+def _extract_dxf_group(
+    group_tasks: List[Dict[str, Any]],
+) -> List[Tuple[str, Dict[str, Any], Dict[str, Any], Dict[str, Any]]]:
+    import ezdxf
+
+    if not group_tasks:
+        return []
+    has_layouts = any(bool(task.get("layoutName")) for task in group_tasks)
+    if not has_layouts:
+        out: List[Tuple[str, Dict[str, Any], Dict[str, Any], Dict[str, Any]]] = []
+        for task in group_tasks:
+            try:
+                slot_key, page_res, cad_extra = _extract_single_sheet(task)
+            except Exception as exc:
+                slot_key, page_res, cad_extra = _fallback_sheet_result(task, exc)
+            out.append((slot_key, page_res, cad_extra, task))
+        return out
+
+    dxf_path = Path(str(group_tasks[0]["dxfPath"]))
+    try:
+        doc = ezdxf.readfile(str(dxf_path))
+    except Exception as exc:
+        return [(*_fallback_sheet_result(task, exc), task) for task in group_tasks]
+
+    try:
+        off_frozen = {
+            str(layer.dxf.name).upper()
+            for layer in doc.layers
+            if layer.is_off() or layer.is_frozen()
+        }
+    except Exception:
+        off_frozen = set()
+    unresolved_xrefs = _collect_unresolved_xrefs(doc, dxf_path)
+
+    needs_cache = any(
+        task.get("layoutName")
+        and doc.layouts.get(str(task["layoutName"])) is not None
+        and _get_active_viewports(doc.layouts.get(str(task["layoutName"])))
+        for task in group_tasks
+    )
+    msp_cache = (
+        build_world_model_cache(doc, off_frozen, layout_count=max(1, len(group_tasks)))
+        if needs_cache
+        else None
+    )
+
+    out = []
+    for task in group_tasks:
+        lay_name = task.get("layoutName")
+        try:
+            if lay_name and lay_name in doc.layouts:
+                flattened = flatten_dxf_doc_layout(
+                    doc,
+                    dxf_path,
+                    str(lay_name),
+                    off_frozen=off_frozen,
+                    unresolved_xrefs=unresolved_xrefs,
+                    msp_cache=msp_cache,
+                )
+            else:
+                flattened = flatten_dxf_sheet(dxf_path, doc=doc)
+            slot_key, page_res, cad_extra = _extract_flattened_sheet(task, flattened)
+        except Exception as exc:
+            slot_key, page_res, cad_extra = _fallback_sheet_result(task, exc)
+        out.append((slot_key, page_res, cad_extra, task))
+    return out
+
+
 def extract_dwg_project(config: Dict[str, Any]) -> Dict[str, Any]:
     tasks: List[Dict[str, Any]] = []
     for slot_key, cfg_key in (("sl", "slSheets"), ("approved", "approvedSheets")):
@@ -199,44 +283,28 @@ def extract_dwg_project(config: Dict[str, Any]) -> Dict[str, Any]:
             task["slotKey"] = slot_key
             tasks.append(task)
 
+    # Group by (slotKey, dxfPath) so multi-layout DXFs open once per slot/file.
+    groups_map: Dict[Tuple[str, str], List[Dict[str, Any]]] = {}
+    for task in tasks:
+        key = (str(task["slotKey"]), str(Path(str(task["dxfPath"]))))
+        groups_map.setdefault(key, []).append(task)
+    groups = list(groups_map.values())
+
     sl_pages: List[Dict[str, Any]] = []
     approved_pages: List[Dict[str, Any]] = []
     sl_extras: List[Dict[str, Any]] = []
     approved_extras: List[Dict[str, Any]] = []
 
     total = max(1, len(tasks))
-    if tasks:
-        if len(tasks) <= 1:
-            for idx, task in enumerate(tasks):
+    completed = 0
+    if groups:
+        if len(groups) <= 1:
+            for group in groups:
                 try:
-                    slot_key, page_res, cad_extra = _extract_single_sheet(task)
+                    group_results = _extract_dxf_group(group)
                 except Exception as exc:
-                    slot_key, page_res, cad_extra = _fallback_sheet_result(task, exc)
-                if slot_key == "sl":
-                    sl_pages.append(page_res)
-                    sl_extras.append(cad_extra)
-                else:
-                    approved_pages.append(page_res)
-                    approved_extras.append(cad_extra)
-                emit_progress(
-                    "EXTRACT_SL_PAGE" if slot_key == "sl" else "EXTRACT_APPROVED_PAGE",
-                    idx + 1,
-                    total,
-                    f"Extracted DWG sheet {idx + 1} of {len(tasks)}.",
-                    page_number=int(task["pageNumber"]),
-                    sheet_code=task.get("sheetCode"),
-                )
-        else:
-            max_workers = min(4, os.cpu_count() or 2)
-            with ProcessPoolExecutor(max_workers=max_workers) as executor:
-                futures = {executor.submit(_extract_single_sheet, task): task for task in tasks}
-                completed = 0
-                for future in as_completed(futures):
-                    task = futures[future]
-                    try:
-                        slot_key, page_res, cad_extra = future.result()
-                    except Exception as exc:
-                        slot_key, page_res, cad_extra = _fallback_sheet_result(task, exc)
+                    group_results = [(*_fallback_sheet_result(t, exc), t) for t in group]
+                for slot_key, page_res, cad_extra, task in group_results:
                     if slot_key == "sl":
                         sl_pages.append(page_res)
                         sl_extras.append(cad_extra)
@@ -252,6 +320,32 @@ def extract_dwg_project(config: Dict[str, Any]) -> Dict[str, Any]:
                         page_number=int(task["pageNumber"]),
                         sheet_code=task.get("sheetCode"),
                     )
+        else:
+            max_workers = min(4, os.cpu_count() or 2)
+            with ProcessPoolExecutor(max_workers=max_workers) as executor:
+                futures = {executor.submit(_extract_dxf_group, group): group for group in groups}
+                for future in as_completed(futures):
+                    group = futures[future]
+                    try:
+                        group_results = future.result()
+                    except Exception as exc:
+                        group_results = [(*_fallback_sheet_result(t, exc), t) for t in group]
+                    for slot_key, page_res, cad_extra, task in group_results:
+                        if slot_key == "sl":
+                            sl_pages.append(page_res)
+                            sl_extras.append(cad_extra)
+                        else:
+                            approved_pages.append(page_res)
+                            approved_extras.append(cad_extra)
+                        completed += 1
+                        emit_progress(
+                            "EXTRACT_SL_PAGE" if slot_key == "sl" else "EXTRACT_APPROVED_PAGE",
+                            completed,
+                            total,
+                            f"Extracted DWG sheet {completed} of {len(tasks)}.",
+                            page_number=int(task["pageNumber"]),
+                            sheet_code=task.get("sheetCode"),
+                        )
 
     sl_pages.sort(key=lambda item: int(item["pageNumber"]))
     approved_pages.sort(key=lambda item: int(item["pageNumber"]))

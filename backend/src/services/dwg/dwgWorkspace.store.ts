@@ -159,6 +159,7 @@ function buildActiveDiscoveryInputs(
       pageNumber: sheet.pageNumber,
       originalFilename: sheet.originalFilename,
       dxfPath: path.join(dxfDir, sheet.storedDxfFilename!),
+      layoutName: sheet.layoutName ?? null,
     }));
 }
 
@@ -224,6 +225,7 @@ function buildExtractionInputsForSlot(
         subViews: disc?.subViews ?? [],
         elevatorIds: liftIds,
         dxfPath: path.join(dxfDir, sheet.storedDxfFilename!),
+        layoutName: sheet.layoutName ?? null,
       };
     });
 }
@@ -1571,7 +1573,12 @@ export class DwgWorkspaceStore {
         `${projectId}_${slotKey}_${pageNumber}_${crypto.randomBytes(4).toString('hex')}.tmp.png`
       );
       try {
-        await renderWorker.renderPage({ dxfPath, outPngPath: tmpPngPath, maxWidth: 2200 });
+        await renderWorker.renderPage({
+          dxfPath,
+          layoutName: sheet.layoutName ?? null,
+          outPngPath: tmpPngPath,
+          maxWidth: 2200,
+        });
 
         await this.fsOps.withProjectLock(projectId, async () => {
           const current = await this.getProject(projectId);
@@ -1659,6 +1666,8 @@ export class DwgWorkspaceStore {
         await overlayWorker.renderOverlay({
           slDxfPath,
           approvedDxfPath: appDxfPath,
+          slLayoutName: slSheet.layoutName ?? null,
+          approvedLayoutName: appSheet.layoutName ?? null,
           outPngPath: tmpPngPath,
           maxWidth: 2200,
         });

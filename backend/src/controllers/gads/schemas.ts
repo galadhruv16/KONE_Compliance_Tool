@@ -85,7 +85,7 @@ export const ElevatorMappingEntrySchema = z.object({
   inApproved: z.boolean(),
   status: z.enum(['MATCHED', 'SL_ONLY', 'APPROVED_ONLY']),
   similarToElevatorId: z.string().trim().max(32).nullable(),
-  notes: z.string().max(400).optional().default(''),
+  notes: z.string().max(1000).optional().default(''),
 });
 
 export const SheetPairMappingSchema = z.object({
@@ -119,7 +119,7 @@ export const SheetPairMappingSchema = z.object({
     'INTENTIONALLY_OMITTED',
     'FLAGGED_MISSING',
   ]),
-  notes: z.string().max(600).optional().default(''),
+  notes: z.string().max(2000).optional().default(''),
 });
 
 export const SaveMappingSchema = z.object({

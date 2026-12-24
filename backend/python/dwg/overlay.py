@@ -35,6 +35,9 @@ def generate_vector_overlay_png(
     approved_dxf_path: Path,
     out_png: Path,
     max_width: int = 2200,
+    *,
+    sl_layout_name: str | None = None,
+    approved_layout_name: str | None = None,
 ) -> Dict[str, Any]:
     """Generate a frame-aligned Red (SL) / Blue (Approved) / Gray (Unchanged) vector diff PNG."""
     sl_path = Path(sl_dxf_path)
@@ -46,8 +49,8 @@ def generate_vector_overlay_png(
     if not ap_path.is_file():
         raise FileNotFoundError("Approved DXF file not found.")
 
-    sl_sheet = flatten_dxf_sheet(sl_path)
-    approved_sheet = flatten_dxf_sheet(ap_path)
+    sl_sheet = flatten_dxf_sheet(sl_path, layout_name=sl_layout_name or None)
+    approved_sheet = flatten_dxf_sheet(ap_path, layout_name=approved_layout_name or None)
 
     w, h = compute_canvas_size(approved_sheet.frame_bbox, max_width=max_width)
     m_sl = render_binary_ink_mask(sl_sheet, w, h)

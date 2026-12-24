@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AppHeader } from '../../components/common/AppHeader.js';
 import { gadProjectDetailStyles as detailStyles } from '../../components/gads/project/GadProjectDetail.styles.js';
 import { createDwgProject, updateDwgDeclaredRoster } from '../../services/dwgApi.js';
@@ -58,6 +58,14 @@ export const DwgWizardLayout: React.FC<DwgWizardLayoutProps> = ({
   onSwitchMode,
   children,
 }) => {
+  const errorBannerRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (actionError && errorBannerRef.current) {
+      errorBannerRef.current.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+  }, [actionError]);
+
   const headerRight = (
     <button
       type="button"
@@ -158,7 +166,7 @@ export const DwgWizardLayout: React.FC<DwgWizardLayoutProps> = ({
           </nav>
 
           {actionError && (
-            <div style={detailStyles.actionErrorBanner} role="alert">
+            <div ref={errorBannerRef} style={detailStyles.actionErrorBanner} role="alert">
               {actionError}
             </div>
           )}

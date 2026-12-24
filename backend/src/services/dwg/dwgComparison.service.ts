@@ -72,6 +72,10 @@ function computeLocationLabel(rectNorm: [number, number, number, number] | null)
   return `${row}-${col}`;
 }
 
+function isMajorDimensionOverride(ovr: DwgDimensionOverrideSignal): boolean {
+  return typeof ovr.dimCode === 'string' && ovr.dimCode.trim().length > 0;
+}
+
 export function diffFreeTextNotesForPair(
   pair: GadSheetPairMapping,
   slExtras: DwgPageExtractionExtra[],
@@ -330,7 +334,7 @@ export function runDwgDeterministicComparison(input: {
   }
 
   for (const extra of slExtras) {
-    dimensionOverrides.push(...extra.dimensionOverrides);
+    dimensionOverrides.push(...extra.dimensionOverrides.filter(isMajorDimensionOverride));
     revClouds.push(...extra.revClouds);
     const sheet = slSheets.find((s) => s.pageNumber === extra.pageNumber);
     addHealthAlert(
@@ -343,7 +347,7 @@ export function runDwgDeterministicComparison(input: {
   }
 
   for (const extra of approvedExtras) {
-    dimensionOverrides.push(...extra.dimensionOverrides);
+    dimensionOverrides.push(...extra.dimensionOverrides.filter(isMajorDimensionOverride));
     revClouds.push(...extra.revClouds);
     const sheet = approvedSheets.find((s) => s.pageNumber === extra.pageNumber);
     addHealthAlert(
@@ -355,15 +359,7 @@ export function runDwgDeterministicComparison(input: {
     );
   }
 
-  for (const pair of mapping.sheetPairs) {
-    if (pair.resolutionStatus === 'INTENTIONALLY_OMITTED') continue;
-    if (pair.slPageNumbers.length === 0 || pair.approvedPageNumbers.length === 0) continue;
-    const slDisc = findSheetDiscovery(slDiscovery, pair.slPageNumbers[0]!);
-    const appDisc = findSheetDiscovery(approvedDiscovery, pair.approvedPageNumbers[0]!);
-    const sheetCode = appDisc?.sheetCode ?? slDisc?.sheetCode ?? null;
-    noteDiffs.push(...diffFreeTextNotesForPair(pair, slExtras, approvedExtras, sheetCode));
-  }
-
+  // Free-text CAD note diffs are intentionally excluded from MS2 comparison and review.
   const extraFindings: GadComparisonFinding[] = [];
 
   for (const ovr of dimensionOverrides) {
@@ -415,35 +411,6 @@ export function runDwgDeterministicComparison(input: {
       slCropFilename: null,
       approvedCropFilename: null,
       locationLabel: rc.locationLabel,
-      similarToExpanded: false,
-      signOff: null,
-    });
-  }
-
-  for (const diff of noteDiffs) {
-    const changeLabel =
-      diff.changeKind === 'ADDED_IN_APPROVED'
-        ? 'Added Note in Approved'
-        : diff.changeKind === 'REMOVED_FROM_SL'
-          ? 'Removed SL Note'
-          : 'Modified Engineering Note';
-    extraFindings.push({
-      findingId: `dwg-note-${diff.signalId}`,
-      layer: 'MARKUP_OR_COVERAGE',
-      classification: diff.classification,
-      elevatorIds: diff.elevatorIds.length > 0 ? diff.elevatorIds : ['GROUP'],
-      sheetCategory: diff.sheetCategory,
-      sheetCode: diff.sheetCode,
-      slPageNumber: diff.slPageNumber,
-      approvedPageNumber: diff.approvedPageNumber,
-      parameterKey: 'dwg_note_diff',
-      title: `${changeLabel}${diff.sheetCode ? ` (${diff.sheetCode})` : ''}`,
-      slValue: diff.slText,
-      approvedValue: diff.approvedText,
-      rationale: `CAD free-text note ${diff.changeKind.toLowerCase().replace(/_/g, ' ')}; classified as ${diff.classification}.`,
-      slCropFilename: null,
-      approvedCropFilename: null,
-      locationLabel: diff.locationLabel,
       similarToExpanded: false,
       signOff: null,
     });

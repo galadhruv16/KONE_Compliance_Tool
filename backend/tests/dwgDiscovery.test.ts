@@ -991,4 +991,182 @@ print(json.dumps({
       await fs.rm(workDir, { recursive: true, force: true });
     }
   });
+
+  it('extracts hyphen-SAP lift IDs cleanly without space-prefixed SAP pollution and disambiguates duplicate layout codes', async () => {
+    const workDir = await fs.mkdtemp(path.join(os.tmpdir(), 'kone-dwg-disc-sap-lay-'));
+    try {
+      const pyScript = `
+import json, sys
+from pathlib import Path
+import ezdxf
+sys.path.insert(0, ${JSON.stringify(PYTHON_DIR)})
+from dwg.discovery import expand_dwg_lift_ranges, _extract_sap_map_from_lines, run_dwg_discovery
+
+work = Path(sys.argv[1])
+sap_line = "TOP CLEARANCES: L3-45922003, L4-45922004/L1-45922001, L2-45922002 (Mirror Image)"
+noisy_lines = [
+    sap_line,
+    "WW L2-45922002",
+    "CAR L3-45922003",
+    "KCE L1-45922001",
+    "HT L1-45922001",
+]
+lifts = expand_dwg_lift_ranges(sap_line, trusted_slot=True)
+sap_map = _extract_sap_map_from_lines(noisy_lines, lifts)
+
+# Multi-layout DXF with right-hand Builder Note above Equipment Number and duplicated A-1 Drg no on A-2
+doc = ezdxf.new("R2010")
+msp = doc.modelspace()
+msp.add_text("AUTHORITY VIEW", dxfattribs={"height": 200}).set_placement((0, 0))
+tb = doc.blocks.new("Title_Block")
+tb.add_lwpolyline([(0, 0), (841, 0), (841, 594), (0, 594)], close=True)
+
+g1 = doc.layouts.new("G-1")
+g1.dxf.taborder = 1
+g1.dxf.paper_width = 841.0
+g1.dxf.paper_height = 594.0
+g1.add_blockref("Title_Block", insert=(0, 0))
+g1.add_text("TECHNICAL SPECIFICATION FOR ELEVATOR", dxfattribs={"height": 4}).set_placement((28, 570))
+g1.add_text("L1, L2, L3, L4", dxfattribs={"height": 4}).set_placement((142, 570))
+g1.add_text("All the items marked with * should be provided by Builder", dxfattribs={"height": 3}).set_placement((211, 564))
+g1.add_text("Equipment Number", dxfattribs={"height": 3}).set_placement((28, 560))
+g1.add_text("45922001, 45922002, 45922003, 45922004", dxfattribs={"height": 3}).set_placement((142, 560))
+g1.add_text("T-0008155383-01-40-G-1", dxfattribs={"height": 3}).set_placement((715, 15))
+g1.add_text("GENERAL DRAWING", dxfattribs={"height": 4}).set_placement((715, 43))
+
+a1 = doc.layouts.new("A-1")
+a1.dxf.taborder = 2
+a1.dxf.paper_width = 841.0
+a1.dxf.paper_height = 594.0
+a1.add_blockref("Title_Block", insert=(0, 0))
+a1.add_text("T-0008155383-01-40-A-1", dxfattribs={"height": 3}).set_placement((715, 15))
+a1.add_text("LAYOUT FOR AUTHORITY APPROVAL", dxfattribs={"height": 4}).set_placement((715, 43))
+v1 = a1.add_viewport(center=(420.5, 297.0), size=(841.0, 594.0), view_center_point=(0.0, 0.0), view_height=2000.0)
+v1.dxf.status = 2
+
+a2 = doc.layouts.new("A-2")
+a2.dxf.taborder = 3
+a2.dxf.paper_width = 841.0
+a2.dxf.paper_height = 594.0
+a2.add_blockref("Title_Block", insert=(0, 0))
+a2.add_text("T-0008155383-01-40-A-1", dxfattribs={"height": 3}).set_placement((715, 15))
+a2.add_text("LAYOUT FOR AUTHORITY APPROVAL", dxfattribs={"height": 4}).set_placement((715, 43))
+v2 = a2.add_viewport(center=(420.5, 297.0), size=(841.0, 594.0), view_center_point=(0.0, 0.0), view_height=2000.0)
+v2.dxf.status = 2
+
+p = work / "multi_disc.dxf"
+doc.saveas(p)
+
+gs = run_dwg_discovery({
+    "mode": "G_SHEETS_ONLY",
+    "sheets": [
+        {"pageNumber": 1, "originalFilename": "multi.dxf • G-1", "dxfPath": str(p), "layoutName": "G-1"},
+        {"pageNumber": 2, "originalFilename": "multi.dxf • A-1", "dxfPath": str(p), "layoutName": "A-1"},
+        {"pageNumber": 3, "originalFilename": "multi.dxf • A-2", "dxfPath": str(p), "layoutName": "A-2"},
+    ],
+})
+full = run_dwg_discovery({
+    "mode": "FULL",
+    "sheets": [
+        {"pageNumber": 1, "originalFilename": "multi.dxf • G-1", "dxfPath": str(p), "layoutName": "G-1"},
+        {"pageNumber": 2, "originalFilename": "multi.dxf • A-1", "dxfPath": str(p), "layoutName": "A-1"},
+        {"pageNumber": 3, "originalFilename": "multi.dxf • A-2", "dxfPath": str(p), "layoutName": "A-2"},
+    ],
+})
+
+print(json.dumps({
+    "lifts": lifts,
+    "sapMap": sap_map,
+    "gElevs": gs["scan"]["detectedElevators"],
+    "gPages": len(gs["scan"]["gSheetPages"]),
+    "fullCodes": [pg["sheetCode"] for pg in full["pages"]],
+}))
+`;
+      const { stdout } = await execFileAsync(pythonExe, ['-c', pyScript, workDir], {
+        cwd: PYTHON_DIR,
+        env: { ...process.env, PYTHONUNBUFFERED: '1' },
+        windowsHide: true,
+      });
+      const res = JSON.parse(String(stdout).trim()) as {
+        lifts: string[];
+        sapMap: Record<string, string>;
+        gElevs: string[];
+        gPages: number;
+        fullCodes: string[];
+      };
+      assert.deepEqual([...res.lifts].sort(), ['L1', 'L2', 'L3', 'L4']);
+      assert.deepEqual(res.sapMap, {
+        L1: '45922001',
+        L2: '45922002',
+        L3: '45922003',
+        L4: '45922004',
+      });
+      assert.equal(res.gPages, 1);
+      assert.deepEqual([...res.gElevs].sort(), ['L1', 'L2', 'L3', 'L4']);
+      assert.deepEqual(res.fullCodes, ['G-1', 'A-1', 'A-2']);
+    } finally {
+      await fs.rm(workDir, { recursive: true, force: true });
+    }
+  });
+
+  it('prefers official TB sheet code over stale title text while keeping B-series Floor Charts classified as FLOOR_CHART', async () => {
+    const workDir = await fs.mkdtemp(path.join(os.tmpdir(), 'kone-dwg-disc-tiebreak-'));
+    try {
+      const pyScript = `
+import json, sys
+from pathlib import Path
+import ezdxf
+sys.path.insert(0, ${JSON.stringify(PYTHON_DIR)})
+from dwg.discovery import run_dwg_discovery
+
+work = Path(sys.argv[1])
+
+def make_doc():
+    doc = ezdxf.new("R2010")
+    border = doc.blocks.new("Border")
+    border.add_lwpolyline([(0, 0), (1000, 0), (1000, 700), (0, 700)], close=True)
+    doc.modelspace().add_blockref("Border", insert=(0, 0))
+    return doc
+
+# I-3 with stale "LAYOUT FOR AUTHORITY APPROVAL" title text
+d1 = make_doc()
+m1 = d1.modelspace()
+m1.add_text("Drg no T-200-I-3", dxfattribs={"height": 3.5}).set_placement((700, 80))
+m1.add_text("LAYOUT FOR AUTHORITY APPROVAL", dxfattribs={"height": 3.5}).set_placement((700, 120))
+p1 = work / "T-200-I-3.dxf"
+d1.saveas(p1)
+
+# B-5 Floor Chart with "LAYOUT FOR BUILDER" title text
+d2 = make_doc()
+m2 = d2.modelspace()
+m2.add_text("Drg no T-200-B-5", dxfattribs={"height": 3.5}).set_placement((700, 80))
+m2.add_text("LAYOUT FOR BUILDER", dxfattribs={"height": 3.5}).set_placement((700, 120))
+m2.add_text("Floor NO", dxfattribs={"height": 3.0}).set_placement((120, 620))
+m2.add_text("Floor Mark", dxfattribs={"height": 3.0}).set_placement((240, 620))
+m2.add_text("Floor Distance", dxfattribs={"height": 3.0}).set_placement((360, 620))
+p2 = work / "T-200-B-5.dxf"
+d2.saveas(p2)
+
+res = run_dwg_discovery({
+    "mode": "FULL",
+    "sheets": [
+        {"pageNumber": 1, "originalFilename": "T-200-I-3.dxf", "dxfPath": str(p1)},
+        {"pageNumber": 2, "originalFilename": "T-200-B-5.dxf", "dxfPath": str(p2)},
+    ],
+})
+print(json.dumps({
+    "cats": [pg["sheetCategory"] for pg in res["pages"]],
+}))
+`;
+      const { stdout } = await execFileAsync(pythonExe, ['-c', pyScript, workDir], {
+        cwd: PYTHON_DIR,
+        env: { ...process.env, PYTHONUNBUFFERED: '1' },
+        windowsHide: true,
+      });
+      const res = JSON.parse(String(stdout).trim()) as { cats: string[] };
+      assert.deepEqual(res.cats, ['I_SHEET', 'FLOOR_CHART']);
+    } finally {
+      await fs.rm(workDir, { recursive: true, force: true });
+    }
+  });
 });

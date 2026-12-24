@@ -380,6 +380,11 @@ const DwgUploadBay: React.FC<DwgUploadBayProps> = ({
                         <span style={localStyles.versionPill}>
                           {sheet.dwgVersion || sheet.sourceFormat}
                         </span>
+                        {sheet.layoutName && (
+                          <span style={localStyles.versionPill} title={`Paper Space layout: ${sheet.layoutName}`}>
+                            Layout: {sheet.layoutName}
+                          </span>
+                        )}
                         <span
                           style={{
                             ...localStyles.healthBadge,

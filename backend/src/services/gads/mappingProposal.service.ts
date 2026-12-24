@@ -163,6 +163,10 @@ function truncateLabel(label: string): string {
   return label.length <= 160 ? label : `${label.slice(0, 157)}...`;
 }
 
+function truncateElevatorNote(note: string): string {
+  return note.length <= 380 ? note : `${note.slice(0, 377)}...`;
+}
+
 function buildElevatorInventory(
   slSheets: GadPageDiscovery[],
   approvedSheets: GadPageDiscovery[],
@@ -207,7 +211,7 @@ function buildElevatorInventory(
       const inSl = slSet.has(elevatorId) || entry.inSlGSheet;
       const inApproved = appSet.has(elevatorId) || entry.inApprovedGSheet;
       const baseNote = similarNotesMap.get(elevatorId) ?? '';
-      const notes =
+      const notes = truncateElevatorNote(
         !inSl && !inApproved
           ? [
               baseNote,
@@ -215,7 +219,8 @@ function buildElevatorInventory(
             ]
               .filter(Boolean)
               .join(' ')
-          : baseNote;
+          : baseNote
+      );
       return {
         elevatorId,
         inSl,
@@ -237,7 +242,7 @@ function buildElevatorInventory(
       inApproved,
       status: inSl && inApproved ? 'MATCHED' : inSl ? 'SL_ONLY' : 'APPROVED_ONLY',
       similarToElevatorId: similarTargetMap.get(elevatorId) ?? null,
-      notes: similarNotesMap.get(elevatorId) ?? '',
+      notes: truncateElevatorNote(similarNotesMap.get(elevatorId) ?? ''),
     };
   });
 }
@@ -815,14 +820,19 @@ export function proposeProjectMapping(
           pairId: `pair-${pairSeq++}`,
           pairKind: 'FLOOR_CHART_LINK',
           sheetCategory: 'FLOOR_CHART',
-          label: `Floor Charts${coveredSet.size > 0 ? ` (${Array.from(coveredSet).sort().join(', ')})` : ''}`,
+          label: truncateLabel(
+            `Floor Charts${coveredSet.size > 0 ? ` (${Array.from(coveredSet).sort().join(', ')})` : ''}`
+          ),
           slPageNumbers: slNums,
           approvedPageNumbers: appNums,
           coveredElevators: Array.from(coveredSet).sort(),
           resolutionStatus: 'PROPOSED',
-          notes: isSplitCombined
-            ? `Linked combined vs. split Floor Charts (${slNums.length} SL sheet(s) ↔ ${appNums.length} Approved sheet(s)).`
-            : 'Matched Floor Chart schedule sheets.',
+          notes: appendBoundedNote(
+            '',
+            isSplitCombined
+              ? `Linked combined vs. split Floor Charts (${slNums.length} SL sheet(s) ↔ ${appNums.length} Approved sheet(s)).`
+              : 'Matched Floor Chart schedule sheets.'
+          ),
         });
       }
     }
@@ -929,14 +939,17 @@ export function proposeProjectMapping(
       pairId: `pair-${pairSeq++}`,
       pairKind: cand.hasSimilarRule ? 'SIMILAR_TO_LINK' : 'EXACT_MATCH',
       sheetCategory: cand.sl.sheetCategory,
-      label: buildPairLabel(cand.sl),
+      label: truncateLabel(buildPairLabel(cand.sl)),
       slPageNumbers: [cand.sl.pageNumber],
       approvedPageNumbers: [cand.app.pageNumber],
       coveredElevators: covered,
       resolutionStatus: 'PROPOSED',
-      notes: similarText
-        ? `Collapsed / Similar-To rule detected: ${similarText}`
-        : `Matched by sheet type and ${covered.length > 0 ? `elevator IDs (${covered.join(', ')})` : 'sheet code'}.`,
+      notes: appendBoundedNote(
+        '',
+        similarText
+          ? `Collapsed / Similar-To rule detected: ${similarText}`
+          : `Matched by sheet type and ${covered.length > 0 ? `elevator IDs (${covered.join(', ')})` : 'sheet code'}.`
+      ),
     });
   }
 
@@ -981,7 +994,10 @@ export function proposeProjectMapping(
       existingSimPair.coveredElevators = Array.from(
         new Set([...existingSimPair.coveredElevators, ...sl.elevatorIds])
       ).sort();
-      existingSimPair.notes = `${existingSimPair.notes} Mapped multiple SL sheets (${existingSimPair.slPageNumbers.join(', ')}) to shared Approved view.`;
+      existingSimPair.notes = appendBoundedNote(
+        existingSimPair.notes,
+        `Mapped multiple SL sheets (${existingSimPair.slPageNumbers.join(', ')}) to shared Approved view.`
+      );
     }
   }
 
@@ -1010,12 +1026,15 @@ export function proposeProjectMapping(
           pairId: `pair-${pairSeq++}`,
           pairKind: 'EXACT_MATCH',
           sheetCategory: 'LAYOUT_B_SHEET',
-          label: buildPairLabel(app),
+          label: truncateLabel(buildPairLabel(app)),
           slPageNumbers: [coHostedSl.pageNumber],
           approvedPageNumbers: [app.pageNumber],
           coveredElevators: covered,
           resolutionStatus: 'PROPOSED',
-          notes: `Matched Approved ${app.sheetCode ?? `p${app.pageNumber}`} Landing Opening view against co-hosted view on SL p${coHostedSl.pageNumber} (${coHostedSl.sheetCode ?? 'B-Sheet'}).`,
+          notes: appendBoundedNote(
+            '',
+            `Matched Approved ${app.sheetCode ?? `p${app.pageNumber}`} Landing Opening view against co-hosted view on SL p${coHostedSl.pageNumber} (${coHostedSl.sheetCode ?? 'B-Sheet'}).`
+          ),
         });
         continue;
       }
@@ -1048,7 +1067,10 @@ export function proposeProjectMapping(
       existingOneToMany.coveredElevators = Array.from(
         new Set([...existingOneToMany.coveredElevators, ...app.elevatorIds])
       ).sort();
-      existingOneToMany.notes = `${existingOneToMany.notes} Also linked Approved p${app.pageNumber} (${existingOneToMany.approvedPageNumbers.join(', ')}).`;
+      existingOneToMany.notes = appendBoundedNote(
+        existingOneToMany.notes,
+        `Also linked Approved p${app.pageNumber} (${existingOneToMany.approvedPageNumbers.join(', ')}).`
+      );
     }
   }
 
@@ -1073,13 +1095,15 @@ export function proposeProjectMapping(
       pairId: `pair-${pairSeq++}`,
       pairKind: 'UNMATCHED_SL_SHEET',
       sheetCategory: sl.sheetCategory,
-      label: buildPairLabel(sl),
+      label: truncateLabel(buildPairLabel(sl)),
       slPageNumbers: [sl.pageNumber],
       approvedPageNumbers: [],
       coveredElevators: [...sl.elevatorIds].sort(),
       resolutionStatus: 'FLAGGED_MISSING',
-      notes:
-        'Supply-Line sheet has no matching Customer-Approved page. Assign a target Approved page or mark intentionally omitted before comparison.',
+      notes: appendBoundedNote(
+        '',
+        'Supply-Line sheet has no matching Customer-Approved page. Assign a target Approved page or mark intentionally omitted before comparison.'
+      ),
     });
   }
 
@@ -1090,13 +1114,15 @@ export function proposeProjectMapping(
       pairId: `pair-${pairSeq++}`,
       pairKind: 'UNMATCHED_APPROVED_SHEET',
       sheetCategory: app.sheetCategory,
-      label: buildPairLabel(app),
+      label: truncateLabel(buildPairLabel(app)),
       slPageNumbers: [],
       approvedPageNumbers: [app.pageNumber],
       coveredElevators: [...app.elevatorIds].sort(),
       resolutionStatus: 'PROPOSED',
-      notes:
-        'Extra Customer-Approved sheet with no matching Supply-Line page. Link to an SL page or leave unlinked for standalone review.',
+      notes: appendBoundedNote(
+        '',
+        'Extra Customer-Approved sheet with no matching Supply-Line page. Link to an SL page or leave unlinked for standalone review.'
+      ),
     });
   }
 

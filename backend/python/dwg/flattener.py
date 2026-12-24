@@ -1032,10 +1032,27 @@ def _mleader_position(entity: Any) -> Tuple[Any, Any, Any]:
 
 
 def flatten_dxf_sheet(
-    dxf_path: Path, max_depth: int = 8, node_cap: int = 250_000
+    dxf_path: Path,
+    max_depth: int = 8,
+    node_cap: int = 250_000,
+    *,
+    layout_name: Optional[str] = None,
+    doc: Optional[Any] = None,
+    msp_cache: Optional[Any] = None,
 ) -> FlattenedDwgSheet:
     path = Path(dxf_path)
-    doc = ezdxf.readfile(str(path))
+    if doc is None:
+        doc = ezdxf.readfile(str(path))
+    if layout_name:
+        if layout_name in doc.layouts:
+            return flatten_dxf_doc_layout(
+                doc,
+                path,
+                layout_name,
+                msp_cache=msp_cache,
+                max_depth=max_depth,
+                node_cap=node_cap,
+            )
     msp = doc.modelspace()
 
     try:
@@ -1749,3 +1766,1757 @@ def flatten_dxf_sheet(
         health_status=health_status,
         health_warnings=health_warnings,
     )
+
+
+_SHEET_LAYOUT_NAME_RE = re.compile(r"^[GIABMSL]-?\d{1,3}$", re.IGNORECASE)
+
+
+@dataclass
+class _CachedWorldText:
+    text: str
+    raw_text: str
+    source: str
+    x: float
+    y: float
+    height_world: float
+    rotation_deg: float
+    layer: str
+    block_path: str
+    draw_index: int
+
+
+@dataclass
+class _CachedWorldDim:
+    raw_text: str
+    display_text: str
+    measured_value: Optional[float]
+    x: float
+    y: float
+    layer: str
+    block_path: str
+
+
+@dataclass
+class _CachedWorldLine:
+    x0: float
+    y0: float
+    x1: float
+    y1: float
+    layer: str
+
+
+@dataclass
+class _CachedWorldInsert:
+    name: str
+    x: float
+    y: float
+    layer: str
+
+
+@dataclass
+class _CachedWorldRevCloud:
+    min_x: float
+    min_y: float
+    max_x: float
+    max_y: float
+    layer: str
+
+
+@dataclass
+class _CachedWorldWipeout:
+    draw_index: int
+    points: List[Tuple[float, float]]
+
+
+@dataclass
+class _WorldModelCache:
+    texts: List[_CachedWorldText]
+    lines: List[_CachedWorldLine]
+    dimensions: List[_CachedWorldDim]
+    insert_blocks: List[_CachedWorldInsert]
+    revclouds: List[_CachedWorldRevCloud]
+    wipeouts: List[_CachedWorldWipeout]
+    raster_underlay_count: int
+    max_depth_exceeded: bool
+    node_cap_reached: bool
+    max_depth_limit: int
+    node_cap_limit: int
+
+
+def _get_active_viewports(layout: Any) -> List[Any]:
+    active: List[Any] = []
+    for entity in layout:
+        try:
+            if entity.dxftype() != "VIEWPORT":
+                continue
+            vid = getattr(entity.dxf, "id", None)
+            if vid == 1:
+                continue
+            status = getattr(entity.dxf, "status", 0)
+            if status is None or int(status) <= 0:
+                continue
+            pw = float(getattr(entity.dxf, "width", 0.0) or 0.0)
+            ph = float(getattr(entity.dxf, "height", 0.0) or 0.0)
+            vh = float(getattr(entity.dxf, "view_height", 0.0) or 0.0)
+            if (
+                math.isfinite(pw)
+                and math.isfinite(ph)
+                and math.isfinite(vh)
+                and pw > 1.0
+                and ph > 1.0
+                and vh > 0.0
+            ):
+                active.append(entity)
+        except Exception:
+            continue
+    return active
+
+
+def _msp_has_single_border_block(doc: Any, msp: Any, off_frozen: Set[str]) -> bool:
+    count = 0
+    for entity in msp:
+        try:
+            if entity.dxftype() != "INSERT":
+                continue
+            name = str(entity.dxf.name)
+        except Exception:
+            continue
+        lower_name = name.lower()
+        if not (
+            lower_name == "border"
+            or lower_name.startswith("border1_")
+            or "revision_border" in lower_name
+        ):
+            continue
+        block = doc.blocks.get(name)
+        if block is None or _is_xref_block(block):
+            continue
+        insert_layer = _resolve_layer(entity, "0")
+        if _is_layer_disabled(insert_layer, off_frozen):
+            continue
+        count += 1
+        if count > 1:
+            return False
+    return count == 1
+
+
+def detect_sheet_layouts(doc: Any) -> List[str]:
+    """Detect compiled multi-sheet Paper Space layouts ordered by taborder.
+
+    Returns [] for single-sheet Model Space DWGs (preserving legacy behavior).
+    """
+    try:
+        off_frozen = {
+            str(layer.dxf.name).upper()
+            for layer in doc.layers
+            if layer.is_off() or layer.is_frozen()
+        }
+    except Exception:
+        off_frozen = set()
+
+    candidates: List[Tuple[int, str, Any]] = []
+    for layout in doc.layouts:
+        try:
+            if getattr(layout, "is_modelspace", False) or str(layout.name) == "Model":
+                continue
+            taborder = int(getattr(layout.dxf, "taborder", 9999) or 9999)
+            candidates.append((taborder, str(layout.name), layout))
+        except Exception:
+            continue
+    candidates.sort(key=lambda item: (item[0], item[1]))
+
+    substantive: List[Tuple[str, int, int, bool]] = []
+    for _, name, layout in candidates:
+        try:
+            active_vps = _get_active_viewports(layout)
+            non_vp_count = 0
+            has_border_or_tb = False
+            for entity in layout:
+                try:
+                    etype = entity.dxftype()
+                except Exception:
+                    continue
+                if etype == "VIEWPORT":
+                    continue
+                non_vp_count += 1
+                if etype == "INSERT":
+                    ins_name = str(getattr(entity.dxf, "name", "") or "").lower()
+                    if "border" in ins_name or "title" in ins_name:
+                        has_border_or_tb = True
+            if (
+                len(active_vps) >= 1
+                or non_vp_count >= 15
+                or (has_border_or_tb and non_vp_count >= 3)
+            ):
+                substantive.append((name, len(active_vps), non_vp_count, has_border_or_tb))
+        except Exception:
+            continue
+
+    if len(substantive) < 2:
+        return []
+
+    vp_layout_count = sum(1 for _, vc, _, _ in substantive if vc >= 1)
+    rich_non_vp_count = sum(1 for _, _, nc, _ in substantive if nc >= 15)
+    tb_rich_count = sum(1 for _, _, nc, tb in substantive if tb and nc >= 15)
+    code_named_count = len(
+        {
+            name.upper()
+            for name, _, nc, _ in substantive
+            if nc >= 5 and _SHEET_LAYOUT_NAME_RE.match(name.strip())
+        }
+    )
+
+    if _msp_has_single_border_block(doc, doc.modelspace(), off_frozen) and vp_layout_count < 2:
+        return []
+
+    qualifies = (
+        vp_layout_count >= 2
+        or (vp_layout_count >= 1 and rich_non_vp_count >= 1)
+        or tb_rich_count >= 2
+        or code_named_count >= 2
+    )
+    if not qualifies:
+        return []
+    return [name for name, _, _, _ in substantive]
+
+
+def build_world_model_cache(
+    doc: Any,
+    off_frozen: Set[str],
+    max_depth: int = 8,
+    node_cap: int = 250_000,
+    layout_count: int = 1,
+) -> _WorldModelCache:
+    """Walk Model Space once and cache world-space primitives for fast multi-layout projection."""
+    msp = doc.modelspace()
+    texts: List[_CachedWorldText] = []
+    lines: List[_CachedWorldLine] = []
+    dimensions: List[_CachedWorldDim] = []
+    insert_blocks: List[_CachedWorldInsert] = []
+    revclouds: List[_CachedWorldRevCloud] = []
+    wipeouts: List[_CachedWorldWipeout] = []
+    raster_underlay_count = 0
+    visited_nodes = 0
+    max_depth_exceeded = False
+    node_cap_reached = False
+    draw_index = 0
+
+    max_depth_limit = max(0, int(max_depth))
+    effective_node_cap = max(
+        int(node_cap), min(2_000_000, int(node_cap) * max(1, int(layout_count)))
+    )
+
+    def world_rotation_deg(matrix: Matrix44, local_deg: float) -> float:
+        try:
+            angle = math.radians(float(local_deg))
+            direction = matrix.transform_direction(
+                Vec3(math.cos(angle), math.sin(angle), 0.0)
+            )
+            if direction.magnitude < 1e-12:
+                return 0.0
+            return math.degrees(math.atan2(direction.y, direction.x)) % 360.0
+        except Exception:
+            return float(local_deg) % 360.0
+
+    def world_text_height(matrix: Matrix44, height: float) -> float:
+        try:
+            direction = matrix.transform_direction(Vec3(0.0, float(height), 0.0))
+            value = float(direction.magnitude)
+            if math.isfinite(value):
+                return value
+        except Exception:
+            pass
+        try:
+            return abs(float(height))
+        except Exception:
+            return 0.0
+
+    def source_for(base_source: str, mode: Optional[str]) -> str:
+        if mode == "ACAD_TABLE":
+            return "ACAD_TABLE"
+        if mode == "DIM":
+            return "DIM_MTEXT" if base_source == "MTEXT" else "DIM_TEXT"
+        if base_source in TEXT_SOURCES:
+            return base_source
+        return base_source
+
+    def add_text(
+        raw_text: str,
+        text: str,
+        base_source: str,
+        matrix: Matrix44,
+        local_point: Any,
+        local_height: float,
+        local_rotation: float,
+        layer: str,
+        block_path: str,
+        source_mode: Optional[str],
+    ) -> None:
+        nonlocal draw_index
+        if not text or local_point is None:
+            return
+        try:
+            world = matrix.transform(local_point)
+            wx, wy = float(world.x), float(world.y)
+        except Exception:
+            return
+        if not (math.isfinite(wx) and math.isfinite(wy)):
+            return
+        texts.append(
+            _CachedWorldText(
+                text=text,
+                raw_text=raw_text,
+                source=source_for(base_source, source_mode),
+                x=wx,
+                y=wy,
+                height_world=world_text_height(matrix, local_height),
+                rotation_deg=world_rotation_deg(matrix, local_rotation),
+                layer=layer,
+                block_path=block_path,
+                draw_index=draw_index,
+            )
+        )
+        draw_index += 1
+
+    def walk(
+        entities: Iterable[Any],
+        matrix: Matrix44,
+        depth: int,
+        parent_layer: str,
+        block_path: str,
+        source_mode: Optional[str],
+    ) -> None:
+        nonlocal raster_underlay_count, visited_nodes, max_depth_exceeded, node_cap_reached, draw_index
+        if depth > max_depth_limit:
+            max_depth_exceeded = True
+            return
+        for entity in entities:
+            if visited_nodes >= effective_node_cap:
+                node_cap_reached = True
+                return
+            visited_nodes += 1
+            try:
+                entity_type = entity.dxftype()
+            except Exception:
+                continue
+            layer = _resolve_layer(entity, parent_layer)
+            if _is_layer_disabled(layer, off_frozen):
+                continue
+
+            if entity_type in ("TEXT", "ATTRIB"):
+                try:
+                    raw = entity.dxf.get("text", "") or ""
+                    text = clean_cad_text(raw)
+                    _, p1, p2 = entity.get_placement()
+                    placement = p2 if p2 is not None else p1
+                    height = float(entity.dxf.get("height", 2.5) or 2.5)
+                    rotation = float(entity.dxf.get("rotation", 0.0) or 0.0)
+                except Exception:
+                    continue
+                add_text(
+                    str(raw),
+                    text,
+                    "ATTRIB" if entity_type == "ATTRIB" else "TEXT",
+                    matrix,
+                    placement,
+                    height,
+                    rotation,
+                    layer,
+                    block_path,
+                    source_mode,
+                )
+                continue
+
+            if entity_type == "MTEXT":
+                try:
+                    raw = entity.dxf.get("text", "") or ""
+                    try:
+                        plain = entity.plain_text()
+                    except Exception:
+                        plain = _plain_mtext_safe(raw)
+                    text = clean_cad_text(plain)
+                    placement = entity.dxf.insert
+                    height = float(entity.dxf.get("char_height", 2.5) or 2.5)
+                    try:
+                        rotation = float(entity.get_rotation())
+                    except Exception:
+                        rotation = float(entity.dxf.get("rotation", 0.0) or 0.0)
+                except Exception:
+                    continue
+                add_text(
+                    str(raw),
+                    text,
+                    "MTEXT",
+                    matrix,
+                    placement,
+                    height,
+                    rotation,
+                    layer,
+                    block_path,
+                    source_mode,
+                )
+                continue
+
+            if entity_type == "INSERT":
+                try:
+                    name = str(entity.dxf.name)
+                except Exception:
+                    continue
+                try:
+                    insertion = matrix.transform(entity.dxf.insert)
+                    wx, wy = float(insertion.x), float(insertion.y)
+                    if math.isfinite(wx) and math.isfinite(wy):
+                        insert_blocks.append(_CachedWorldInsert(name=name, x=wx, y=wy, layer=layer))
+                except Exception:
+                    pass
+                for attrib in getattr(entity, "attribs", []) or []:
+                    try:
+                        attrib_layer = _resolve_layer(attrib, layer)
+                        if _is_layer_disabled(attrib_layer, off_frozen):
+                            continue
+                        raw = attrib.dxf.get("text", "") or ""
+                        text = clean_cad_text(raw)
+                        _, p1, p2 = attrib.get_placement()
+                        placement = p2 if p2 is not None else p1
+                        height = float(attrib.dxf.get("height", 2.5) or 2.5)
+                        rotation = float(attrib.dxf.get("rotation", 0.0) or 0.0)
+                    except Exception:
+                        continue
+                    add_text(
+                        str(raw),
+                        text,
+                        "ATTRIB",
+                        matrix,
+                        placement,
+                        height,
+                        rotation,
+                        attrib_layer,
+                        _join_block_path(block_path, name),
+                        source_mode,
+                    )
+                child_block = doc.blocks.get(name)
+                if child_block is None or _is_xref_block(child_block):
+                    continue
+                child_matrix = _safe_matrix(entity)
+                if child_matrix is None:
+                    continue
+                try:
+                    combined = child_matrix @ matrix
+                except Exception:
+                    continue
+                walk(
+                    child_block,
+                    combined,
+                    depth + 1,
+                    layer,
+                    _join_block_path(block_path, name),
+                    source_mode,
+                )
+                continue
+
+            if entity_type == "DIMENSION":
+                try:
+                    raw_text = str(entity.dxf.get("text", "") or "").strip()
+                except Exception:
+                    raw_text = ""
+                measured = _safe_dimension_measurement(entity)
+                try:
+                    geom_name = str(entity.dxf.get("geometry", "") or "")
+                except Exception:
+                    geom_name = ""
+                geometry_block = doc.blocks.get(geom_name) if geom_name else None
+                display_text = ""
+                world_point: Optional[Tuple[float, float]] = None
+                if geometry_block is not None and not _is_xref_block(geometry_block):
+                    display_text, wx, wy = _find_dimension_geometry_text(
+                        doc, geometry_block, matrix, off_frozen
+                    )
+                    if wx is not None and wy is not None:
+                        world_point = (wx, wy)
+                if not display_text:
+                    if raw_text and raw_text != "<>":
+                        display_text = clean_cad_text(
+                            _plain_mtext_safe(
+                                raw_text.replace("<>", _format_measurement(measured))
+                            )
+                        )
+                    else:
+                        display_text = _format_measurement(measured)
+                if world_point is None:
+                    for attr_name in ("defpoint", "text_midpoint", "insert"):
+                        try:
+                            candidate = entity.dxf.get(attr_name, None)
+                        except Exception:
+                            candidate = None
+                        if candidate is not None:
+                            try:
+                                transformed = matrix.transform(candidate)
+                                world_point = (float(transformed.x), float(transformed.y))
+                                break
+                            except Exception:
+                                continue
+                if world_point is not None and math.isfinite(world_point[0]) and math.isfinite(world_point[1]):
+                    dimensions.append(
+                        _CachedWorldDim(
+                            raw_text=raw_text,
+                            display_text=display_text,
+                            measured_value=measured,
+                            x=world_point[0],
+                            y=world_point[1],
+                            layer=layer,
+                            block_path=block_path,
+                        )
+                    )
+                if geometry_block is not None and not _is_xref_block(geometry_block):
+                    walk(
+                        geometry_block,
+                        matrix,
+                        depth + 1,
+                        layer,
+                        _join_block_path(block_path, geom_name),
+                        "DIM",
+                    )
+                continue
+
+            if entity_type == "ACAD_TABLE":
+                block_name = ""
+                for attr_name in ("geometry", "block_name"):
+                    try:
+                        if entity.dxf.hasattr(attr_name):
+                            val = entity.dxf.get(attr_name, None)
+                            if val:
+                                block_name = str(val)
+                                break
+                    except Exception:
+                        continue
+                table_block = doc.blocks.get(block_name) if block_name else None
+                if table_block is not None and not _is_xref_block(table_block):
+                    table_matrix = matrix
+                    try:
+                        insert = entity.dxf.get("insert", None)
+                        if insert is not None:
+                            table_matrix = Matrix44.translate(
+                                float(insert.x), float(insert.y), float(insert.z)
+                            ) @ matrix
+                    except Exception:
+                        table_matrix = matrix
+                    walk(
+                        table_block,
+                        table_matrix,
+                        depth + 1,
+                        layer,
+                        _join_block_path(block_path, block_name),
+                        "ACAD_TABLE",
+                    )
+                continue
+
+            if entity_type in ("MULTILEADER", "MLEADER"):
+                raw, local_pos, extra = _mleader_position(entity)
+                if not raw:
+                    continue
+                rotation, height = extra if extra is not None else (0.0, 2.5)
+                add_text(
+                    str(raw),
+                    clean_cad_text(_plain_mtext_safe(raw)),
+                    "MLEADER",
+                    matrix,
+                    local_pos,
+                    height,
+                    rotation,
+                    layer,
+                    block_path,
+                    source_mode,
+                )
+                continue
+
+            if entity_type == "LINE":
+                try:
+                    start = matrix.transform(entity.dxf.start)
+                    end = matrix.transform(entity.dxf.end)
+                    x0, y0, x1, y1 = float(start.x), float(start.y), float(end.x), float(end.y)
+                    if all(math.isfinite(v) for v in (x0, y0, x1, y1)):
+                        lines.append(_CachedWorldLine(x0, y0, x1, y1, layer))
+                except Exception:
+                    continue
+                continue
+
+            if entity_type == "LWPOLYLINE":
+                try:
+                    raw_points = list(entity.get_points("xyseb"))
+                except Exception:
+                    continue
+                transformed: List[Tuple[float, float]] = []
+                try:
+                    for point in raw_points:
+                        world = matrix.transform(Vec3(float(point[0]), float(point[1]), 0.0))
+                        transformed.append((float(world.x), float(world.y)))
+                except Exception:
+                    continue
+                if not transformed:
+                    continue
+                try:
+                    is_closed = bool(getattr(entity, "closed", False))
+                except Exception:
+                    is_closed = False
+                for index in range(len(transformed) - 1):
+                    p0, p1 = transformed[index], transformed[index + 1]
+                    lines.append(_CachedWorldLine(p0[0], p0[1], p1[0], p1[1], layer))
+                if is_closed and len(transformed) >= 2 and (len(transformed) == 2 or transformed[0] != transformed[-1]):
+                    p0, p1 = transformed[-1], transformed[0]
+                    lines.append(_CachedWorldLine(p0[0], p0[1], p1[0], p1[1], layer))
+                bulges = [
+                    abs(float(point[4]))
+                    for point in raw_points
+                    if len(point) > 4 and abs(float(point[4])) > 0.15
+                ]
+                if len(bulges) >= 6:
+                    xs = [pt[0] for pt in transformed]
+                    ys = [pt[1] for pt in transformed]
+                    revclouds.append(
+                        _CachedWorldRevCloud(min(xs), min(ys), max(xs), max(ys), layer)
+                    )
+                continue
+
+            if entity_type == "POLYLINE":
+                try:
+                    transformed = []
+                    for point in entity.points():
+                        world = matrix.transform(point)
+                        transformed.append((float(world.x), float(world.y)))
+                except Exception:
+                    continue
+                if not transformed:
+                    continue
+                try:
+                    is_closed = bool(getattr(entity, "is_closed", False))
+                except Exception:
+                    is_closed = False
+                for index in range(len(transformed) - 1):
+                    p0, p1 = transformed[index], transformed[index + 1]
+                    lines.append(_CachedWorldLine(p0[0], p0[1], p1[0], p1[1], layer))
+                if is_closed and len(transformed) >= 2 and transformed[0] != transformed[-1]:
+                    p0, p1 = transformed[-1], transformed[0]
+                    lines.append(_CachedWorldLine(p0[0], p0[1], p1[0], p1[1], layer))
+                continue
+
+            if entity_type in ("CIRCLE", "ARC"):
+                try:
+                    center = Vec3(entity.dxf.center)
+                    radius = float(entity.dxf.radius)
+                except Exception:
+                    continue
+                if entity_type == "CIRCLE":
+                    start_angle, sweep, segments = 0.0, 360.0, 12
+                else:
+                    start_angle = float(entity.dxf.start_angle)
+                    end_angle = float(entity.dxf.end_angle)
+                    if end_angle <= start_angle:
+                        end_angle += 360.0
+                    sweep, segments = end_angle - start_angle, 8
+                sample_points: List[Tuple[float, float]] = []
+                for index in range(segments + 1):
+                    angle = math.radians(start_angle + sweep * (index / segments))
+                    local_point = Vec3(
+                        center.x + radius * math.cos(angle),
+                        center.y + radius * math.sin(angle),
+                        center.z,
+                    )
+                    try:
+                        world = matrix.transform(local_point)
+                        sample_points.append((float(world.x), float(world.y)))
+                    except Exception:
+                        continue
+                for index in range(len(sample_points) - 1):
+                    p0, p1 = sample_points[index], sample_points[index + 1]
+                    lines.append(_CachedWorldLine(p0[0], p0[1], p1[0], p1[1], layer))
+                continue
+
+            if entity_type in RASTER_ENTITY_TYPES:
+                raster_underlay_count += 1
+                continue
+
+            if entity_type == "WIPEOUT":
+                try:
+                    boundary = entity.boundary_path_wcs()
+                except Exception:
+                    boundary = None
+                if not boundary:
+                    continue
+                pts: List[Tuple[float, float]] = []
+                for point in boundary:
+                    try:
+                        world = matrix.transform(point)
+                        pts.append((float(world.x), float(world.y)))
+                    except Exception:
+                        continue
+                if pts:
+                    wipeouts.append(_CachedWorldWipeout(draw_index=draw_index, points=pts))
+                    draw_index += 1
+                continue
+
+    walk(msp, Matrix44(), 0, "0", "", None)
+    return _WorldModelCache(
+        texts=texts,
+        lines=lines,
+        dimensions=dimensions,
+        insert_blocks=insert_blocks,
+        revclouds=revclouds,
+        wipeouts=wipeouts,
+        raster_underlay_count=raster_underlay_count,
+        max_depth_exceeded=max_depth_exceeded,
+        node_cap_reached=node_cap_reached,
+        max_depth_limit=max_depth_limit,
+        node_cap_limit=effective_node_cap,
+    )
+
+
+def _detect_paper_layout_frame(
+    doc: Any,
+    layout: Any,
+    off_frozen: Set[str],
+    active_vps: Sequence[Any],
+) -> Tuple[Tuple[float, float, float, float], str]:
+    layout_name = str(getattr(layout, "name", "") or "Layout")
+
+    # Priority 1: explicit Border / Border1_* / Revision_Border block insert in this layout
+    best_border: Optional[Tuple[float, float, float, float]] = None
+    best_border_name = "Border"
+    best_border_area = -1.0
+    for entity in layout:
+        try:
+            if entity.dxftype() != "INSERT":
+                continue
+            name = str(entity.dxf.name)
+        except Exception:
+            continue
+        lower_name = name.lower()
+        if not (
+            lower_name == "border"
+            or lower_name.startswith("border1_")
+            or "revision_border" in lower_name
+        ):
+            continue
+        block = doc.blocks.get(name)
+        if block is None or _is_xref_block(block):
+            continue
+        matrix = _safe_matrix(entity)
+        if matrix is None:
+            continue
+        try:
+            insert_layer = _resolve_layer(entity, "0")
+            if _is_layer_disabled(insert_layer, off_frozen):
+                continue
+            bbox = _block_line_bbox(doc, block, matrix, 0, insert_layer, off_frozen)
+        except Exception:
+            bbox = None
+        if bbox is None:
+            continue
+        width = bbox[2] - bbox[0]
+        height = bbox[3] - bbox[1]
+        if width <= 10.0 or height <= 10.0:
+            continue
+        area = width * height
+        if area > best_border_area:
+            best_border_area = area
+            best_border = bbox
+            best_border_name = name
+
+    if best_border is not None:
+        return best_border, f"BLOCK:{best_border_name}"
+
+    # Collect Paper Space probe points (excluding VIEWPORT entities) + viewport paper rects
+    non_vp_entities = []
+    for entity in layout:
+        try:
+            if entity.dxftype() != "VIEWPORT":
+                non_vp_entities.append(entity)
+        except Exception:
+            continue
+
+    points: List[Tuple[float, float]] = []
+    texts: List[Tuple[str, float, float]] = []
+    _collect_frame_probe(
+        doc,
+        non_vp_entities,
+        Matrix44(),
+        0,
+        "0",
+        off_frozen,
+        points,
+        texts,
+        {"nodes": 0},
+    )
+
+    vp_rects: List[Tuple[float, float, float, float]] = []
+    for vp in active_vps:
+        try:
+            c = vp.dxf.center
+            pw = float(vp.dxf.width)
+            ph = float(vp.dxf.height)
+            vp_rects.append((float(c.x) - pw * 0.5, float(c.y) - ph * 0.5, float(c.x) + pw * 0.5, float(c.y) + ph * 0.5))
+        except Exception:
+            continue
+
+    trimmed = _percentile_bbox(points)
+    trimmed_area = (
+        max(1e-9, (trimmed[2] - trimmed[0]) * (trimmed[3] - trimmed[1]))
+        if trimmed is not None
+        else 0.0
+    )
+
+    # Priority 2: outer axis-aligned rect in layout with title-block cue
+    best_rect: Optional[Tuple[float, float, float, float]] = None
+    best_rect_area = -1.0
+    if trimmed_area > 0.0:
+        for rect in _collect_rect_candidates(non_vp_entities, off_frozen):
+            x0, y0, x1, y1 = rect
+            width = x1 - x0
+            height = y1 - y0
+            if width <= 0.0 or height <= 0.0:
+                continue
+            ratio = width / height
+            if not (1.15 <= ratio <= 1.85):
+                continue
+            area = width * height
+            if area < 0.25 * trimmed_area:
+                continue
+            if any(
+                x0 <= tx <= x1
+                and y0 <= ty <= y1
+                and any(cue in text.lower() for cue in TITLE_BLOCK_CUES)
+                for text, tx, ty in texts
+            ):
+                if area > best_rect_area:
+                    best_rect_area = area
+                    best_rect = rect
+    if best_rect is not None:
+        return best_rect, "OUTER_RECT"
+
+    # Priority 3: DXF layout paper size (when content lies within paper +/- 10%)
+    try:
+        paper_w = float(getattr(layout.dxf, "paper_width", 0.0) or 0.0)
+        paper_h = float(getattr(layout.dxf, "paper_height", 0.0) or 0.0)
+    except Exception:
+        paper_w, paper_h = 0.0, 0.0
+
+    if math.isfinite(paper_w) and math.isfinite(paper_h) and paper_w > 50.0 and paper_h > 50.0:
+        pad_x = 0.10 * paper_w
+        pad_y = 0.10 * paper_h
+        all_in_paper = True
+        for rx0, ry0, rx1, ry1 in vp_rects:
+            if rx0 < -pad_x or rx1 > paper_w + pad_x or ry0 < -pad_y or ry1 > paper_h + pad_y:
+                all_in_paper = False
+                break
+        if all_in_paper and trimmed is not None:
+            if (
+                trimmed[0] < -pad_x
+                or trimmed[2] > paper_w + pad_x
+                or trimmed[1] < -pad_y
+                or trimmed[3] > paper_h + pad_y
+            ):
+                all_in_paper = False
+        if all_in_paper and (vp_rects or points):
+            return (0.0, 0.0, paper_w, paper_h), f"LAYOUT_PAPER:{layout_name}"
+
+    # Priority 4: union of active viewport rects + Paper Space probe points
+    union_xs: List[float] = []
+    union_ys: List[float] = []
+    for rx0, ry0, rx1, ry1 in vp_rects:
+        union_xs.extend((rx0, rx1))
+        union_ys.extend((ry0, ry1))
+    if trimmed is not None:
+        union_xs.extend((trimmed[0], trimmed[2]))
+        union_ys.extend((trimmed[1], trimmed[3]))
+    if union_xs and union_ys:
+        ux0, ux1 = min(union_xs), max(union_xs)
+        uy0, uy1 = min(union_ys), max(union_ys)
+        if ux1 > ux0 and uy1 > uy0:
+            if vp_rects:
+                return (ux0, uy0, ux1, uy1), f"LAYOUT_VIEWPORTS:{layout_name}"
+            return (ux0, uy0, ux1, uy1), "BORDER_FALLBACK"
+
+    if trimmed is not None:
+        return trimmed, "BORDER_FALLBACK"
+    return (0.0, 0.0, 841.0, 594.0), "BORDER_FALLBACK"
+
+
+def flatten_dxf_doc_layout(
+    doc: Any,
+    dxf_path: Path,
+    layout_name: str,
+    *,
+    off_frozen: Optional[Set[str]] = None,
+    unresolved_xrefs: Optional[List[str]] = None,
+    msp_cache: Optional[_WorldModelCache] = None,
+    max_depth: int = 8,
+    node_cap: int = 250_000,
+) -> FlattenedDwgSheet:
+    """Flatten a single Paper Space layout (projecting active viewports + direct entities)."""
+    path = Path(dxf_path)
+    layout = doc.layouts.get(layout_name)
+    if layout is None:
+        raise KeyError(f"Layout '{layout_name}' not found in DXF.")
+
+    if off_frozen is None:
+        try:
+            off_frozen = {
+                str(layer.dxf.name).upper()
+                for layer in doc.layers
+                if layer.is_off() or layer.is_frozen()
+            }
+        except Exception:
+            off_frozen = set()
+    if unresolved_xrefs is None:
+        unresolved_xrefs = _collect_unresolved_xrefs(doc, path)
+
+    active_vps = _get_active_viewports(layout)
+    frame_bbox, frame_source = _detect_paper_layout_frame(doc, layout, off_frozen, active_vps)
+    fx0, fy0, fx1, fy1 = frame_bbox
+    fw = max(fx1 - fx0, 1e-9)
+    fh = max(fy1 - fy0, 1e-9)
+    frame_clip = (
+        fx0 - 0.02 * fw,
+        fy0 - 0.02 * fh,
+        fx1 + 0.02 * fw,
+        fy1 + 0.02 * fh,
+    )
+
+    def in_frame_clip(px: float, py: float) -> bool:
+        return frame_clip[0] <= px <= frame_clip[2] and frame_clip[1] <= py <= frame_clip[3]
+
+    def normalize_point(px: float, py: float) -> Tuple[float, float]:
+        return ((px - fx0) / fw, (fy1 - py) / fh)
+
+    text_atoms: List[DwgTextAtom] = []
+    lines: List[DwgLineSeg] = []
+    dimensions: List[DwgDimensionAtom] = []
+    insert_blocks: List[DwgInsertRef] = []
+    revclouds: List[DwgRevCloudPoly] = []
+    off_sheet_entity_count = 0
+    raster_underlay_count = 0
+    max_depth_exceeded = False
+    node_cap_reached = False
+    max_depth_limit = max(0, int(max_depth))
+    node_cap_limit = max(0, int(node_cap))
+
+    # Project Model Space through each active viewport
+    if active_vps:
+        if msp_cache is None:
+            msp_cache = build_world_model_cache(
+                doc, off_frozen, max_depth=max_depth_limit, node_cap=node_cap_limit
+            )
+        raster_underlay_count += msp_cache.raster_underlay_count
+        max_depth_exceeded = max_depth_exceeded or msp_cache.max_depth_exceeded
+        node_cap_reached = node_cap_reached or msp_cache.node_cap_reached
+        node_cap_limit = max(node_cap_limit, msp_cache.node_cap_limit)
+
+        for vp in active_vps:
+            try:
+                center = vp.dxf.center
+                pcx, pcy = float(center.x), float(center.y)
+                pw = float(vp.dxf.width)
+                ph = float(vp.dxf.height)
+                vh = float(vp.dxf.view_height)
+                vc = vp.dxf.view_center_point
+                vt = vp.dxf.view_target_point
+                twist_deg = float(getattr(vp.dxf, "view_twist_angle", 0.0) or 0.0)
+            except Exception:
+                continue
+            scale = ph / vh
+            if not (math.isfinite(scale) and scale > 0.0):
+                continue
+            mcx = float(vt.x) + float(vc.x)
+            mcy = float(vt.y) + float(vc.y)
+            mw = vh * (pw / ph)
+            vp_rect = (pcx - pw * 0.5, pcy - ph * 0.5, pcx + pw * 0.5, pcy + ph * 0.5)
+            eff_clip = (
+                max(vp_rect[0], frame_clip[0]),
+                max(vp_rect[1], frame_clip[1]),
+                min(vp_rect[2], frame_clip[2]),
+                min(vp_rect[3], frame_clip[3]),
+            )
+            if eff_clip[0] >= eff_clip[2] or eff_clip[1] >= eff_clip[3]:
+                continue
+
+            twist_rad = math.radians(twist_deg)
+            cos_t = math.cos(twist_rad)
+            sin_t = math.sin(twist_rad)
+
+            if abs(twist_deg) < 1e-6:
+                half_w = mw * 0.55
+                half_h = vh * 0.55
+            else:
+                rad = math.hypot(mw * 0.5, vh * 0.5) * 1.1
+                half_w = rad
+                half_h = rad
+            wx_min, wx_max = mcx - half_w, mcx + half_w
+            wy_min, wy_max = mcy - half_h, mcy + half_h
+
+            try:
+                vp_frozen = {str(name).upper() for name in vp.frozen_layers}
+            except Exception:
+                vp_frozen = set()
+
+            def vp_layer_frozen(layer_name: str) -> bool:
+                return bool(vp_frozen) and (layer_name or "0").upper() in vp_frozen
+
+            def project(wx: float, wy: float) -> Tuple[float, float]:
+                dx = wx - mcx
+                dy = wy - mcy
+                if abs(twist_deg) >= 1e-6:
+                    rx = dx * cos_t - dy * sin_t
+                    ry = dx * sin_t + dy * cos_t
+                else:
+                    rx, ry = dx, dy
+                return (pcx + rx * scale, pcy + ry * scale)
+
+            def in_eff_clip(px: float, py: float) -> bool:
+                return eff_clip[0] <= px <= eff_clip[2] and eff_clip[1] <= py <= eff_clip[3]
+
+            vp_wipeouts: List[Tuple[int, Tuple[float, float, float, float]]] = []
+            for wo in msp_cache.wipeouts:
+                pxs: List[float] = []
+                pys: List[float] = []
+                for wx, wy in wo.points:
+                    px, py = project(wx, wy)
+                    pxs.append(px)
+                    pys.append(py)
+                if not pxs:
+                    continue
+                if max(pxs) < eff_clip[0] or min(pxs) > eff_clip[2] or max(pys) < eff_clip[1] or min(pys) > eff_clip[3]:
+                    continue
+                nx0, ny0 = normalize_point(min(pxs), max(pys))
+                nx1, ny1 = normalize_point(max(pxs), min(pys))
+                vp_wipeouts.append((wo.draw_index, (min(nx0, nx1), min(ny0, ny1), max(nx0, nx1), max(ny0, ny1))))
+
+            for seg in msp_cache.lines:
+                if vp_layer_frozen(seg.layer):
+                    continue
+                if (
+                    (seg.x0 < wx_min and seg.x1 < wx_min)
+                    or (seg.x0 > wx_max and seg.x1 > wx_max)
+                    or (seg.y0 < wy_min and seg.y1 < wy_min)
+                    or (seg.y0 > wy_max and seg.y1 > wy_max)
+                ):
+                    continue
+                p0x, p0y = project(seg.x0, seg.y0)
+                p1x, p1y = project(seg.x1, seg.y1)
+                clipped = _clip_segment(p0x, p0y, p1x, p1y, eff_clip)
+                if clipped is None:
+                    continue
+                nx0, ny0 = normalize_point(clipped[0], clipped[1])
+                nx1, ny1 = normalize_point(clipped[2], clipped[3])
+                lines.append(DwgLineSeg(nx0, ny0, nx1, ny1, seg.layer))
+
+            for wt in msp_cache.texts:
+                if vp_layer_frozen(wt.layer):
+                    continue
+                if wt.x < wx_min or wt.x > wx_max or wt.y < wy_min or wt.y > wy_max:
+                    continue
+                px, py = project(wt.x, wt.y)
+                if not in_eff_clip(px, py):
+                    continue
+                nx, ny = normalize_point(px, py)
+                occluded = False
+                for wo_idx, (bx0, by0, bx1, by1) in vp_wipeouts:
+                    if wo_idx > wt.draw_index and bx0 < nx < bx1 and by0 < ny < by1:
+                        occluded = True
+                        break
+                text_atoms.append(
+                    DwgTextAtom(
+                        text=wt.text,
+                        raw_text=wt.raw_text,
+                        source=wt.source,
+                        x=px,
+                        y=py,
+                        nx=nx,
+                        ny=ny,
+                        height_norm=(wt.height_world * scale) / fh,
+                        rotation_deg=(wt.rotation_deg + twist_deg) % 360.0,
+                        layer=wt.layer,
+                        block_path=wt.block_path,
+                        in_frame=True,
+                        occluded_by_wipeout=occluded,
+                        layout_name=str(layout_name),
+                    )
+                )
+
+            for wd in msp_cache.dimensions:
+                if vp_layer_frozen(wd.layer):
+                    continue
+                if wd.x < wx_min or wd.x > wx_max or wd.y < wy_min or wd.y > wy_max:
+                    continue
+                px, py = project(wd.x, wd.y)
+                if not in_eff_clip(px, py):
+                    continue
+                nx, ny = normalize_point(px, py)
+                dimensions.append(
+                    DwgDimensionAtom(
+                        raw_text=wd.raw_text,
+                        display_text=wd.display_text,
+                        measured_value=wd.measured_value,
+                        nx=nx,
+                        ny=ny,
+                        layer=wd.layer,
+                        block_path=wd.block_path,
+                    )
+                )
+
+            for wi in msp_cache.insert_blocks:
+                if vp_layer_frozen(wi.layer):
+                    continue
+                if wi.x < wx_min or wi.x > wx_max or wi.y < wy_min or wi.y > wy_max:
+                    continue
+                px, py = project(wi.x, wi.y)
+                if not in_eff_clip(px, py):
+                    continue
+                nx, ny = normalize_point(px, py)
+                insert_blocks.append(DwgInsertRef(name=wi.name, nx=nx, ny=ny, layer=wi.layer))
+
+            for rc in msp_cache.revclouds:
+                if vp_layer_frozen(rc.layer):
+                    continue
+                if rc.max_x < wx_min or rc.min_x > wx_max or rc.max_y < wy_min or rc.min_y > wy_max:
+                    continue
+                p_corners = [
+                    project(rc.min_x, rc.min_y),
+                    project(rc.max_x, rc.min_y),
+                    project(rc.max_x, rc.max_y),
+                    project(rc.min_x, rc.max_y),
+                ]
+                px0, px1 = min(p[0] for p in p_corners), max(p[0] for p in p_corners)
+                py0, py1 = min(p[1] for p in p_corners), max(p[1] for p in p_corners)
+                if eff_clip[0] <= px0 and px1 <= eff_clip[2] and eff_clip[1] <= py0 and py1 <= eff_clip[3]:
+                    nx0, ny0 = normalize_point(px0, py1)
+                    nx1, ny1 = normalize_point(px1, py0)
+                    revclouds.append(
+                        DwgRevCloudPoly(
+                            rect_norm=(min(nx0, nx1), min(ny0, ny1), max(nx0, nx1), max(ny0, ny1)),
+                            layer=rc.layer,
+                        )
+                    )
+
+    # Walk the layout's own Paper Space entities directly into the same frame_bbox
+    ps_visited = 0
+    ps_wipeouts: List[Tuple[int, Tuple[float, float, float, float]]] = []
+    ps_text_start_idx = len(text_atoms)
+
+    def ps_world_rotation(matrix: Matrix44, local_deg: float) -> float:
+        try:
+            angle = math.radians(float(local_deg))
+            direction = matrix.transform_direction(Vec3(math.cos(angle), math.sin(angle), 0.0))
+            if direction.magnitude < 1e-12:
+                return 0.0
+            return math.degrees(math.atan2(direction.y, direction.x)) % 360.0
+        except Exception:
+            return float(local_deg) % 360.0
+
+    def ps_world_height(matrix: Matrix44, height: float) -> float:
+        try:
+            direction = matrix.transform_direction(Vec3(0.0, float(height), 0.0))
+            value = float(direction.magnitude)
+            if math.isfinite(value):
+                return value
+        except Exception:
+            pass
+        try:
+            return abs(float(height))
+        except Exception:
+            return 0.0
+
+    def ps_emit_segment(x0: float, y0: float, x1: float, y1: float, layer: str) -> bool:
+        clipped = _clip_segment(x0, y0, x1, y1, frame_clip)
+        if clipped is None:
+            return False
+        nx0, ny0 = normalize_point(clipped[0], clipped[1])
+        nx1, ny1 = normalize_point(clipped[2], clipped[3])
+        lines.append(DwgLineSeg(nx0, ny0, nx1, ny1, layer))
+        return True
+
+    def ps_source_for(base_source: str, mode: Optional[str]) -> str:
+        if mode == "ACAD_TABLE":
+            return "ACAD_TABLE"
+        if mode == "DIM":
+            return "DIM_MTEXT" if base_source == "MTEXT" else "DIM_TEXT"
+        return base_source
+
+    def ps_add_text(
+        raw_text: str,
+        text: str,
+        base_source: str,
+        matrix: Matrix44,
+        local_point: Any,
+        local_height: float,
+        local_rotation: float,
+        layer: str,
+        block_path: str,
+        source_mode: Optional[str],
+    ) -> None:
+        nonlocal off_sheet_entity_count
+        if not text or local_point is None:
+            return
+        try:
+            world = matrix.transform(local_point)
+            wx, wy = float(world.x), float(world.y)
+        except Exception:
+            return
+        nx, ny = normalize_point(wx, wy)
+        inside = in_frame_clip(wx, wy)
+        if not inside:
+            off_sheet_entity_count += 1
+        text_atoms.append(
+            DwgTextAtom(
+                text=text,
+                raw_text=raw_text,
+                source=ps_source_for(base_source, source_mode),
+                x=wx,
+                y=wy,
+                nx=nx,
+                ny=ny,
+                height_norm=ps_world_height(matrix, local_height) / fh,
+                rotation_deg=ps_world_rotation(matrix, local_rotation),
+                layer=layer,
+                block_path=block_path,
+                in_frame=inside,
+                occluded_by_wipeout=False,
+                layout_name=str(layout_name),
+            )
+        )
+
+    def walk_paper(
+        entities: Iterable[Any],
+        matrix: Matrix44,
+        depth: int,
+        parent_layer: str,
+        block_path: str,
+        source_mode: Optional[str],
+    ) -> None:
+        nonlocal ps_visited, off_sheet_entity_count, raster_underlay_count, max_depth_exceeded, node_cap_reached
+        if depth > max_depth_limit:
+            max_depth_exceeded = True
+            return
+        for entity in entities:
+            if ps_visited >= node_cap_limit:
+                node_cap_reached = True
+                return
+            ps_visited += 1
+            try:
+                entity_type = entity.dxftype()
+            except Exception:
+                continue
+            if depth == 0 and entity_type == "VIEWPORT":
+                continue
+            layer = _resolve_layer(entity, parent_layer)
+            if _is_layer_disabled(layer, off_frozen):
+                continue
+
+            if entity_type in ("TEXT", "ATTRIB"):
+                try:
+                    raw = entity.dxf.get("text", "") or ""
+                    text = clean_cad_text(raw)
+                    _, p1, p2 = entity.get_placement()
+                    placement = p2 if p2 is not None else p1
+                    height = float(entity.dxf.get("height", 2.5) or 2.5)
+                    rotation = float(entity.dxf.get("rotation", 0.0) or 0.0)
+                except Exception:
+                    continue
+                ps_add_text(
+                    str(raw),
+                    text,
+                    "ATTRIB" if entity_type == "ATTRIB" else "TEXT",
+                    matrix,
+                    placement,
+                    height,
+                    rotation,
+                    layer,
+                    block_path,
+                    source_mode,
+                )
+                continue
+
+            if entity_type == "MTEXT":
+                try:
+                    raw = entity.dxf.get("text", "") or ""
+                    try:
+                        plain = entity.plain_text()
+                    except Exception:
+                        plain = _plain_mtext_safe(raw)
+                    text = clean_cad_text(plain)
+                    placement = entity.dxf.insert
+                    height = float(entity.dxf.get("char_height", 2.5) or 2.5)
+                    try:
+                        rotation = float(entity.get_rotation())
+                    except Exception:
+                        rotation = float(entity.dxf.get("rotation", 0.0) or 0.0)
+                except Exception:
+                    continue
+                ps_add_text(
+                    str(raw),
+                    text,
+                    "MTEXT",
+                    matrix,
+                    placement,
+                    height,
+                    rotation,
+                    layer,
+                    block_path,
+                    source_mode,
+                )
+                continue
+
+            if entity_type == "INSERT":
+                try:
+                    name = str(entity.dxf.name)
+                except Exception:
+                    continue
+                try:
+                    ins = matrix.transform(entity.dxf.insert)
+                    wx, wy = float(ins.x), float(ins.y)
+                    if in_frame_clip(wx, wy):
+                        nx, ny = normalize_point(wx, wy)
+                        insert_blocks.append(DwgInsertRef(name=name, nx=nx, ny=ny, layer=layer))
+                except Exception:
+                    pass
+                for attrib in getattr(entity, "attribs", []) or []:
+                    try:
+                        attrib_layer = _resolve_layer(attrib, layer)
+                        if _is_layer_disabled(attrib_layer, off_frozen):
+                            continue
+                        raw = attrib.dxf.get("text", "") or ""
+                        text = clean_cad_text(raw)
+                        _, p1, p2 = attrib.get_placement()
+                        placement = p2 if p2 is not None else p1
+                        height = float(attrib.dxf.get("height", 2.5) or 2.5)
+                        rotation = float(attrib.dxf.get("rotation", 0.0) or 0.0)
+                    except Exception:
+                        continue
+                    ps_add_text(
+                        str(raw),
+                        text,
+                        "ATTRIB",
+                        matrix,
+                        placement,
+                        height,
+                        rotation,
+                        attrib_layer,
+                        _join_block_path(block_path, name),
+                        source_mode,
+                    )
+                child_block = doc.blocks.get(name)
+                if child_block is None or _is_xref_block(child_block):
+                    continue
+                child_matrix = _safe_matrix(entity)
+                if child_matrix is None:
+                    continue
+                try:
+                    combined = child_matrix @ matrix
+                except Exception:
+                    continue
+                walk_paper(
+                    child_block,
+                    combined,
+                    depth + 1,
+                    layer,
+                    _join_block_path(block_path, name),
+                    source_mode,
+                )
+                continue
+
+            if entity_type == "DIMENSION":
+                try:
+                    raw_text = str(entity.dxf.get("text", "") or "").strip()
+                except Exception:
+                    raw_text = ""
+                measured = _safe_dimension_measurement(entity)
+                try:
+                    geom_name = str(entity.dxf.get("geometry", "") or "")
+                except Exception:
+                    geom_name = ""
+                geometry_block = doc.blocks.get(geom_name) if geom_name else None
+                display_text = ""
+                world_point: Optional[Tuple[float, float]] = None
+                if geometry_block is not None and not _is_xref_block(geometry_block):
+                    display_text, wx, wy = _find_dimension_geometry_text(
+                        doc, geometry_block, matrix, off_frozen
+                    )
+                    if wx is not None and wy is not None:
+                        world_point = (wx, wy)
+                if not display_text:
+                    if raw_text and raw_text != "<>":
+                        display_text = clean_cad_text(
+                            _plain_mtext_safe(
+                                raw_text.replace("<>", _format_measurement(measured))
+                            )
+                        )
+                    else:
+                        display_text = _format_measurement(measured)
+                if world_point is None:
+                    for attr_name in ("defpoint", "text_midpoint", "insert"):
+                        try:
+                            candidate = entity.dxf.get(attr_name, None)
+                        except Exception:
+                            candidate = None
+                        if candidate is not None:
+                            try:
+                                transformed = matrix.transform(candidate)
+                                world_point = (float(transformed.x), float(transformed.y))
+                                break
+                            except Exception:
+                                continue
+                if world_point is not None:
+                    wx, wy = float(world_point[0]), float(world_point[1])
+                    if in_frame_clip(wx, wy):
+                        nx, ny = normalize_point(wx, wy)
+                        dimensions.append(
+                            DwgDimensionAtom(
+                                raw_text=raw_text,
+                                display_text=display_text,
+                                measured_value=measured,
+                                nx=nx,
+                                ny=ny,
+                                layer=layer,
+                                block_path=block_path,
+                            )
+                        )
+                    else:
+                        off_sheet_entity_count += 1
+                if geometry_block is not None and not _is_xref_block(geometry_block):
+                    walk_paper(
+                        geometry_block,
+                        matrix,
+                        depth + 1,
+                        layer,
+                        _join_block_path(block_path, geom_name),
+                        "DIM",
+                    )
+                continue
+
+            if entity_type == "ACAD_TABLE":
+                block_name = ""
+                for attr_name in ("geometry", "block_name"):
+                    try:
+                        if entity.dxf.hasattr(attr_name):
+                            val = entity.dxf.get(attr_name, None)
+                            if val:
+                                block_name = str(val)
+                                break
+                    except Exception:
+                        continue
+                table_block = doc.blocks.get(block_name) if block_name else None
+                if table_block is not None and not _is_xref_block(table_block):
+                    table_matrix = matrix
+                    try:
+                        insert = entity.dxf.get("insert", None)
+                        if insert is not None:
+                            table_matrix = Matrix44.translate(
+                                float(insert.x), float(insert.y), float(insert.z)
+                            ) @ matrix
+                    except Exception:
+                        table_matrix = matrix
+                    walk_paper(
+                        table_block,
+                        table_matrix,
+                        depth + 1,
+                        layer,
+                        _join_block_path(block_path, block_name),
+                        "ACAD_TABLE",
+                    )
+                continue
+
+            if entity_type in ("MULTILEADER", "MLEADER"):
+                raw, local_pos, extra = _mleader_position(entity)
+                if not raw:
+                    continue
+                rotation, height = extra if extra is not None else (0.0, 2.5)
+                ps_add_text(
+                    str(raw),
+                    clean_cad_text(_plain_mtext_safe(raw)),
+                    "MLEADER",
+                    matrix,
+                    local_pos,
+                    height,
+                    rotation,
+                    layer,
+                    block_path,
+                    source_mode,
+                )
+                continue
+
+            if entity_type == "LINE":
+                try:
+                    start = matrix.transform(entity.dxf.start)
+                    end = matrix.transform(entity.dxf.end)
+                    emitted = ps_emit_segment(
+                        float(start.x), float(start.y), float(end.x), float(end.y), layer
+                    )
+                except Exception:
+                    emitted = False
+                if not emitted:
+                    off_sheet_entity_count += 1
+                continue
+
+            if entity_type == "LWPOLYLINE":
+                try:
+                    raw_points = list(entity.get_points("xyseb"))
+                except Exception:
+                    continue
+                transformed: List[Tuple[float, float]] = []
+                try:
+                    for point in raw_points:
+                        world = matrix.transform(Vec3(float(point[0]), float(point[1]), 0.0))
+                        transformed.append((float(world.x), float(world.y)))
+                except Exception:
+                    continue
+                if not transformed:
+                    continue
+                is_closed = bool(getattr(entity, "closed", False))
+                seg_pairs = [(transformed[i], transformed[i + 1]) for i in range(len(transformed) - 1)]
+                if is_closed and len(transformed) >= 2 and (len(transformed) == 2 or transformed[0] != transformed[-1]):
+                    seg_pairs.append((transformed[-1], transformed[0]))
+                any_emitted = False
+                for p0, p1 in seg_pairs:
+                    if ps_emit_segment(p0[0], p0[1], p1[0], p1[1], layer):
+                        any_emitted = True
+                if not any_emitted and seg_pairs:
+                    off_sheet_entity_count += 1
+                bulges = [
+                    abs(float(point[4]))
+                    for point in raw_points
+                    if len(point) > 4 and abs(float(point[4])) > 0.15
+                ]
+                if len(bulges) >= 6:
+                    xs = [pt[0] for pt in transformed]
+                    ys = [pt[1] for pt in transformed]
+                    min_x, max_x, min_y, max_y = min(xs), max(xs), min(ys), max(ys)
+                    if frame_clip[0] <= min_x and max_x <= frame_clip[2] and frame_clip[1] <= min_y and max_y <= frame_clip[3]:
+                        nx0, ny0 = normalize_point(min_x, max_y)
+                        nx1, ny1 = normalize_point(max_x, min_y)
+                        revclouds.append(
+                            DwgRevCloudPoly(
+                                rect_norm=(min(nx0, nx1), min(ny0, ny1), max(nx0, nx1), max(ny0, ny1)),
+                                layer=layer,
+                            )
+                        )
+                continue
+
+            if entity_type == "POLYLINE":
+                try:
+                    transformed = [
+                        (float(w.x), float(w.y))
+                        for pt in entity.points()
+                        for w in [matrix.transform(pt)]
+                    ]
+                except Exception:
+                    continue
+                if not transformed:
+                    continue
+                is_closed = bool(getattr(entity, "is_closed", False))
+                seg_pairs = [(transformed[i], transformed[i + 1]) for i in range(len(transformed) - 1)]
+                if is_closed and len(transformed) >= 2 and transformed[0] != transformed[-1]:
+                    seg_pairs.append((transformed[-1], transformed[0]))
+                any_emitted = False
+                for p0, p1 in seg_pairs:
+                    if ps_emit_segment(p0[0], p0[1], p1[0], p1[1], layer):
+                        any_emitted = True
+                if not any_emitted and seg_pairs:
+                    off_sheet_entity_count += 1
+                continue
+
+            if entity_type in ("CIRCLE", "ARC"):
+                try:
+                    center = Vec3(entity.dxf.center)
+                    radius = float(entity.dxf.radius)
+                    cw = matrix.transform(center)
+                    if not in_frame_clip(float(cw.x), float(cw.y)):
+                        off_sheet_entity_count += 1
+                        continue
+                except Exception:
+                    continue
+                if entity_type == "CIRCLE":
+                    start_angle, sweep, segments = 0.0, 360.0, 12
+                else:
+                    start_angle = float(entity.dxf.start_angle)
+                    end_angle = float(entity.dxf.end_angle)
+                    if end_angle <= start_angle:
+                        end_angle += 360.0
+                    sweep, segments = end_angle - start_angle, 8
+                sample_points: List[Tuple[float, float]] = []
+                for index in range(segments + 1):
+                    angle = math.radians(start_angle + sweep * (index / segments))
+                    lp = Vec3(
+                        center.x + radius * math.cos(angle),
+                        center.y + radius * math.sin(angle),
+                        center.z,
+                    )
+                    try:
+                        w = matrix.transform(lp)
+                        sample_points.append((float(w.x), float(w.y)))
+                    except Exception:
+                        continue
+                for index in range(len(sample_points) - 1):
+                    ps_emit_segment(
+                        sample_points[index][0],
+                        sample_points[index][1],
+                        sample_points[index + 1][0],
+                        sample_points[index + 1][1],
+                        layer,
+                    )
+                continue
+
+            if entity_type in RASTER_ENTITY_TYPES:
+                raster_underlay_count += 1
+                continue
+
+            if entity_type == "WIPEOUT":
+                try:
+                    boundary = entity.boundary_path_wcs()
+                except Exception:
+                    boundary = None
+                if not boundary:
+                    continue
+                xs, ys = [], []
+                for pt in boundary:
+                    try:
+                        w = matrix.transform(pt)
+                        xs.append(float(w.x))
+                        ys.append(float(w.y))
+                    except Exception:
+                        continue
+                if not xs or not ys:
+                    continue
+                nx0, ny0 = normalize_point(min(xs), max(ys))
+                nx1, ny1 = normalize_point(max(xs), min(ys))
+                ps_wipeouts.append(
+                    (
+                        len(text_atoms),
+                        (min(nx0, nx1), min(ny0, ny1), max(nx0, nx1), max(ny0, ny1)),
+                    )
+                )
+                continue
+
+    walk_paper(layout, Matrix44(), 0, "0", "", None)
+    for later_idx, (wx0, wy0, wx1, wy1) in ps_wipeouts:
+        limit = min(later_idx, len(text_atoms))
+        for atom in text_atoms[ps_text_start_idx:limit]:
+            if atom.occluded_by_wipeout:
+                continue
+            if wx0 < atom.nx < wx1 and wy0 < atom.ny < wy1:
+                atom.occluded_by_wipeout = True
+
+    in_frame_texts = [
+        atom for atom in text_atoms if atom.in_frame and not atom.occluded_by_wipeout
+    ]
+    health_warnings: List[str] = []
+    exploded_or_raster = len(in_frame_texts) < 15 and (
+        len(lines) > 500 or raster_underlay_count > 0
+    )
+    if exploded_or_raster:
+        health_warnings.append(
+            "Low readable text count "
+            f"({len(in_frame_texts)}) with {len(lines)} vector segment(s) and "
+            f"{raster_underlay_count} raster underlay(s); possible exploded text or raster content."
+        )
+    if unresolved_xrefs:
+        health_warnings.append(
+            "Unresolved external reference(s): " + ", ".join(unresolved_xrefs)
+        )
+    if frame_source == "BORDER_FALLBACK":
+        health_warnings.append(
+            "Sheet border frame was not detected; using 2nd-98th percentile fallback bounds."
+        )
+    if node_cap_reached:
+        health_warnings.append(f"Entity traversal stopped at node_cap={node_cap_limit}.")
+    if max_depth_exceeded:
+        health_warnings.append(f"Block traversal stopped beyond max_depth={max_depth_limit}.")
+
+    if exploded_or_raster:
+        health_status = "EXPLODED_OR_RASTER_UNREADABLE"
+    elif unresolved_xrefs:
+        health_status = "UNRESOLVED_XREF"
+    elif frame_source == "BORDER_FALLBACK":
+        health_status = "BORDER_FALLBACK"
+    else:
+        health_status = "HEALTHY"
+
+    try:
+        raw_units = doc.header.get("$INSUNITS", None)
+        insunits = int(raw_units) if raw_units is not None else None
+    except Exception:
+        insunits = None
+    try:
+        dwg_version = str(doc.dxfversion) if doc.dxfversion else None
+    except Exception:
+        dwg_version = None
+
+    return FlattenedDwgSheet(
+        dxf_path=str(path),
+        dwg_version=dwg_version,
+        insunits=insunits,
+        layout_names=[str(layout_name)],
+        frame_bbox=frame_bbox,
+        frame_source=frame_source,
+        text_atoms=text_atoms,
+        paper_space_texts=[],
+        lines=lines,
+        dimensions=dimensions,
+        insert_blocks=insert_blocks,
+        revclouds=revclouds,
+        off_sheet_entity_count=off_sheet_entity_count,
+        raster_underlay_count=raster_underlay_count,
+        unresolved_xrefs=unresolved_xrefs,
+        health_status=health_status,
+        health_warnings=health_warnings,
+    )
+
+
+def flatten_dxf_layouts(
+    dxf_path: Path,
+    layout_names: Sequence[str],
+    max_depth: int = 8,
+    node_cap: int = 250_000,
+) -> Dict[str, FlattenedDwgSheet]:
+    """Open a multi-layout DXF once and flatten each requested layout using a shared cache."""
+    path = Path(dxf_path)
+    doc = ezdxf.readfile(str(path))
+    try:
+        off_frozen = {
+            str(layer.dxf.name).upper()
+            for layer in doc.layers
+            if layer.is_off() or layer.is_frozen()
+        }
+    except Exception:
+        off_frozen = set()
+    unresolved_xrefs = _collect_unresolved_xrefs(doc, path)
+
+    needs_msp_cache = False
+    for lname in layout_names:
+        lay = doc.layouts.get(lname)
+        if lay is not None and _get_active_viewports(lay):
+            needs_msp_cache = True
+            break
+
+    msp_cache = (
+        build_world_model_cache(
+            doc,
+            off_frozen,
+            max_depth=max_depth,
+            node_cap=node_cap,
+            layout_count=max(1, len(layout_names)),
+        )
+        if needs_msp_cache
+        else None
+    )
+
+    out: Dict[str, FlattenedDwgSheet] = {}
+    for lname in layout_names:
+        out[str(lname)] = flatten_dxf_doc_layout(
+            doc,
+            path,
+            str(lname),
+            off_frozen=off_frozen,
+            unresolved_xrefs=unresolved_xrefs,
+            msp_cache=msp_cache,
+            max_depth=max_depth,
+            node_cap=node_cap,
+        )
+    return out

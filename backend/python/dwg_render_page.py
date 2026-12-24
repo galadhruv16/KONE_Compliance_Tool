@@ -26,6 +26,11 @@ def main() -> int:
     parser.add_argument("--dxf", required=True, help="Path to source DXF file.")
     parser.add_argument("--out", required=True, help="Path to output PNG file.")
     parser.add_argument(
+        "--layout",
+        default=None,
+        help="Optional Paper Space layout name for multi-layout DXF files.",
+    )
+    parser.add_argument(
         "--max-width",
         type=int,
         default=2200,
@@ -37,7 +42,7 @@ def main() -> int:
         out_png = Path(args.out)
         if not dxf_path.is_file():
             raise FileNotFoundError("Source DXF file not found.")
-        sheet = flatten_dxf_sheet(dxf_path)
+        sheet = flatten_dxf_sheet(dxf_path, layout_name=args.layout or None)
         width, height = render_flattened_sheet_png(
             sheet, out_png, max_width=int(args.max_width)
         )

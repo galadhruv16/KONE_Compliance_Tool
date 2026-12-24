@@ -496,6 +496,7 @@ def _locate_spec_table_region(
         "hdr_y": hdr_y,
         "stop_y": stop_y,
         "row_tol": row_tol,
+        "median_dy": median_dy,
         "col_centers": col_centers,
         "label_col_atoms": label_col_atoms,
         "bbox": bbox,
@@ -522,6 +523,7 @@ def extract_dwg_spec_table(
     hdr_y: float = region["hdr_y"]
     stop_y: float = region["stop_y"]
     row_tol: float = region["row_tol"]
+    median_dy: float = float(region.get("median_dy") or 0.014)
     col_centers: List[float] = region["col_centers"]
     label_col_atoms: List[DwgTextAtom] = region["label_col_atoms"]
 
@@ -557,6 +559,25 @@ def extract_dwg_spec_table(
         for eid in expanded:
             if eid not in col_elevators[ci]:
                 col_elevators[ci].append(eid)
+
+    # Also check header band immediately above Equipment Number row (e.g.,
+    # "TECHNICAL SPECIFICATION FOR ELEVATOR" row holding L1, L2, L3, L4).
+    if any(not ids for ids in col_elevators):
+        above_hdr_vals = [
+            a
+            for a in in_frame
+            if not a.occluded_by_wipeout
+            and (hdr_y - 2.5 * median_dy) <= a.ny < (hdr_y - row_tol)
+            and label_x1 <= a.nx < max_x
+        ]
+        for atom in sorted(above_hdr_vals, key=lambda a: (a.nx, a.ny)):
+            ci = _nearest_col(atom.nx)
+            if col_elevators[ci]:
+                continue
+            expanded = expand_dwg_lift_ranges(atom.text, trusted_slot=True)
+            for eid in expanded:
+                if eid not in col_elevators[ci]:
+                    col_elevators[ci].append(eid)
 
     default_list = [str(e) for e in default_elevators if str(e).strip()]
     initial_claimed = [set(ids) for ids in col_elevators]

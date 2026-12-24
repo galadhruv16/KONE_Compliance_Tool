@@ -58,6 +58,7 @@ export interface DwgDiscoverSheetInput {
   pageNumber: number;
   originalFilename: string;
   dxfPath: string;
+  layoutName?: string | null;
   sheetCategory?: GadSheetCategory;
 }
 
@@ -86,6 +87,7 @@ export interface DwgExtractSheetInput {
   subViews: GadSubViewTag[];
   elevatorIds: string[];
   dxfPath: string;
+  layoutName?: string | null;
 }
 
 export interface DwgExtractInput {
@@ -110,6 +112,8 @@ export interface DwgExtractionWorker {
 export interface DwgOverlayInput {
   slDxfPath: string;
   approvedDxfPath: string;
+  slLayoutName?: string | null;
+  approvedLayoutName?: string | null;
   outPngPath: string;
   maxWidth?: number;
 }
@@ -129,6 +133,7 @@ export interface DwgOverlayWorker {
 
 export interface DwgRenderInput {
   dxfPath: string;
+  layoutName?: string | null;
   outPngPath: string;
   maxWidth?: number;
 }
@@ -297,6 +302,8 @@ export class PythonDwgOverlayWorker implements DwgOverlayWorker {
       input.slDxfPath,
       '--approved-dxf',
       input.approvedDxfPath,
+      ...(input.slLayoutName ? ['--sl-layout', input.slLayoutName] : []),
+      ...(input.approvedLayoutName ? ['--approved-layout', input.approvedLayoutName] : []),
       '--out',
       input.outPngPath,
       '--max-width',
@@ -334,6 +341,7 @@ export class PythonDwgRenderWorker implements DwgRenderWorker {
     const args = [
       '--dxf',
       input.dxfPath,
+      ...(input.layoutName ? ['--layout', input.layoutName] : []),
       '--out',
       input.outPngPath,
       '--max-width',

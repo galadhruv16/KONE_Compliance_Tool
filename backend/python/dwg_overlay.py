@@ -30,6 +30,16 @@ def main() -> int:
     parser.add_argument("--approved-dxf", required=True, help="Path to Approved DXF file.")
     parser.add_argument("--out", required=True, help="Path to output overlay PNG file.")
     parser.add_argument(
+        "--sl-layout",
+        default=None,
+        help="Optional Paper Space layout name for Supply-Line DXF.",
+    )
+    parser.add_argument(
+        "--approved-layout",
+        default=None,
+        help="Optional Paper Space layout name for Approved DXF.",
+    )
+    parser.add_argument(
         "--max-width",
         type=int,
         default=2200,
@@ -42,6 +52,8 @@ def main() -> int:
             Path(args.approved_dxf),
             Path(args.out),
             max_width=int(args.max_width),
+            sl_layout_name=args.sl_layout or None,
+            approved_layout_name=args.approved_layout or None,
         )
     except Exception as exc:
         _write_json(

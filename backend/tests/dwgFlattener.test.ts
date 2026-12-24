@@ -674,4 +674,127 @@ print(json.dumps({
       await fs.rm(workDir, { recursive: true, force: true });
     }
   });
+
+  it('detects and flattens compiled multi-layout DXF sheets while preserving single-sheet Model Space DXFs', async () => {
+    const workDir = await fs.mkdtemp(path.join(os.tmpdir(), 'kone-dwg-flat-multilay-'));
+    try {
+      const script = `
+import json, sys
+from pathlib import Path
+import ezdxf
+sys.path.insert(0, ${JSON.stringify(PYTHON_DIR)})
+from dwg.flattener import detect_sheet_layouts, flatten_dxf_layouts, flatten_dxf_sheet
+
+work = Path(sys.argv[1])
+
+# 1. Single-sheet Model Space DXF with Border + metadata-only layout must return []
+single = ezdxf.new("R2010")
+b = single.blocks.new("Border")
+b.add_lwpolyline([(0, 0), (1000, 0), (1000, 700), (0, 700)], close=True)
+single.modelspace().add_blockref("Border", insert=(0, 0))
+ps_meta = single.layouts.new("Meta-1")
+ps_meta.add_text("Drg no T-100-G-1", dxfattribs={"height": 3.0}).set_placement((20, 20))
+single_path = work / "single.dxf"
+single.saveas(single_path)
+single_layouts = detect_sheet_layouts(ezdxf.readfile(str(single_path)))
+
+# 2. Multi-layout compiled DXF: G-1 (Paper Space only, 0 VPs), I-1 (1 VP), B-1 (2 VPs)
+multi = ezdxf.new("R2010")
+msp = multi.modelspace()
+# View I-1 content around (0, 0)
+msp.add_text("CAR AND SHAFT PLAN", dxfattribs={"height": 250}).set_placement((-1000, 1000))
+msp.add_text("5000 PH", dxfattribs={"height": 200}).set_placement((-1000, 500))
+msp.add_line((-2000, 0), (2000, 0))
+# View B-1 strip 1 around (20000, 0) and strip 2 around (40000, 0)
+msp.add_text("STRIP ONE", dxfattribs={"height": 250}).set_placement((19500, 0))
+msp.add_text("STRIP TWO", dxfattribs={"height": 250}).set_placement((39500, 0))
+
+tb_blk = multi.blocks.new("Title_Block")
+tb_blk.add_lwpolyline([(0, 0), (841, 0), (841, 594), (0, 594)], close=True)
+tb_blk.add_text("Drg no", dxfattribs={"height": 4}).set_placement((715, 25))
+
+g1 = multi.layouts.new("G-1")
+g1.dxf.taborder = 1
+g1.dxf.paper_width = 841.0
+g1.dxf.paper_height = 594.0
+g1.add_blockref("Title_Block", insert=(0, 0))
+g1.add_text("TECHNICAL SPECIFICATION FOR ELEVATOR", dxfattribs={"height": 5}).set_placement((30, 560))
+g1.add_text("L1, L2, L3, L4", dxfattribs={"height": 5}).set_placement((150, 560))
+for i in range(18):
+    g1.add_text(f"SPEC ROW {i}", dxfattribs={"height": 3}).set_placement((30, 540 - i * 8))
+
+i1 = multi.layouts.new("I-1")
+i1.dxf.taborder = 2
+i1.dxf.paper_width = 841.0
+i1.dxf.paper_height = 594.0
+i1.add_blockref("Title_Block", insert=(0, 0))
+i1.add_text("T-200-I-1", dxfattribs={"height": 4}).set_placement((715, 15))
+vp_i1 = i1.add_viewport(center=(420.5, 297.0), size=(841.0, 594.0), view_center_point=(0.0, 0.0), view_height=10000.0)
+vp_i1.dxf.status = 2
+
+b1 = multi.layouts.new("B-1")
+b1.dxf.taborder = 3
+b1.dxf.paper_width = 841.0
+b1.dxf.paper_height = 594.0
+b1.add_blockref("Title_Block", insert=(0, 0))
+b1.add_text("T-200-B-1", dxfattribs={"height": 4}).set_placement((715, 15))
+vp_b1a = b1.add_viewport(center=(200.0, 297.0), size=(300.0, 500.0), view_center_point=(20000.0, 0.0), view_height=5000.0)
+vp_b1a.dxf.status = 2
+vp_b1b = b1.add_viewport(center=(600.0, 297.0), size=(300.0, 500.0), view_center_point=(40000.0, 0.0), view_height=5000.0)
+vp_b1b.dxf.status = 3
+
+multi_path = work / "multi.dxf"
+multi.saveas(multi_path)
+multi_doc = ezdxf.readfile(str(multi_path))
+detected = detect_sheet_layouts(multi_doc)
+# Drop default empty Layout1 if present
+detected_filtered = [n for n in detected if n in ("G-1", "I-1", "B-1")]
+sheets = flatten_dxf_layouts(multi_path, detected_filtered)
+
+print(json.dumps({
+    "singleLayouts": single_layouts,
+    "detected": detected_filtered,
+    "g1Texts": [a.text for a in sheets["G-1"].text_atoms if a.in_frame],
+    "g1Paper": len(sheets["G-1"].paper_space_texts),
+    "g1Frame": sheets["G-1"].frame_source,
+    "g1Health": sheets["G-1"].health_status,
+    "i1Texts": [a.text for a in sheets["I-1"].text_atoms if a.in_frame],
+    "i1Lines": len(sheets["I-1"].lines),
+    "b1Texts": [a.text for a in sheets["B-1"].text_atoms if a.in_frame],
+    "stripOneX": next((round(a.nx, 3) for a in sheets["B-1"].text_atoms if a.text == "STRIP ONE"), None),
+    "stripTwoX": next((round(a.nx, 3) for a in sheets["B-1"].text_atoms if a.text == "STRIP TWO"), None),
+}))
+`;
+      const res = await runPythonJson<{
+        singleLayouts: string[];
+        detected: string[];
+        g1Texts: string[];
+        g1Paper: number;
+        g1Frame: string;
+        g1Health: string;
+        i1Texts: string[];
+        i1Lines: number;
+        b1Texts: string[];
+        stripOneX: number | null;
+        stripTwoX: number | null;
+      }>(script, [workDir]);
+
+      assert.deepEqual(res.singleLayouts, []);
+      assert.deepEqual(res.detected, ['G-1', 'I-1', 'B-1']);
+      assert.ok(res.g1Texts.includes('TECHNICAL SPECIFICATION FOR ELEVATOR'));
+      assert.ok(res.g1Texts.includes('L1, L2, L3, L4'));
+      assert.equal(res.g1Paper, 0);
+      assert.equal(res.g1Frame, 'LAYOUT_PAPER:G-1');
+      assert.equal(res.g1Health, 'HEALTHY');
+      assert.ok(res.i1Texts.includes('CAR AND SHAFT PLAN'));
+      assert.ok(res.i1Texts.includes('5000 PH'));
+      assert.ok(res.i1Texts.includes('T-200-I-1'));
+      assert.ok(res.i1Lines >= 1);
+      assert.ok(res.b1Texts.includes('STRIP ONE'));
+      assert.ok(res.b1Texts.includes('STRIP TWO'));
+      assert.ok(res.stripOneX !== null && res.stripTwoX !== null && res.stripOneX < res.stripTwoX);
+    } finally {
+      await fs.rm(workDir, { recursive: true, force: true });
+    }
+  });
 });

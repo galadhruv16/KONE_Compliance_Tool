@@ -621,4 +621,78 @@ print(json.dumps({
       await fs.rm(workDir, { recursive: true, force: true });
     }
   });
+
+  it('expands a compiled multi-layout DXF into sequential non-duplicate sheets sharing one stored DXF', async () => {
+    const workDir = await fs.mkdtemp(path.join(os.tmpdir(), 'kone-dwg-ingest-multilay-'));
+    try {
+      const dxfPath = path.join(workDir, 'compiled_packet.dxf');
+      const buildScript = `
+import sys
+from pathlib import Path
+import ezdxf
+
+out = Path(sys.argv[1])
+doc = ezdxf.new("R2010")
+msp = doc.modelspace()
+msp.add_text("MODEL CONTENT", dxfattribs={"height": 100}).set_placement((0, 0))
+tb = doc.blocks.new("Title_Block")
+tb.add_lwpolyline([(0, 0), (841, 0), (841, 594), (0, 594)], close=True)
+
+g1 = doc.layouts.new("G-1")
+g1.dxf.taborder = 1
+g1.dxf.paper_width = 841.0
+g1.dxf.paper_height = 594.0
+g1.add_blockref("Title_Block", insert=(0, 0))
+g1.add_text("TECHNICAL SPECIFICATION FOR ELEVATOR", dxfattribs={"height": 5}).set_placement((30, 560))
+for i in range(18):
+    g1.add_text(f"ROW {i}", dxfattribs={"height": 3}).set_placement((30, 540 - i * 8))
+
+i1 = doc.layouts.new("I-1")
+i1.dxf.taborder = 2
+i1.dxf.paper_width = 841.0
+i1.dxf.paper_height = 594.0
+i1.add_blockref("Title_Block", insert=(0, 0))
+vp = i1.add_viewport(center=(420.5, 297.0), size=(841.0, 594.0), view_center_point=(0.0, 0.0), view_height=1000.0)
+vp.dxf.status = 2
+
+doc.saveas(out)
+`;
+      await execFileAsync(pythonExe, ['-c', buildScript, dxfPath], {
+        cwd: workDir,
+        windowsHide: true,
+      });
+
+      const outFilesDir = path.join(workDir, 'files');
+      const outDxfDir = path.join(workDir, 'dxf');
+      const outThumbsDir = path.join(workDir, 'thumbs');
+      const { stdout } = await runIngestCli(workDir, {
+        slot: 'slDwg',
+        uploadedFiles: [{ tempPath: dxfPath, originalName: 'compiled_packet.dxf' }],
+        outFilesDir,
+        outDxfDir,
+        outThumbsDir,
+        renderThumbnails: true,
+      });
+
+      const parsed = JSON.parse(stdout.trim()) as {
+        ok: boolean;
+        sheets: Array<IngestSheet & { layoutName?: string | null; thumbFilename?: string | null }>;
+      };
+      assert.equal(parsed.ok, true);
+      assert.equal(parsed.sheets.length, 2);
+      assert.equal(parsed.sheets[0].pageNumber, 1);
+      assert.equal(parsed.sheets[0].layoutName, 'G-1');
+      assert.equal(parsed.sheets[0].suspectedDuplicate, false);
+      assert.equal(parsed.sheets[0].thumbFilename, 'page_0001.png');
+      assert.equal(parsed.sheets[1].pageNumber, 2);
+      assert.equal(parsed.sheets[1].layoutName, 'I-1');
+      assert.equal(parsed.sheets[1].suspectedDuplicate, false);
+      assert.equal(parsed.sheets[1].thumbFilename, 'page_0002.png');
+      assert.equal(parsed.sheets[0].storedDxfFilename, parsed.sheets[1].storedDxfFilename);
+      assert.equal(existsSync(path.join(outThumbsDir, 'page_0001.png')), true);
+      assert.equal(existsSync(path.join(outThumbsDir, 'page_0002.png')), true);
+    } finally {
+      await fs.rm(workDir, { recursive: true, force: true });
+    }
+  });
 });

@@ -229,12 +229,11 @@ describe('DWG comparison integrator & isolated DwgWorkspaceStore', () => {
     assert.equal(result.cadSignals.dimensionOverrides.length, 1);
     assert.equal(result.cadSignals.revClouds.length, 1);
     assert.equal(result.cadSignals.healthAlerts.length, 1);
-    assert.equal(result.cadSignals.noteDiffs.length, 3);
-    // Extra HLI note matches bomImpactPattern -> SUPPLY_LINE_IMPACT -> BLOCKED verdict
-    assert.equal(result.ms2Verdict, 'BLOCKED');
+    assert.equal(result.cadSignals.noteDiffs.length, 0);
+    assert.equal(result.findings.filter((f) => f.parameterKey === 'dwg_note_diff').length, 0);
+    assert.equal(result.findingCounts.supplyLineImpact, 0);
+    assert.equal(result.ms2Verdict, 'REQUIRES_REVIEW');
 
-    const addedNote = result.cadSignals.noteDiffs.find((d) => d.changeKind === 'ADDED_IN_APPROVED');
-    assert.equal(addedNote?.classification, 'SUPPLY_LINE_IMPACT');
     const ovrFinding = result.findings.find((f) => f.parameterKey === 'dwg_dimension_override');
     const rcFinding = result.findings.find((f) => f.parameterKey === 'dwg_revcloud');
     const healthFinding = result.findings.find((f) => f.parameterKey === 'dwg_sheet_health');
@@ -242,7 +241,6 @@ describe('DWG comparison integrator & isolated DwgWorkspaceStore', () => {
     assert.equal(rcFinding?.classification, 'REQUIRES_ENGINEERING_REVIEW');
     assert.equal(healthFinding?.classification, 'REQUIRES_ENGINEERING_REVIEW');
     assert.ok(result.findingCounts.requiresReview >= 3);
-    assert.ok(result.findingCounts.supplyLineImpact >= 1);
     assert.ok(result.actionSummary);
   });
 
@@ -1554,5 +1552,281 @@ describe('DWG comparison integrator & isolated DwgWorkspaceStore', () => {
     } finally {
       await fs.rm(tempRoot, { recursive: true, force: true });
     }
+  });
+
+  it('bounds verbose similarToRules notes and passes SaveMappingSchema validation', async () => {
+    const { proposeProjectMapping } = await import('../src/services/gads/mappingProposal.service.js');
+    const { SaveMappingSchema } = await import('../src/controllers/gads/schemas.js');
+    const verboseRule = 'TOP CLEARANCES (BUFFER COMPRESSED): L3-45922003, L4-45922004/L1-45922001, L2-45922002 (Mirror Image) '.repeat(6);
+    const makeSheet = (pageNumber: number) => ({
+      pageNumber,
+      sheetCategory: 'LAYOUT_A_SHEET' as const,
+      sheetCode: 'A-1',
+      drawingNumber: 'T-0008155383-01-40-A-1',
+      revisionTag: null,
+      sheetPageLabel: '1(1)',
+      towerOrGroupTags: [],
+      equipmentRaw: '45922001, 45922002, 45922003, 45922004',
+      elevatorIds: ['L1', 'L2', 'L3', 'L4'],
+      subViews: ['AUTHORITY_CLEARANCE_TABLE' as const],
+      similarToRules: [
+        {
+          rawText: verboseRule,
+          ruleType: 'SIMILAR_TO' as const,
+          primaryLiftId: 'L1',
+          coveredLiftIds: ['L2', 'L3', 'L4'],
+        },
+        {
+          rawText: verboseRule,
+          ruleType: 'MIRROR' as const,
+          coveredLiftIds: ['L2', 'L3', 'L4'],
+        },
+      ],
+      exceptionNotes: [],
+      sourceMethod: 'NATIVE_AND_SHX' as const,
+      confidence: 0.99,
+      reasons: [],
+    });
+
+    const mapping = proposeProjectMapping([makeSheet(1)], [makeSheet(1)]);
+    assert.ok(mapping.sheetPairs.length >= 1);
+    for (const pair of mapping.sheetPairs) {
+      assert.ok(pair.notes.length <= 580, `pair.notes too long: ${pair.notes.length}`);
+      assert.ok(pair.label.length <= 160, `pair.label too long: ${pair.label.length}`);
+    }
+    for (const elev of mapping.elevators) {
+      assert.ok(elev.notes.length <= 380, `elevator.notes too long: ${elev.notes.length}`);
+    }
+    const parsed = SaveMappingSchema.safeParse({
+      elevators: mapping.elevators,
+      sheetPairs: mapping.sheetPairs,
+      lock: true,
+    });
+    assert.equal(parsed.success, true, parsed.success ? '' : parsed.error.issues[0]?.message);
+  });
+
+  it('excludes free-text CAD note diffs and untagged minor dimension overrides from MS2 comparison while keeping tagged major overrides and bomImpactPattern rules', async () => {
+    const { classifyMarkupTextMs2 } = await import(
+      '../src/services/gads/comparison/ms2Classifier.js'
+    );
+
+    const longMrNotes =
+      'Notes: Ventilation to ensure the temperature is within 5C - 40C in Machine room. ' +
+      'Lighting with sufficient Lux in Machine room by Customer. ' +
+      'Machine Room Door 1050 W x2000 H with 2hrs fire rating, opening towards outside the machine room by customer. ' +
+      '1500 X 1500mm Lockable Trap Door required at topmost floor and machine room floor with Two hours Fire rating by Customer at Machine Room Floor.';
+
+    // Direct classifyMarkupTextMs2 checks remain valid for PDF digital annotations / rule pack
+    const nonSupplyLineNotes = [
+      'M/C Door size 1050(w) x 2000(h)',
+      '*MACHINE ROOM DOOR',
+      'MACHINE LIFTING EYE CAPACITY FOR 80KN',
+      'Emergency Stop',
+      'Trap door',
+      'Machine beam reinforcement by customer',
+      'Ceiling slab thickness 200mm',
+      'Add waterproofing on pit wall',
+      'Remove debris from shaft',
+      longMrNotes,
+    ];
+    for (const note of nonSupplyLineNotes) {
+      assert.equal(
+        classifyMarkupTextMs2(note),
+        'REQUIRES_ENGINEERING_REVIEW',
+        `Expected REQUIRES_ENGINEERING_REVIEW for: ${note}`
+      );
+    }
+
+    const supplyLineNotes = [
+      'Landing door width changed to 1100mm',
+      'Car ceiling trap door required',
+      'Change traction machine to MX20',
+      'Add 2 stops',
+      'Customer requested extra HLI',
+    ];
+    for (const note of supplyLineNotes) {
+      assert.equal(
+        classifyMarkupTextMs2(note),
+        'SUPPLY_LINE_IMPACT',
+        `Expected SUPPLY_LINE_IMPACT for: ${note}`
+      );
+    }
+
+    const pair: GadSheetPairMapping = {
+      pairId: 'pair-mr-notes',
+      pairKind: 'EXACT_MATCH',
+      sheetCategory: 'I_SHEET',
+      label: 'I-2',
+      slPageNumbers: [1],
+      approvedPageNumbers: [1],
+      coveredElevators: ['PE01'],
+      resolutionStatus: 'CONFIRMED',
+      notes: '',
+    };
+
+    const slNoteModified =
+      '11. M/C Door size is 800(w) x 2000(h) and should not open towards the inside of the room.';
+    const appNoteModified =
+      '11. M/C Door size is 1050(w) x 2000(h) and should not open towards the inside of the room.';
+
+    const result = runDwgDeterministicComparison({
+      mapping: {
+        version: 1,
+        locked: true,
+        generatedAt: new Date().toISOString(),
+        lockedAt: new Date().toISOString(),
+        elevators: [
+          {
+            elevatorId: 'PE01',
+            inSl: true,
+            inApproved: true,
+            status: 'MATCHED',
+            similarToElevatorId: null,
+            notes: '',
+          },
+        ],
+        sheetPairs: [pair],
+      },
+      extraction: {
+        version: 1,
+        mappingVersion: 1,
+        extractedAt: new Date().toISOString(),
+        slPages: [
+          {
+            slot: 'slPdf',
+            pageNumber: 1,
+            sheetCategory: 'I_SHEET',
+            sheetCode: 'I-2',
+            extractionMethod: 'NATIVE_TEXT',
+            specParams: [],
+            dimensionCallouts: [],
+            floorCharts: [],
+            digitalAnnotations: [],
+            warnings: [],
+          },
+        ],
+        approvedPages: [
+          {
+            slot: 'approvedPdf',
+            pageNumber: 1,
+            sheetCategory: 'I_SHEET',
+            sheetCode: 'I-2',
+            extractionMethod: 'NATIVE_TEXT',
+            specParams: [],
+            dimensionCallouts: [],
+            floorCharts: [],
+            digitalAnnotations: [],
+            warnings: [],
+          },
+        ],
+        slCadExtras: [
+          {
+            pageNumber: 1,
+            dimensionOverrides: [
+              {
+                signalId: 'minor-sl-50',
+                slot: 'sl',
+                pageNumber: 1,
+                sheetCode: 'I-2',
+                rawText: '50',
+                displayedValue: 50,
+                measuredValue: 41.67,
+                deltaMm: 8.3,
+                dimCode: null,
+                rectNorm: [0.1, 0.1, 0.15, 0.15],
+                layer: 'DIM',
+              },
+            ],
+            revClouds: [],
+            freeTextNotes: [
+              { text: slNoteModified, rectNorm: [0.1, 0.1, 0.5, 0.15], layer: 'TEXT' },
+              { text: '*MACHINE ROOM DOOR', rectNorm: [0.1, 0.2, 0.3, 0.25], layer: 'TEXT' },
+            ],
+            healthStatus: 'HEALTHY',
+            healthWarnings: [],
+          },
+        ],
+        approvedCadExtras: [
+          {
+            pageNumber: 1,
+            dimensionOverrides: [
+              {
+                signalId: 'minor-app-300',
+                slot: 'approved',
+                pageNumber: 1,
+                sheetCode: 'I-2',
+                rawText: '300',
+                displayedValue: 300,
+                measuredValue: 200,
+                deltaMm: 100,
+                dimCode: null,
+                rectNorm: [0.2, 0.2, 0.25, 0.25],
+                layer: 'DIM',
+              },
+              {
+                signalId: 'major-app-ph',
+                slot: 'approved',
+                pageNumber: 1,
+                sheetCode: 'I-2',
+                rawText: '4550 PH',
+                displayedValue: 4550,
+                measuredValue: 4600,
+                deltaMm: -50,
+                dimCode: 'PH',
+                rectNorm: [0.3, 0.7, 0.35, 0.75],
+                layer: 'DIM',
+              },
+            ],
+            revClouds: [],
+            freeTextNotes: [
+              { text: appNoteModified, rectNorm: [0.1, 0.1, 0.5, 0.15], layer: 'TEXT' },
+              { text: 'Emergency Stop', rectNorm: [0.2, 0.2, 0.3, 0.25], layer: 'TEXT' },
+              { text: 'Trap door', rectNorm: [0.2, 0.3, 0.3, 0.35], layer: 'TEXT' },
+              { text: 'MACHINE LIFTING EYE CAPACITY FOR 80KN', rectNorm: [0.2, 0.4, 0.5, 0.45], layer: 'TEXT' },
+              { text: 'Customer requested extra HLI at ground lobby.', rectNorm: [0.3, 0.3, 0.6, 0.35], layer: 'TEXT' },
+              { text: longMrNotes, rectNorm: [0.1, 0.3, 0.6, 0.5], layer: 'TEXT' },
+            ],
+            healthStatus: 'HEALTHY',
+            healthWarnings: [],
+          },
+        ],
+        summary: {
+          extractedAt: new Date().toISOString(),
+          mappingVersion: 1,
+          slPagesExtracted: 1,
+          approvedPagesExtracted: 1,
+          specParamCount: 0,
+          dimensionCalloutCount: 0,
+          floorChartCount: 0,
+          digitalAnnotationCount: 0,
+        },
+      },
+      slDiscovery: [makeDiscovery(1, 'I_SHEET', 'I-2', ['PE01'])],
+      approvedDiscovery: [makeDiscovery(1, 'I_SHEET', 'I-2', ['PE01'])],
+      slSheets: [makeSheet(1, 'SL_I2.dxf')],
+      approvedSheets: [makeSheet(1, 'APP_I2.dxf')],
+    });
+
+    // Free-text notes must NOT appear anywhere in results, counts, or actionSummary
+    assert.equal(result.cadSignals.noteDiffs.length, 0);
+    assert.equal(result.findings.filter((f) => f.parameterKey === 'dwg_note_diff').length, 0);
+    const elevSummary = result.actionSummary?.elevators.find((e) => e.elevatorId === 'PE01');
+    assert.ok(elevSummary);
+    assert.equal(
+      elevSummary.items.filter((i) => i.parameterKey === 'dwg_note_diff').length,
+      0
+    );
+
+    // Untagged minor dimension overrides (dimCode === null) must be excluded; tagged PH override retained
+    assert.equal(result.cadSignals.dimensionOverrides.length, 1);
+    assert.equal(result.cadSignals.dimensionOverrides[0]!.dimCode, 'PH');
+    const ovrFindings = result.findings.filter((f) => f.parameterKey === 'dwg_dimension_override');
+    assert.equal(ovrFindings.length, 1);
+    assert.ok(ovrFindings[0]!.title.includes('4550 PH'));
+
+    assert.equal(result.findingCounts.supplyLineImpact, 0);
+    assert.equal(result.findingCounts.localConstructionOnly, 0);
+    assert.equal(result.findingCounts.requiresReview, 1);
+    assert.equal(result.ms2Verdict, 'REQUIRES_REVIEW');
   });
 });

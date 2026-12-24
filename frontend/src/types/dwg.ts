@@ -34,6 +34,7 @@ export interface DwgSheetInventoryItem {
   pageNumber: number;
   originalFilename: string;
   relativePath: string;
+  layoutName?: string | null;
   storedDwgFilename: string | null;
   storedDxfFilename: string | null;
   sizeBytes: number;

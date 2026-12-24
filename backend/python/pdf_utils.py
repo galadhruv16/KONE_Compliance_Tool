@@ -424,7 +424,7 @@ _SLOT_RANGE_RE = re.compile(
     re.IGNORECASE,
 )
 _SLOT_SHORT_RE = re.compile(
-    r"(?<![A-Za-z0-9-])([A-Z]\d{1,2})(?![A-Za-z0-9-])"
+    r"(?<![A-Za-z0-9-])([A-Z]\d{1,2})(?![A-Za-z0-9]|-(?!\d{7,10}(?![A-Za-z0-9])))"
 )
 _SLOT_PREFIXED_NUM_RE = re.compile(
     r"\b(?:LIFT|ELEV)\s*[-]?\s*(\d{1,2})(?![A-Za-z0-9-])",

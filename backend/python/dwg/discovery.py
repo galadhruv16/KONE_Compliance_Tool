@@ -11,7 +11,17 @@ from discovery.classifiers import (
     extract_revision_and_page_label,
 )
 from discovery.equipment import extract_inline_lift_sap_pairs
-from dwg.flattener import DwgTextAtom, FlattenedDwgSheet, flatten_dxf_sheet
+from dwg.flattener import (
+    DwgTextAtom,
+    FlattenedDwgSheet,
+    _collect_unresolved_xrefs,
+    _get_active_viewports,
+    _plain_mtext_safe,
+    build_world_model_cache,
+    clean_cad_text,
+    flatten_dxf_doc_layout,
+    flatten_dxf_sheet,
+)
 from pdf_utils import (
     NON_LIFT_TOKENS,
     _ALPHA_LEFT_SKIP,
@@ -188,10 +198,12 @@ _TB_UMBRELLA_PATTERNS = frozenset(
     }
 )
 _INLINE_LIFT_SAP_4_RE = re.compile(
-    r"\b((?:[A-Z]{1,3}\d{0,2}\s*[- ]\s*)?[A-Z]{1,4}\s*0?\d{1,2})\s*"
+    r"\b((?:[A-Z]{1,3}\d{0,2}\s*-\s*)?[A-Z]{1,4}\s*0?\d{1,2})\s*"
     r"(?:\(\s*(4\d{7})\s*\)|:\s*(4\d{7})(?!\d)|-\s*(4\d{7})(?!\d))",
     re.IGNORECASE,
 )
+_CLEAN_LAYOUT_CODE_RE = re.compile(r"^([GIABMSL])-(\d{1,3})$", re.IGNORECASE)
+_GSHEET_LAYOUT_CODE_RE = re.compile(r"^G-?\d{1,3}$", re.IGNORECASE)
 
 
 def _is_valid_dwg_lift_token(token: str) -> bool:
@@ -602,6 +614,7 @@ def _extract_dwg_drawing_and_sheet_code(
     tb_joined: str,
     all_joined: str,
     original_filename: str,
+    layout_name: Optional[str] = None,
 ) -> Tuple[Optional[str], Optional[str], bool]:
     """Return (drawing_number, sheet_code, sheet_code_from_tb)."""
     drawing_number: Optional[str] = None
@@ -645,6 +658,13 @@ def _extract_dwg_drawing_and_sheet_code(
         if not bare_floor_chart_fallback:
             sheet_code = clf_code
             from_tb = _sheet_code_in_text(clf_code, tb_joined)
+            return drawing_number, sheet_code, from_tb
+
+    if not sheet_code and layout_name:
+        m_lay = _CLEAN_LAYOUT_CODE_RE.match(str(layout_name).strip())
+        if m_lay:
+            sheet_code = f"{m_lay.group(1).upper()}-{m_lay.group(2)}"
+            from_tb = True
             return drawing_number, sheet_code, from_tb
 
     if not sheet_code:
@@ -881,8 +901,9 @@ def _classify_dwg_sheet(
             _add_tb("LANDING_DRAWING", 0.60, "Matched Landing Drawing title block")
 
     if sheet_code_from_tb and code_letter in _SHEET_CODE_CATEGORY_MAP:
-        mapped_cat = _SHEET_CODE_CATEGORY_MAP[code_letter]
-        _add_tb(mapped_cat, 0.55, f"Matched {code_letter}-series sheet code from title block")
+        if not (has_fc_table_headers and code_letter == "B"):
+            mapped_cat = _SHEET_CODE_CATEGORY_MAP[code_letter]
+            _add_tb(mapped_cat, 0.75, f"Matched {code_letter}-series sheet code from title block")
 
     sigs = get_view_signatures()
     for tag in sub_views:
@@ -1010,7 +1031,12 @@ def _extract_sap_map_from_lines(lines: List[str], detected_lifts: List[str]) -> 
             if not sap_match:
                 continue
             canon = canonicalize_lift_display(m.group(1))
-            if _is_valid_dwg_lift_token(canon) and canon not in sap_map:
+            if (
+                " " not in canon
+                and _is_valid_dwg_lift_token(canon)
+                and len(extract_slot_lift_ids(canon)) == 1
+                and canon not in sap_map
+            ):
                 sap_map[canon] = sap_match
 
     all_saps = list(dict.fromkeys(m.group(1) for line in lines for m in _SAP_4_RE.finditer(line)))
@@ -1023,13 +1049,15 @@ def _extract_sap_map_from_lines(lines: List[str], detected_lifts: List[str]) -> 
     return sap_map
 
 
-def _discover_single_dxf_internal(cfg: Dict[str, Any]) -> Tuple[Dict[str, Any], Dict[str, str], List[str]]:
+def _discover_single_flattened_sheet(
+    cfg: Dict[str, Any],
+    sheet: FlattenedDwgSheet,
+) -> Tuple[Dict[str, Any], Dict[str, str], List[str]]:
     page_number = int(cfg["pageNumber"])
     original_filename = str(cfg.get("originalFilename") or "")
-    dxf_path = Path(str(cfg["dxfPath"]))
+    layout_name = cfg.get("layoutName")
     confirmed_roster = cfg.get("confirmedRoster") or []
 
-    sheet = flatten_dxf_sheet(dxf_path)
     raw_tb_lines, raw_body_lines, paper_lines = _partition_sheet_texts(sheet)
     tb_lines = strip_abbrev_blocks(raw_tb_lines)
     body_lines = strip_abbrev_blocks(raw_body_lines)
@@ -1043,6 +1071,7 @@ def _discover_single_dxf_internal(cfg: Dict[str, Any]) -> Tuple[Dict[str, Any], 
         tb_joined,
         all_joined,
         original_filename,
+        layout_name=str(layout_name) if layout_name else None,
     )
     revision_tag, sheet_page_label = _extract_rev_and_page_label(tb_lines)
     sub_views = detect_sub_views_from_sheet(sheet, tb_lines, body_lines)
@@ -1055,7 +1084,8 @@ def _discover_single_dxf_internal(cfg: Dict[str, Any]) -> Tuple[Dict[str, Any], 
         sub_views,
     )
     if sheet_category == "UNKNOWN_NEEDS_REVIEW":
-        sub_views = [view for view in sub_views if view == "BRACKET_DETAIL"]
+        if any("Cover/index page exclusion matched" in r for r in reasons):
+            sub_views = [view for view in sub_views if view == "BRACKET_DETAIL"]
     elif not sub_views:
         default_subview = _DEFAULT_CATEGORY_SUBVIEW.get(sheet_category)
         if default_subview:
@@ -1074,10 +1104,11 @@ def _discover_single_dxf_internal(cfg: Dict[str, Any]) -> Tuple[Dict[str, Any], 
     spec_hdr_lifts: List[str] = []
     if sheet_category == "G_SHEET" or "TECH_SPEC_TABLE" in sub_views:
         for line in body_lines:
-            if _BUILDER_NOTE_STOP_RE.search(line) and "technical specification" not in line.lower():
-                break
-            if _EQUIP_NUM_LABEL_RE.search(line) or "technical specification" in line.lower():
-                for lid in expand_dwg_lift_ranges(line, trusted_slot=True):
+            clean_line = _BUILDER_NOTE_STOP_RE.split(line, maxsplit=1)[0].strip()
+            if not clean_line:
+                continue
+            if _EQUIP_NUM_LABEL_RE.search(clean_line) or "technical specification" in clean_line.lower():
+                for lid in expand_dwg_lift_ranges(clean_line, trusted_slot=True):
                     if lid not in spec_hdr_lifts:
                         spec_hdr_lifts.append(lid)
 
@@ -1246,6 +1277,228 @@ def _discover_single_dxf_internal(cfg: Dict[str, Any]) -> Tuple[Dict[str, Any], 
     return discovery, sap_by_elevator, all_lines
 
 
+def _discover_single_dxf_internal(cfg: Dict[str, Any]) -> Tuple[Dict[str, Any], Dict[str, str], List[str]]:
+    dxf_path = Path(str(cfg["dxfPath"]))
+    layout_name = cfg.get("layoutName")
+    sheet = flatten_dxf_sheet(
+        dxf_path,
+        layout_name=str(layout_name) if layout_name else None,
+    )
+    return _discover_single_flattened_sheet(cfg, sheet)
+
+
+def _layout_has_gsheet_paper_cue(doc: Any, layout_name: str) -> bool:
+    if _GSHEET_LAYOUT_CODE_RE.match(str(layout_name or "").strip()):
+        return True
+    layout = doc.layouts.get(layout_name)
+    if layout is None:
+        return False
+    chunks: List[str] = []
+    for entity in layout:
+        try:
+            etype = entity.dxftype()
+            if etype == "TEXT":
+                chunks.append(clean_cad_text(entity.dxf.get("text", "") or ""))
+            elif etype == "MTEXT":
+                try:
+                    raw = entity.plain_text()
+                except Exception:
+                    raw = _plain_mtext_safe(entity.dxf.get("text", "") or "")
+                chunks.append(clean_cad_text(raw))
+            elif etype == "INSERT":
+                for attrib in getattr(entity, "attribs", []) or []:
+                    chunks.append(clean_cad_text(attrib.dxf.get("text", "") or ""))
+                blk = doc.blocks.get(str(entity.dxf.name))
+                if blk is not None:
+                    for be in blk:
+                        bt = be.dxftype()
+                        if bt == "TEXT":
+                            chunks.append(clean_cad_text(be.dxf.get("text", "") or ""))
+                        elif bt == "MTEXT":
+                            chunks.append(clean_cad_text(_plain_mtext_safe(be.dxf.get("text", "") or "")))
+        except Exception:
+            continue
+    return _contains_gsheet_cue("\n".join(chunks))
+
+
+def _discover_dxf_group_gsheets(
+    group_cfgs: List[Dict[str, Any]],
+) -> Tuple[List[Tuple[Dict[str, Any], Dict[str, str], List[str]]], List[Tuple[int, str]]]:
+    import ezdxf
+
+    results: List[Tuple[Dict[str, Any], Dict[str, str], List[str]]] = []
+    failures: List[Tuple[int, str]] = []
+    if not group_cfgs:
+        return results, failures
+
+    dxf_path = Path(str(group_cfgs[0]["dxfPath"]))
+    has_layouts = any(bool(cfg.get("layoutName")) for cfg in group_cfgs)
+    if not has_layouts:
+        for cfg in group_cfgs:
+            if not _quick_is_gsheet_candidate(cfg):
+                continue
+            page_num = _safe_page_number(cfg.get("pageNumber"))
+            try:
+                results.append(_discover_single_dxf_internal(cfg))
+            except Exception as exc:
+                failures.append((page_num, _failure_exception_name(exc)))
+        return results, failures
+
+    try:
+        doc = ezdxf.readfile(str(dxf_path))
+    except Exception as exc:
+        exc_name = _failure_exception_name(exc)
+        for cfg in group_cfgs:
+            failures.append((_safe_page_number(cfg.get("pageNumber")), exc_name))
+        return results, failures
+
+    try:
+        off_frozen = {
+            str(layer.dxf.name).upper()
+            for layer in doc.layers
+            if layer.is_off() or layer.is_frozen()
+        }
+    except Exception:
+        off_frozen = set()
+    unresolved_xrefs = _collect_unresolved_xrefs(doc, dxf_path)
+
+    matched_cfgs = [
+        cfg
+        for cfg in group_cfgs
+        if cfg.get("layoutName") and _layout_has_gsheet_paper_cue(doc, str(cfg["layoutName"]))
+    ]
+    target_cfgs = matched_cfgs if matched_cfgs else list(group_cfgs)
+
+    needs_cache = any(
+        cfg.get("layoutName")
+        and doc.layouts.get(str(cfg["layoutName"])) is not None
+        and _get_active_viewports(doc.layouts.get(str(cfg["layoutName"])))
+        for cfg in target_cfgs
+    )
+    msp_cache = (
+        build_world_model_cache(doc, off_frozen, layout_count=max(1, len(group_cfgs)))
+        if needs_cache
+        else None
+    )
+
+    for cfg in target_cfgs:
+        page_num = _safe_page_number(cfg.get("pageNumber"))
+        lay_name = cfg.get("layoutName")
+        try:
+            if lay_name and lay_name in doc.layouts:
+                sheet = flatten_dxf_doc_layout(
+                    doc,
+                    dxf_path,
+                    str(lay_name),
+                    off_frozen=off_frozen,
+                    unresolved_xrefs=unresolved_xrefs,
+                    msp_cache=msp_cache,
+                )
+            else:
+                sheet = flatten_dxf_sheet(dxf_path, doc=doc)
+            results.append(_discover_single_flattened_sheet(cfg, sheet))
+        except Exception as exc:
+            failures.append((page_num, _failure_exception_name(exc)))
+    return results, failures
+
+
+def _disambiguate_group_sheet_codes(
+    group_cfgs: Sequence[Dict[str, Any]],
+    group_discoveries: List[Dict[str, Any]],
+) -> None:
+    if len(group_cfgs) < 2 or len(group_discoveries) < 2:
+        return
+    cfg_by_page = {_safe_page_number(c.get("pageNumber")): c for c in group_cfgs}
+    code_counts: Dict[str, int] = {}
+    for disc in group_discoveries:
+        code = (disc.get("sheetCode") or "").strip().upper()
+        if code:
+            code_counts[code] = code_counts.get(code, 0) + 1
+
+    for disc in group_discoveries:
+        code = (disc.get("sheetCode") or "").strip().upper()
+        if not code or code_counts.get(code, 0) <= 1:
+            continue
+        cfg = cfg_by_page.get(_safe_page_number(disc.get("pageNumber")))
+        if not cfg:
+            continue
+        lay_name = str(cfg.get("layoutName") or "").strip()
+        m_lay = _CLEAN_LAYOUT_CODE_RE.match(lay_name)
+        if not m_lay:
+            continue
+        norm_lay = f"{m_lay.group(1).upper()}-{m_lay.group(2)}"
+        if norm_lay != code:
+            disc["sheetCode"] = norm_lay
+            disc_reasons = disc.setdefault("reasons", [])
+            disc_reasons.append(
+                f"Disambiguated duplicated title-block sheet code ({code}) using Paper Space layout name ({norm_lay})"
+            )
+
+
+def _discover_dxf_group_full(group_cfgs: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    import ezdxf
+
+    if not group_cfgs:
+        return []
+    has_layouts = any(bool(cfg.get("layoutName")) for cfg in group_cfgs)
+    if not has_layouts:
+        out: List[Dict[str, Any]] = []
+        for cfg in group_cfgs:
+            out.append(discover_single_dxf_sheet(cfg))
+        return out
+
+    dxf_path = Path(str(group_cfgs[0]["dxfPath"]))
+    try:
+        doc = ezdxf.readfile(str(dxf_path))
+    except Exception as exc:
+        return [_failed_discovery_payload(cfg.get("pageNumber"), exc) for cfg in group_cfgs]
+
+    try:
+        off_frozen = {
+            str(layer.dxf.name).upper()
+            for layer in doc.layers
+            if layer.is_off() or layer.is_frozen()
+        }
+    except Exception:
+        off_frozen = set()
+    unresolved_xrefs = _collect_unresolved_xrefs(doc, dxf_path)
+
+    needs_cache = any(
+        cfg.get("layoutName")
+        and doc.layouts.get(str(cfg["layoutName"])) is not None
+        and _get_active_viewports(doc.layouts.get(str(cfg["layoutName"])))
+        for cfg in group_cfgs
+    )
+    msp_cache = (
+        build_world_model_cache(doc, off_frozen, layout_count=max(1, len(group_cfgs)))
+        if needs_cache
+        else None
+    )
+
+    out = []
+    for cfg in group_cfgs:
+        lay_name = cfg.get("layoutName")
+        try:
+            if lay_name and lay_name in doc.layouts:
+                sheet = flatten_dxf_doc_layout(
+                    doc,
+                    dxf_path,
+                    str(lay_name),
+                    off_frozen=off_frozen,
+                    unresolved_xrefs=unresolved_xrefs,
+                    msp_cache=msp_cache,
+                )
+            else:
+                sheet = flatten_dxf_sheet(dxf_path, doc=doc)
+            discovery, _, _ = _discover_single_flattened_sheet(cfg, sheet)
+            out.append(discovery)
+        except Exception as exc:
+            out.append(_failed_discovery_payload(cfg.get("pageNumber"), exc))
+
+    _disambiguate_group_sheet_codes(group_cfgs, out)
+    return out
+
+
 def _safe_page_number(value: Any, fallback: int = 0) -> int:
     try:
         return int(value)
@@ -1332,62 +1585,59 @@ def run_dwg_discovery(config: Dict[str, Any]) -> Dict[str, Any]:
     confirmed_roster = config.get("confirmedRoster") or []
     total_sheets = len(sheets)
 
-    if mode == "G_SHEETS_ONLY":
-        candidates: List[Dict[str, Any]] = []
-        for sheet_cfg in sheets:
-            if _quick_is_gsheet_candidate(sheet_cfg):
-                item = dict(sheet_cfg)
-                if confirmed_roster:
-                    item["confirmedRoster"] = confirmed_roster
-                candidates.append(item)
+    # Group sheets by dxfPath so multi-layout DXF files are parsed once per file.
+    groups_map: Dict[str, List[Dict[str, Any]]] = {}
+    for sheet_cfg in sheets:
+        item = dict(sheet_cfg)
+        if confirmed_roster:
+            item["confirmedRoster"] = confirmed_roster
+        key = str(Path(str(item["dxfPath"])))
+        groups_map.setdefault(key, []).append(item)
+    groups = list(groups_map.values())
 
+    if mode == "G_SHEETS_ONLY":
         raw_results: List[Tuple[Dict[str, Any], Dict[str, str], List[str]]] = []
         probe_failures: List[Tuple[int, str]] = []
-        total_cand = max(1, len(candidates))
-        if len(candidates) <= 1:
-            for idx, item in enumerate(candidates):
-                page_num = _safe_page_number(item.get("pageNumber"))
-                try:
-                    res = _discover_gsheet_worker(item)
-                except Exception as exc:
-                    probe_failures.append((page_num, _failure_exception_name(exc)))
-                    res = None
-                else:
-                    raw_results.append(res)
+        total_groups = max(1, len(groups))
+        if len(groups) <= 1:
+            for idx, group in enumerate(groups):
+                g_res, g_fail = _discover_dxf_group_gsheets(group)
+                raw_results.extend(g_res)
+                probe_failures.extend(g_fail)
                 emit_progress(
                     "GSHEET_PROBE_PAGE",
                     idx + 1,
-                    total_cand,
-                    f"Scanned G-sheet candidate {idx + 1} of {len(candidates)}.",
-                    page_number=page_num,
-                    sheet_code=res[0].get("sheetCode") if res else None,
+                    total_groups,
+                    f"Scanned G-sheet candidate group {idx + 1} of {len(groups)}.",
+                    page_number=_safe_page_number(group[0].get("pageNumber")),
+                    sheet_code=g_res[0][0].get("sheetCode") if g_res else None,
                 )
         else:
             max_workers = min(4, os.cpu_count() or 2)
             with ProcessPoolExecutor(max_workers=max_workers) as executor:
                 future_map = {
-                    executor.submit(_discover_gsheet_worker, item): item
-                    for item in candidates
+                    executor.submit(_discover_dxf_group_gsheets, group): group
+                    for group in groups
                 }
                 completed = 0
                 for future in as_completed(future_map):
-                    item = future_map[future]
-                    page_num = _safe_page_number(item.get("pageNumber"))
+                    group = future_map[future]
                     completed += 1
                     try:
-                        res = future.result()
+                        g_res, g_fail = future.result()
                     except Exception as exc:
-                        probe_failures.append((page_num, _failure_exception_name(exc)))
-                        res = None
-                    else:
-                        raw_results.append(res)
+                        exc_name = _failure_exception_name(exc)
+                        g_res = []
+                        g_fail = [(_safe_page_number(item.get("pageNumber")), exc_name) for item in group]
+                    raw_results.extend(g_res)
+                    probe_failures.extend(g_fail)
                     emit_progress(
                         "GSHEET_PROBE_PAGE",
                         completed,
-                        total_cand,
-                        f"Scanned G-sheet candidate {completed} of {len(candidates)}.",
-                        page_number=page_num,
-                        sheet_code=res[0].get("sheetCode") if res else None,
+                        total_groups,
+                        f"Scanned G-sheet candidate group {completed} of {len(groups)}.",
+                        page_number=_safe_page_number(group[0].get("pageNumber")),
+                        sheet_code=g_res[0][0].get("sheetCode") if g_res else None,
                     )
 
         g_sheet_pages: List[Dict[str, Any]] = []
@@ -1454,54 +1704,50 @@ def run_dwg_discovery(config: Dict[str, Any]) -> Dict[str, Any]:
         }
         return {"ok": True, "scan": scan}
 
-    work_items: List[Dict[str, Any]] = []
-    for sheet_cfg in sheets:
-        item = dict(sheet_cfg)
-        if confirmed_roster:
-            item["confirmedRoster"] = confirmed_roster
-        work_items.append(item)
-
     discoveries: List[Dict[str, Any]] = []
-    total_work = max(1, len(work_items))
-    if len(work_items) <= 1:
-        for idx, item in enumerate(work_items):
+    total_work = max(1, total_sheets)
+    completed_sheets = 0
+    if len(groups) <= 1:
+        for group in groups:
             try:
-                res = _discover_full_worker(item)
+                group_res = _discover_dxf_group_full(group)
             except Exception as exc:
-                res = _failed_discovery_payload(item.get("pageNumber"), exc)
-            discoveries.append(res)
-            emit_progress(
-                "DISCOVER_PAGE",
-                idx + 1,
-                total_work,
-                f"Discovered DXF sheet {idx + 1} of {len(work_items)}.",
-                page_number=_safe_page_number(res.get("pageNumber")),
-                sheet_code=res.get("sheetCode"),
-            )
+                group_res = [_failed_discovery_payload(item.get("pageNumber"), exc) for item in group]
+            for res in group_res:
+                discoveries.append(res)
+                completed_sheets += 1
+                emit_progress(
+                    "DISCOVER_PAGE",
+                    completed_sheets,
+                    total_work,
+                    f"Discovered DXF sheet {completed_sheets} of {total_sheets}.",
+                    page_number=_safe_page_number(res.get("pageNumber")),
+                    sheet_code=res.get("sheetCode"),
+                )
     else:
         max_workers = min(4, os.cpu_count() or 2)
         with ProcessPoolExecutor(max_workers=max_workers) as executor:
             future_map = {
-                executor.submit(_discover_full_worker, item): item
-                for item in work_items
+                executor.submit(_discover_dxf_group_full, group): group
+                for group in groups
             }
-            completed = 0
             for future in as_completed(future_map):
-                item = future_map[future]
-                completed += 1
+                group = future_map[future]
                 try:
-                    res = future.result()
+                    group_res = future.result()
                 except Exception as exc:
-                    res = _failed_discovery_payload(item.get("pageNumber"), exc)
-                discoveries.append(res)
-                emit_progress(
-                    "DISCOVER_PAGE",
-                    completed,
-                    total_work,
-                    f"Discovered DXF sheet {completed} of {len(work_items)}.",
-                    page_number=_safe_page_number(res.get("pageNumber")),
-                    sheet_code=res.get("sheetCode"),
-                )
+                    group_res = [_failed_discovery_payload(item.get("pageNumber"), exc) for item in group]
+                for res in group_res:
+                    discoveries.append(res)
+                    completed_sheets += 1
+                    emit_progress(
+                        "DISCOVER_PAGE",
+                        completed_sheets,
+                        total_work,
+                        f"Discovered DXF sheet {completed_sheets} of {total_sheets}.",
+                        page_number=_safe_page_number(res.get("pageNumber")),
+                        sheet_code=res.get("sheetCode"),
+                    )
 
     discoveries.sort(key=lambda item: _safe_page_number(item.get("pageNumber")))
     return {"ok": True, "pages": discoveries}

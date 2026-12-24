@@ -253,7 +253,10 @@ export const GadMappingWorkbench: React.FC<GadMappingWorkbenchProps> = ({
             type="button"
             disabled={isSaving || isProposing}
             onClick={onPropose}
-            style={styles.secondaryBtn}
+            style={{
+              ...styles.secondaryBtn,
+              ...(isSaving || isProposing ? { opacity: 0.55, cursor: 'not-allowed' } : {}),
+            }}
           >
             {isProposing ? 'Re-Proposing...' : 'Re-Propose Mapping'}
           </button>
@@ -263,7 +266,10 @@ export const GadMappingWorkbench: React.FC<GadMappingWorkbenchProps> = ({
               type="button"
               disabled={isSaving || isProposing}
               onClick={() => onSave(draftElevators, draftPairs, false)}
-              style={styles.unlockBtn}
+              style={{
+                ...styles.unlockBtn,
+                ...(isSaving || isProposing ? { opacity: 0.55, cursor: 'not-allowed' } : {}),
+              }}
             >
               {isSaving ? 'Unlocking...' : 'Unlock Mapping to Edit'}
             </button>
@@ -273,7 +279,10 @@ export const GadMappingWorkbench: React.FC<GadMappingWorkbenchProps> = ({
                 type="button"
                 disabled={isSaving || isProposing}
                 onClick={handleAddCustomPair}
-                style={styles.secondaryBtn}
+                style={{
+                  ...styles.secondaryBtn,
+                  ...(isSaving || isProposing ? { opacity: 0.55, cursor: 'not-allowed' } : {}),
+                }}
               >
                 + Add Custom Pair
               </button>
@@ -281,7 +290,10 @@ export const GadMappingWorkbench: React.FC<GadMappingWorkbenchProps> = ({
                 type="button"
                 disabled={isSaving || isProposing}
                 onClick={() => onSave(draftElevators, draftPairs, false)}
-                style={styles.secondaryBtn}
+                style={{
+                  ...styles.secondaryBtn,
+                  ...(isSaving || isProposing ? { opacity: 0.55, cursor: 'not-allowed' } : {}),
+                }}
               >
                 {isSaving ? 'Saving...' : 'Save Draft'}
               </button>
@@ -289,7 +301,10 @@ export const GadMappingWorkbench: React.FC<GadMappingWorkbenchProps> = ({
                 type="button"
                 disabled={isSaving || isProposing}
                 onClick={() => onSave(draftElevators, draftPairs, true)}
-                style={styles.primaryLockBtn}
+                style={{
+                  ...styles.primaryLockBtn,
+                  ...(isSaving || isProposing ? { opacity: 0.55, cursor: 'not-allowed' } : {}),
+                }}
               >
                 {isSaving ? 'Locking...' : 'Confirm & Lock Mapping →'}
               </button>

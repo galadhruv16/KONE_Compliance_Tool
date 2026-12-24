@@ -111,11 +111,13 @@ export function createDiscoveryMappingHandlers(
       try {
         const parsed = SaveMappingSchema.safeParse(req.body);
         if (!parsed.success) {
+          const issue = parsed.error.issues[0];
+          const fieldPath = issue?.path?.length ? `${issue.path.join('.')}: ` : '';
           const payload: ApiResponse = {
             success: false,
             error: {
               code: 'INVALID_MAPPING_INPUT',
-              message: parsed.error.issues[0]?.message ?? 'Invalid mapping payload.',
+              message: issue ? `${fieldPath}${issue.message}` : 'Invalid mapping payload.',
             },
           };
           res.status(400).json(payload);

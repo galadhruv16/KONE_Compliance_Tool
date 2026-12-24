@@ -61,24 +61,6 @@ type DashboardTab =
   | 'cadSignals'
   | 'findings';
 
-const NOTE_DIFF_META: Record<
-  'ADDED_IN_APPROVED' | 'REMOVED_FROM_SL' | 'MODIFIED',
-  { label: string; bg: string; border: string; color: string }
-> = {
-  ADDED_IN_APPROVED: { label: 'Added in Approved', bg: '#EFF6FF', border: '#BFDBFE', color: '#1D4ED8' },
-  REMOVED_FROM_SL: { label: 'Removed from SL', bg: '#FEF2F2', border: '#FECACA', color: '#B91C1C' },
-  MODIFIED: { label: 'Modified Note', bg: '#FFFBEB', border: '#FDE68A', color: '#B45309' },
-};
-
-const MS2_CLASS_BADGE: Record<
-  GadMs2Classification,
-  { label: string; bg: string; border: string; color: string }
-> = {
-  SUPPLY_LINE_IMPACT: { label: 'SL Impact', bg: '#FEF2F2', border: '#FECACA', color: '#B91C1C' },
-  REQUIRES_ENGINEERING_REVIEW: { label: 'Needs Review', bg: '#FFFBEB', border: '#FDE68A', color: '#B45309' },
-  LOCAL_CONSTRUCTION_ONLY: { label: 'Local Only', bg: '#ECFDF5', border: '#A7F3D0', color: '#047857' },
-};
-
 export const GadMs2DashboardPanel: React.FC<GadMs2DashboardPanelProps> = ({
   project,
   results,
@@ -161,7 +143,6 @@ export const GadMs2DashboardPanel: React.FC<GadMs2DashboardPanelProps> = ({
   const cadSignalsCount = cadSignals
     ? cadSignals.dimensionOverrides.length +
       cadSignals.revClouds.length +
-      cadSignals.noteDiffs.length +
       cadSignals.healthAlerts.length
     : 0;
 
@@ -517,7 +498,7 @@ export const GadMs2DashboardPanel: React.FC<GadMs2DashboardPanelProps> = ({
           {/* 1. Manual Dimension Text Overrides */}
           <div style={styles.matrixWrapper}>
             <div style={styles.matrixHeaderInfo}>
-              <strong>1. Manual Dimension Text Overrides ({cadSignals.dimensionOverrides.length})</strong>
+              <strong>1. Major Dimension Text Overrides ({cadSignals.dimensionOverrides.length})</strong>
             </div>
             {cadSignals.dimensionOverrides.length === 0 ? (
               <div style={styles.emptyState}>No manual CAD dimension text overrides detected.</div>
@@ -690,119 +671,10 @@ export const GadMs2DashboardPanel: React.FC<GadMs2DashboardPanelProps> = ({
             )}
           </div>
 
-          {/* 3. Free-Text Engineering Note Diffs */}
+          {/* 3. CAD Sheet Health Alerts */}
           <div style={styles.matrixWrapper}>
             <div style={styles.matrixHeaderInfo}>
-              <strong>3. Free-Text Engineering Note Diffs ({cadSignals.noteDiffs.length})</strong>
-            </div>
-            {cadSignals.noteDiffs.length === 0 ? (
-              <div style={styles.emptyState}>No free-text engineering note differences detected.</div>
-            ) : (
-              <div style={styles.tableScroll}>
-                <table style={styles.matrixTable}>
-                  <thead>
-                    <tr>
-                      <th style={styles.th}>Change</th>
-                      <th style={styles.th}>MS2</th>
-                      <th style={styles.th}>Sheet / Zone</th>
-                      <th style={styles.th}>SL Text</th>
-                      <th style={styles.th}>Approved Text</th>
-                      <th style={styles.th}>Proof</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {cadSignals.noteDiffs.map((nd) => {
-                      const changeMeta = NOTE_DIFF_META[nd.changeKind];
-                      const classMeta = MS2_CLASS_BADGE[nd.classification];
-                      const canOverlay = Boolean(
-                        getOverlayUrl && nd.slPageNumber !== null && nd.approvedPageNumber !== null
-                      );
-                      return (
-                        <tr key={nd.signalId}>
-                          <td style={styles.td}>
-                            <span
-                              style={{
-                                ...styles.classBadge,
-                                backgroundColor: changeMeta.bg,
-                                borderColor: changeMeta.border,
-                                color: changeMeta.color,
-                              }}
-                            >
-                              {changeMeta.label}
-                            </span>
-                          </td>
-                          <td style={styles.td}>
-                            <span
-                              style={{
-                                ...styles.classBadge,
-                                backgroundColor: classMeta.bg,
-                                borderColor: classMeta.border,
-                                color: classMeta.color,
-                              }}
-                            >
-                              {classMeta.label}
-                            </span>
-                          </td>
-                          <td style={styles.td}>
-                            <div>{nd.sheetCode ?? nd.sheetCategory}</div>
-                            {nd.locationLabel && (
-                              <div style={{ fontSize: '11px', color: '#64748B' }}>
-                                {nd.locationLabel}
-                              </div>
-                            )}
-                          </td>
-                          <td style={styles.td}>{nd.slText ?? '—'}</td>
-                          <td style={styles.td}>{nd.approvedText ?? '—'}</td>
-                          <td style={styles.td}>
-                            <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
-                              {(nd.slPageNumber !== null || nd.approvedPageNumber !== null) && (
-                                <button
-                                  type="button"
-                                  style={styles.compareZoomBtn}
-                                  onClick={() =>
-                                    openCadProof(
-                                      `Note Diff — ${nd.sheetCode ?? nd.sheetCategory}`,
-                                      `${changeMeta.label} · SL p.${nd.slPageNumber ?? '—'} vs Approved p.${nd.approvedPageNumber ?? '—'}`,
-                                      nd.slPageNumber,
-                                      nd.approvedPageNumber
-                                    )
-                                  }
-                                >
-                                  View Proof
-                                </button>
-                              )}
-                              {canOverlay && (
-                                <button
-                                  type="button"
-                                  style={styles.rerunBtn}
-                                  onClick={() =>
-                                    openCadProof(
-                                      `Note Diff Overlay — ${nd.sheetCode ?? nd.sheetCategory}`,
-                                      `SL p.${nd.slPageNumber} vs Approved p.${nd.approvedPageNumber}`,
-                                      nd.slPageNumber,
-                                      nd.approvedPageNumber,
-                                      'overlay'
-                                    )
-                                  }
-                                >
-                                  Overlay
-                                </button>
-                              )}
-                            </div>
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </div>
-
-          {/* 4. CAD Sheet Health Alerts */}
-          <div style={styles.matrixWrapper}>
-            <div style={styles.matrixHeaderInfo}>
-              <strong>4. CAD Sheet Health Alerts ({cadSignals.healthAlerts.length})</strong>
+              <strong>3. CAD Sheet Health Alerts ({cadSignals.healthAlerts.length})</strong>
             </div>
             {cadSignals.healthAlerts.length === 0 ? (
               <div style={styles.emptyState}>All CAD sheets passed health checks cleanly.</div>

@@ -17,7 +17,14 @@ if str(PYTHON_DIR) not in sys.path:
 
 from pdf_utils import emit_progress  # noqa: E402
 from dwg.converter import convert_dwg_dir_to_dxf, detect_cad_magic  # noqa: E402
-from dwg.flattener import flatten_dxf_sheet  # noqa: E402
+from dwg.flattener import (  # noqa: E402
+    _collect_unresolved_xrefs,
+    _get_active_viewports,
+    build_world_model_cache,
+    detect_sheet_layouts,
+    flatten_dxf_doc_layout,
+    flatten_dxf_sheet,
+)
 from dwg.renderer import render_flattened_sheet_png  # noqa: E402
 
 
@@ -233,16 +240,36 @@ def _entry_filename(entry: Dict[str, Any]) -> str:
 
 
 def flag_suspected_duplicates(entries: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    filenames = [_entry_filename(entry) for entry in entries]
-    canonical_counts = Counter(canonical_dedupe_stem(name) for name in filenames)
+    # Group sibling layouts originating from the same stored DXF file so they
+    # do not flag each other as duplicates while distinct files still do.
+    seen_file_keys: set = set()
+    file_entries: List[Tuple[str, Dict[str, Any]]] = []
+    for entry in entries:
+        stored_dxf = entry.get("storedDxfFilename")
+        layout_name = entry.get("layoutName")
+        if stored_dxf and layout_name:
+            key = f"dxf:{stored_dxf}"
+            if key in seen_file_keys:
+                continue
+            seen_file_keys.add(key)
+            # Use base filename before " • <layout>" suffix when counting file stems/codes
+            base_name = _entry_filename(entry).split(" • ", 1)[0]
+            file_entries.append((base_name, entry))
+        else:
+            file_entries.append((_entry_filename(entry), entry))
+
+    canonical_counts = Counter(canonical_dedupe_stem(name) for name, _ in file_entries)
     code_counts = Counter(
         code
-        for name in filenames
+        for name, _ in file_entries
         for code in [extract_sheet_code_key(name)]
         if code is not None
     )
 
-    for entry, filename in zip(entries, filenames):
+    for entry in entries:
+        raw_filename = _entry_filename(entry)
+        is_expanded_layout = bool(entry.get("storedDxfFilename") and entry.get("layoutName"))
+        filename = raw_filename.split(" • ", 1)[0] if is_expanded_layout else raw_filename
         base = filename.replace("\\", "/").split("/")[-1]
         stem = os.path.splitext(base)[0]
         reasons: List[str] = []
@@ -270,10 +297,11 @@ def flag_suspected_duplicates(entries: List[Dict[str, Any]]) -> List[Dict[str, A
     return entries
 
 
-def _failed_inspection_payload(page_number: int) -> Dict[str, Any]:
+def _failed_inspection_payload(page_number: int, layout_name: Optional[str] = None) -> Dict[str, Any]:
     return {
         "pageNumber": page_number,
-        "layoutNames": [],
+        "layoutName": layout_name,
+        "layoutNames": [layout_name] if layout_name else [],
         "insunits": None,
         "visibleTextCount": 0,
         "vectorLineCount": 0,
@@ -290,20 +318,18 @@ def _failed_inspection_payload(page_number: int) -> Dict[str, Any]:
     }
 
 
-def _inspect_single_dxf(args: Dict[str, Any]) -> Dict[str, Any]:
-    page_number = int(args["pageNumber"])
-    dxf_path = Path(str(args["dxfPath"]))
-    out_thumbs_dir = args.get("outThumbsDir")
-    render_thumbnails = bool(args.get("renderThumbnails"))
-    try:
-        flattened = flatten_dxf_sheet(dxf_path)
-    except Exception:
-        return _failed_inspection_payload(page_number)
-
+def _build_inspection_from_flattened(
+    flattened: Any,
+    file_index: int,
+    layout_name: Optional[str],
+    out_thumbs_dir: Optional[str],
+    render_thumbnails: bool,
+    tmp_thumb_stem: str,
+) -> Dict[str, Any]:
     health_warnings = list(flattened.health_warnings)
     thumb_filename: Optional[str] = None
     if render_thumbnails and out_thumbs_dir:
-        candidate_name = f"page_{page_number:04d}.png"
+        candidate_name = f"{tmp_thumb_stem}.png"
         try:
             render_flattened_sheet_png(
                 flattened,
@@ -322,7 +348,8 @@ def _inspect_single_dxf(args: Dict[str, Any]) -> Dict[str, Any]:
         if atom.in_frame and not atom.occluded_by_wipeout
     )
     return {
-        "pageNumber": page_number,
+        "fileIndex": file_index,
+        "layoutName": layout_name,
         "layoutNames": list(flattened.layout_names),
         "insunits": flattened.insunits,
         "visibleTextCount": visible_text_count,
@@ -338,7 +365,86 @@ def _inspect_single_dxf(args: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+def _inspect_dxf_file(args: Dict[str, Any]) -> List[Dict[str, Any]]:
+    import ezdxf
+
+    file_index = int(args["fileIndex"])
+    dxf_path = Path(str(args["dxfPath"]))
+    out_thumbs_dir = args.get("outThumbsDir")
+    render_thumbnails = bool(args.get("renderThumbnails"))
+    try:
+        doc = ezdxf.readfile(str(dxf_path))
+    except Exception:
+        return [_failed_inspection_payload(file_index + 1, None)]
+
+    sheet_layouts = detect_sheet_layouts(doc)
+    if not sheet_layouts:
+        try:
+            flattened = flatten_dxf_sheet(dxf_path, doc=doc)
+        except Exception:
+            return [_failed_inspection_payload(file_index + 1, None)]
+        return [
+            _build_inspection_from_flattened(
+                flattened,
+                file_index,
+                None,
+                out_thumbs_dir,
+                render_thumbnails,
+                f"tmp_f{file_index:04d}_l0000",
+            )
+        ]
+
+    try:
+        off_frozen = {
+            str(layer.dxf.name).upper()
+            for layer in doc.layers
+            if layer.is_off() or layer.is_frozen()
+        }
+    except Exception:
+        off_frozen = set()
+    unresolved_xrefs = _collect_unresolved_xrefs(doc, dxf_path)
+
+    needs_msp_cache = any(
+        (doc.layouts.get(lname) is not None and _get_active_viewports(doc.layouts.get(lname)))
+        for lname in sheet_layouts
+    )
+    msp_cache = (
+        build_world_model_cache(
+            doc, off_frozen, layout_count=max(1, len(sheet_layouts))
+        )
+        if needs_msp_cache
+        else None
+    )
+
+    results: List[Dict[str, Any]] = []
+    for lay_idx, lay_name in enumerate(sheet_layouts):
+        try:
+            flattened = flatten_dxf_doc_layout(
+                doc,
+                dxf_path,
+                lay_name,
+                off_frozen=off_frozen,
+                unresolved_xrefs=unresolved_xrefs,
+                msp_cache=msp_cache,
+            )
+        except Exception:
+            results.append(_failed_inspection_payload(file_index + 1, lay_name))
+            continue
+        results.append(
+            _build_inspection_from_flattened(
+                flattened,
+                file_index,
+                lay_name,
+                out_thumbs_dir,
+                render_thumbnails,
+                f"tmp_f{file_index:04d}_l{lay_idx:04d}",
+            )
+        )
+    return results
+
+
 def _apply_inspection(sheet: Dict[str, Any], inspection: Dict[str, Any]) -> None:
+    sheet["layoutName"] = inspection.get("layoutName")
     sheet["layoutNames"] = list(inspection.get("layoutNames") or [])
     sheet["insunits"] = inspection.get("insunits")
     sheet["visibleTextCount"] = int(inspection.get("visibleTextCount") or 0)
@@ -524,15 +630,118 @@ def ingest_cad_slot(config: Dict[str, Any]) -> Dict[str, Any]:
                 else:
                     record["conversionFailed"] = True
 
+        render_thumbnails = bool(config.get("renderThumbnails"))
+        inspect_tasks = [
+            {
+                "fileIndex": index,
+                "dxfPath": str(out_dxf_dir / str(record["storedDxfFilename"])),
+                "outThumbsDir": str(out_thumbs_dir) if render_thumbnails else None,
+                "renderThumbnails": render_thumbnails,
+            }
+            for index, record in enumerate(valid_records)
+            if not bool(record.get("conversionFailed")) and record.get("storedDxfFilename")
+        ]
+        inspections_by_file: Dict[int, List[Dict[str, Any]]] = {}
+        if inspect_tasks:
+            total_tasks = len(inspect_tasks)
+            if total_tasks <= 1:
+                for idx, task in enumerate(inspect_tasks):
+                    file_index = int(task["fileIndex"])
+                    res_list = _inspect_dxf_file(task)
+                    inspections_by_file[file_index] = res_list
+                    emit_progress(
+                        "INSPECT",
+                        idx + 1,
+                        total_tasks,
+                        f"Flattened CAD file {idx + 1} of {total_tasks} ({len(res_list)} sheet(s)).",
+                        page_number=file_index + 1,
+                    )
+            else:
+                max_workers = min(4, os.cpu_count() or 2)
+                with ProcessPoolExecutor(max_workers=max_workers) as executor:
+                    futures = {
+                        executor.submit(_inspect_dxf_file, task): task
+                        for task in inspect_tasks
+                    }
+                    completed = 0
+                    for future in as_completed(futures):
+                        task = futures[future]
+                        file_index = int(task["fileIndex"])
+                        try:
+                            res_list = future.result()
+                        except Exception:
+                            res_list = [_failed_inspection_payload(file_index + 1, None)]
+                        inspections_by_file[file_index] = res_list
+                        completed += 1
+                        emit_progress(
+                            "INSPECT",
+                            completed,
+                            total_tasks,
+                            f"Flattened CAD file {completed} of {total_tasks} ({len(res_list)} sheet(s)).",
+                            page_number=file_index + 1,
+                        )
+
         sheets: List[Dict[str, Any]] = []
-        for index, record in enumerate(valid_records):
+        for file_index, record in enumerate(valid_records):
             conversion_failed = bool(record.get("conversionFailed"))
-            sheets.append(
-                {
-                    "sheetIndex": index,
-                    "pageNumber": index + 1,
-                    "originalFilename": record["originalFilename"],
-                    "relativePath": record["relativePath"],
+            file_inspections = inspections_by_file.get(file_index)
+            if conversion_failed or not file_inspections:
+                sheets.append(
+                    {
+                        "sheetIndex": len(sheets),
+                        "pageNumber": len(sheets) + 1,
+                        "originalFilename": record["originalFilename"],
+                        "relativePath": record["relativePath"],
+                        "layoutName": None,
+                        "storedDwgFilename": record["storedDwgFilename"],
+                        "storedDxfFilename": record["storedDxfFilename"],
+                        "sizeBytes": int(record["sizeBytes"]),
+                        "sourceFormat": record["sourceFormat"],
+                        "dwgVersion": record["dwgVersion"],
+                        "layoutNames": [],
+                        "insunits": None,
+                        "visibleTextCount": 0,
+                        "vectorLineCount": 0,
+                        "dimensionCount": 0,
+                        "rasterUnderlayCount": 0,
+                        "unresolvedXrefs": [],
+                        "offSheetEntityCount": 0,
+                        "frameSource": "PENDING",
+                        "healthStatus": "CONVERSION_FAILED" if conversion_failed else "HEALTHY",
+                        "healthWarnings": (
+                            ["ODA File Converter failed to convert this DWG to DXF."]
+                            if conversion_failed
+                            else []
+                        ),
+                        "suspectedDuplicate": False,
+                        "duplicateReason": None,
+                        "thumbFilename": None,
+                        "effectiveSkipped": conversion_failed,
+                        "manualOverride": None,
+                    }
+                )
+                continue
+
+            is_multi = len(file_inspections) > 1 or bool(file_inspections[0].get("layoutName"))
+            for inspection in file_inspections:
+                page_number = len(sheets) + 1
+                lay_name = inspection.get("layoutName")
+                display_name = (
+                    f"{record['originalFilename']} • {lay_name}"
+                    if is_multi and lay_name
+                    else record["originalFilename"]
+                )
+                rel_path = (
+                    f"{record['relativePath']}#{lay_name}"
+                    if is_multi and lay_name
+                    else record["relativePath"]
+                )
+                sheet: Dict[str, Any] = {
+                    "sheetIndex": len(sheets),
+                    "pageNumber": page_number,
+                    "originalFilename": display_name,
+                    "relativePath": rel_path,
+                    "layoutName": lay_name,
                     "storedDwgFilename": record["storedDwgFilename"],
                     "storedDxfFilename": record["storedDxfFilename"],
                     "sizeBytes": int(record["sizeBytes"]),
@@ -547,74 +756,30 @@ def ingest_cad_slot(config: Dict[str, Any]) -> Dict[str, Any]:
                     "unresolvedXrefs": [],
                     "offSheetEntityCount": 0,
                     "frameSource": "PENDING",
-                    "healthStatus": "CONVERSION_FAILED" if conversion_failed else "HEALTHY",
-                    "healthWarnings": (
-                        ["ODA File Converter failed to convert this DWG to DXF."]
-                        if conversion_failed
-                        else []
-                    ),
+                    "healthStatus": "HEALTHY",
+                    "healthWarnings": [],
                     "suspectedDuplicate": False,
                     "duplicateReason": None,
                     "thumbFilename": None,
-                    "effectiveSkipped": conversion_failed,
+                    "effectiveSkipped": False,
                     "manualOverride": None,
                 }
-            )
+                _apply_inspection(sheet, inspection)
 
-        render_thumbnails = bool(config.get("renderThumbnails"))
-        inspect_tasks = [
-            {
-                "pageNumber": int(sheet["pageNumber"]),
-                "dxfPath": str(out_dxf_dir / str(sheet["storedDxfFilename"])),
-                "outThumbsDir": str(out_thumbs_dir) if render_thumbnails else None,
-                "renderThumbnails": render_thumbnails,
-            }
-            for sheet in sheets
-            if sheet["healthStatus"] != "CONVERSION_FAILED"
-            and sheet["storedDxfFilename"]
-        ]
-        inspections_by_page: Dict[int, Dict[str, Any]] = {}
-        if inspect_tasks:
-            total_tasks = len(inspect_tasks)
-            if total_tasks <= 1:
-                for index, task in enumerate(inspect_tasks):
-                    page_number = int(task["pageNumber"])
-                    inspections_by_page[page_number] = _inspect_single_dxf(task)
-                    emit_progress(
-                        "INSPECT",
-                        index + 1,
-                        total_tasks,
-                        f"Flattened DXF sheet {index + 1} of {total_tasks}.",
-                        page_number=page_number,
-                    )
-            else:
-                max_workers = min(4, os.cpu_count() or 2)
-                with ProcessPoolExecutor(max_workers=max_workers) as executor:
-                    futures = {
-                        executor.submit(_inspect_single_dxf, task): task
-                        for task in inspect_tasks
-                    }
-                    completed = 0
-                    for future in as_completed(futures):
-                        task = futures[future]
-                        page_number = int(task["pageNumber"])
-                        try:
-                            result = future.result()
-                        except Exception:
-                            result = _failed_inspection_payload(page_number)
-                        inspections_by_page[page_number] = result
-                        completed += 1
-                        emit_progress(
-                            "INSPECT",
-                            completed,
-                            total_tasks,
-                            f"Flattened DXF sheet {completed} of {total_tasks}.",
-                            page_number=page_number,
-                        )
-            for sheet in sheets:
-                inspection = inspections_by_page.get(int(sheet["pageNumber"]))
-                if inspection is not None:
-                    _apply_inspection(sheet, inspection)
+                tmp_thumb = sheet.get("thumbFilename")
+                if render_thumbnails and tmp_thumb:
+                    final_thumb = f"page_{page_number:04d}.png"
+                    src_thumb = out_thumbs_dir / str(tmp_thumb)
+                    dst_thumb = out_thumbs_dir / final_thumb
+                    if src_thumb.is_file():
+                        if src_thumb != dst_thumb:
+                            if dst_thumb.exists():
+                                dst_thumb.unlink()
+                            src_thumb.rename(dst_thumb)
+                        sheet["thumbFilename"] = final_thumb
+                    else:
+                        sheet["thumbFilename"] = None
+                sheets.append(sheet)
 
         flag_suspected_duplicates(sheets)
 
