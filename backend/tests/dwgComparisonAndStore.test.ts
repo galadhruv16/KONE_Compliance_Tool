@@ -1829,4 +1829,167 @@ describe('DWG comparison integrator & isolated DwgWorkspaceStore', () => {
     assert.equal(result.findingCounts.requiresReview, 1);
     assert.equal(result.ms2Verdict, 'REQUIRES_REVIEW');
   });
+
+  it('suppresses unchanged identical SL+Approved major dimension overrides while retaining changed or one-sided overrides', () => {
+    const result = runDwgDeterministicComparison({
+      mapping: {
+        version: 1,
+        locked: true,
+        generatedAt: new Date().toISOString(),
+        lockedAt: new Date().toISOString(),
+        elevators: [
+          {
+            elevatorId: 'FL1',
+            inSl: true,
+            inApproved: true,
+            status: 'MATCHED',
+            similarToElevatorId: null,
+            notes: '',
+          },
+        ],
+        sheetPairs: [
+          {
+            pairId: 'pair-b1',
+            pairKind: 'EXACT_MATCH',
+            sheetCategory: 'LAYOUT_B_SHEET',
+            label: 'B-1',
+            slPageNumbers: [1],
+            approvedPageNumbers: [1],
+            coveredElevators: ['FL1'],
+            resolutionStatus: 'CONFIRMED',
+            notes: '',
+          },
+        ],
+      },
+      extraction: {
+        version: 1,
+        mappingVersion: 1,
+        extractedAt: new Date().toISOString(),
+        slPages: [
+          {
+            slot: 'slPdf',
+            pageNumber: 1,
+            sheetCategory: 'LAYOUT_B_SHEET',
+            sheetCode: 'B-1',
+            extractionMethod: 'NATIVE_TEXT',
+            specParams: [],
+            dimensionCallouts: [],
+            floorCharts: [],
+            digitalAnnotations: [],
+            warnings: [],
+          },
+        ],
+        approvedPages: [
+          {
+            slot: 'approvedPdf',
+            pageNumber: 1,
+            sheetCategory: 'LAYOUT_B_SHEET',
+            sheetCode: 'B-1',
+            extractionMethod: 'NATIVE_TEXT',
+            specParams: [],
+            dimensionCallouts: [],
+            floorCharts: [],
+            digitalAnnotations: [],
+            warnings: [],
+          },
+        ],
+        slCadExtras: [
+          {
+            pageNumber: 1,
+            dimensionOverrides: [
+              {
+                signalId: 'sl-ovr-travel-same',
+                slot: 'sl',
+                pageNumber: 1,
+                sheetCode: 'B-1',
+                rawText: 'TRAVEL HEIGHT 95555',
+                displayedValue: 95555,
+                measuredValue: 5050,
+                deltaMm: 90505,
+                dimCode: 'TRAVEL',
+                rectNorm: [0.1, 0.1, 0.2, 0.2],
+                layer: 'DIM',
+              },
+              {
+                signalId: 'sl-ovr-ph-changed',
+                slot: 'sl',
+                pageNumber: 1,
+                sheetCode: 'B-1',
+                rawText: '2000 PH',
+                displayedValue: 2000,
+                measuredValue: 2100,
+                deltaMm: -100,
+                dimCode: 'PH',
+                rectNorm: [0.3, 0.3, 0.4, 0.4],
+                layer: 'DIM',
+              },
+            ],
+            revClouds: [],
+            freeTextNotes: [],
+            healthStatus: 'HEALTHY',
+            healthWarnings: [],
+          },
+        ],
+        approvedCadExtras: [
+          {
+            pageNumber: 1,
+            dimensionOverrides: [
+              {
+                signalId: 'app-ovr-travel-same',
+                slot: 'approved',
+                pageNumber: 1,
+                sheetCode: 'B-1',
+                rawText: 'TRAVEL HEIGHT 95555',
+                displayedValue: 95555,
+                measuredValue: 5050,
+                deltaMm: 90505,
+                dimCode: 'TRAVEL',
+                rectNorm: [0.1, 0.1, 0.2, 0.2],
+                layer: 'DIM',
+              },
+              {
+                signalId: 'app-ovr-ph-changed',
+                slot: 'approved',
+                pageNumber: 1,
+                sheetCode: 'B-1',
+                rawText: '2200 PH',
+                displayedValue: 2200,
+                measuredValue: 2100,
+                deltaMm: 100,
+                dimCode: 'PH',
+                rectNorm: [0.3, 0.3, 0.4, 0.4],
+                layer: 'DIM',
+              },
+            ],
+            revClouds: [],
+            freeTextNotes: [],
+            healthStatus: 'HEALTHY',
+            healthWarnings: [],
+          },
+        ],
+        summary: {
+          extractedAt: new Date().toISOString(),
+          mappingVersion: 1,
+          slPagesExtracted: 1,
+          approvedPagesExtracted: 1,
+          specParamCount: 0,
+          dimensionCalloutCount: 0,
+          floorChartCount: 0,
+          digitalAnnotationCount: 0,
+        },
+      },
+      slDiscovery: [makeDiscovery(1, 'LAYOUT_B_SHEET', 'B-1', ['FL1'])],
+      approvedDiscovery: [makeDiscovery(1, 'LAYOUT_B_SHEET', 'B-1', ['FL1'])],
+      slSheets: [makeSheet(1, 'SL_B1.dxf')],
+      approvedSheets: [makeSheet(1, 'APP_B1.dxf')],
+    });
+
+    assert.equal(result.cadSignals.dimensionOverrides.length, 2);
+    assert.ok(
+      result.cadSignals.dimensionOverrides.every((o) => o.dimCode === 'PH'),
+      'Unchanged TRAVEL baseline override must be suppressed on both SL and Approved'
+    );
+    const ovrFindings = result.findings.filter((f) => f.parameterKey === 'dwg_dimension_override');
+    assert.equal(ovrFindings.length, 2);
+  });
 });

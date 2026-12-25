@@ -402,4 +402,134 @@ describe('GH-1 Centralized Versioned GAD Rule Pack', () => {
     const { stdout } = await execFileAsync(pythonExe, ['-c', script], { windowsHide: true });
     assert.equal(JSON.parse(stdout.trim()).ok, true);
   });
+
+  it('classifies top_height_ht (HT) differences as LOCAL_CONSTRUCTION_ONLY without blocking MS2', () => {
+    const tsPack = getRulePack();
+    assert.equal(tsPack.supplyLineImpactKeySet.has('top_height_ht'), false);
+    assert.equal(tsPack.localConstructionOnlyKeySet.has('top_height_ht'), true);
+
+    const mapping: GadProjectMapping = {
+      version: 1,
+      locked: true,
+      generatedAt: '2026-12-25T00:00:00.000Z',
+      lockedAt: '2026-12-25T00:01:00.000Z',
+      elevators: [
+        {
+          elevatorId: 'FL1',
+          inSl: true,
+          inApproved: true,
+          status: 'MATCHED',
+          similarToElevatorId: null,
+          notes: '',
+        },
+      ],
+      sheetPairs: [
+        {
+          pairId: 'pair-i1',
+          pairKind: 'EXACT_MATCH',
+          sheetCategory: 'I_SHEET',
+          label: 'I-1',
+          slPageNumbers: [1],
+          approvedPageNumbers: [1],
+          coveredElevators: ['FL1'],
+          resolutionStatus: 'CONFIRMED',
+          notes: '',
+        },
+      ],
+    };
+
+    const extraction: GadProjectExtractionData = {
+      version: 1,
+      mappingVersion: 1,
+      extractedAt: '2026-12-25T00:02:00.000Z',
+      slPages: [
+        {
+          slot: 'slPdf',
+          pageNumber: 1,
+          sheetCategory: 'I_SHEET',
+          sheetCode: 'I-1',
+          extractionMethod: 'NATIVE_TEXT',
+          specParams: [],
+          dimensionCallouts: [
+            {
+              parameterName: 'Top Height (HT)',
+              canonicalKey: 'top_height_ht',
+              component: 'Machine Room / Top Datum',
+              elevatorScope: ['FL1'],
+              rawValue: '2300 HT',
+              numericValue: 2300,
+              unit: 'mm',
+              sourcePage: 1,
+              sourceRegion: 'DIMENSION_CALLOUT',
+              extractionMethod: 'NATIVE_TEXT',
+              confidence: 1,
+              verificationStatus: 'VERIFIED',
+            },
+          ],
+          floorCharts: [],
+          digitalAnnotations: [],
+          warnings: [],
+        },
+      ],
+      approvedPages: [
+        {
+          slot: 'approvedPdf',
+          pageNumber: 1,
+          sheetCategory: 'I_SHEET',
+          sheetCode: 'I-1',
+          extractionMethod: 'NATIVE_TEXT',
+          specParams: [],
+          dimensionCallouts: [
+            {
+              parameterName: 'Top Height (HT)',
+              canonicalKey: 'top_height_ht',
+              component: 'Machine Room / Top Datum',
+              elevatorScope: ['FL1'],
+              rawValue: '2200 HT',
+              numericValue: 2200,
+              unit: 'mm',
+              sourcePage: 1,
+              sourceRegion: 'DIMENSION_CALLOUT',
+              extractionMethod: 'NATIVE_TEXT',
+              confidence: 1,
+              verificationStatus: 'VERIFIED',
+            },
+          ],
+          floorCharts: [],
+          digitalAnnotations: [],
+          warnings: [],
+        },
+      ],
+      summary: {
+        extractedAt: '2026-12-25T00:02:00.000Z',
+        mappingVersion: 1,
+        slPagesExtracted: 1,
+        approvedPagesExtracted: 1,
+        specParamCount: 0,
+        dimensionCalloutCount: 2,
+        floorChartCount: 0,
+        digitalAnnotationCount: 0,
+      },
+    };
+
+    const results = runDeterministicComparison({
+      mapping,
+      extraction,
+      redlines: null,
+      slDiscovery: [],
+      approvedDiscovery: [],
+    });
+
+    assert.equal(results.ms2Verdict, 'CLEAR_WITH_LOCAL_NOTES');
+    assert.equal(results.findingCounts.supplyLineImpact, 0);
+    assert.equal(results.findingCounts.requiresReview, 0);
+    assert.equal(results.findingCounts.localConstructionOnly, 1);
+    const htFinding = results.findings.find((f) => f.parameterKey === 'top_height_ht');
+    assert.ok(htFinding);
+    assert.equal(htFinding.classification, 'LOCAL_CONSTRUCTION_ONLY');
+    const fl1Summary = results.actionSummary?.elevators.find((e) => e.elevatorId === 'FL1');
+    assert.ok(fl1Summary);
+    assert.equal(fl1Summary.counts.slChanges, 0);
+    assert.equal(fl1Summary.counts.localNotes, 1);
+  });
 });

@@ -115,6 +115,9 @@ export const ActionSummaryView: React.FC<ActionSummaryViewProps> = ({
   const [includeLocalNotes, setIncludeLocalNotes] = useState<boolean>(false);
   const [groupIdenticalLifts, setGroupIdenticalLifts] = useState<boolean>(false);
   const [selectedElevator, setSelectedElevator] = useState<string>('ALL');
+  const [expandedVerificationGroups, setExpandedVerificationGroups] = useState<
+    Record<string, boolean>
+  >({});
 
   useEffect(() => {
     if (
@@ -290,171 +293,240 @@ export const ActionSummaryView: React.FC<ActionSummaryViewProps> = ({
     }
   };
 
-  const renderItemList = (items: GadActionSummaryItem[], isGroupedCard: boolean) => {
+  const renderItemList = (
+    items: GadActionSummaryItem[],
+    isGroupedCard: boolean,
+    scopeKey: string
+  ) => {
     return SUBSECTION_META.map((sub) => {
       const subItems = items.filter((item) => item.bucket === sub.bucket);
       if (subItems.length === 0) return null;
 
+      const isCollapsibleVerification = sub.bucket === 'NEEDS_VERIFICATION';
+      const isExpanded = !isCollapsibleVerification || Boolean(expandedVerificationGroups[scopeKey]);
+
       return (
         <div key={sub.bucket} style={localStyles.subsectionBlock}>
-          <div style={localStyles.subsectionHeader}>
-            <span
-              style={{
-                ...localStyles.accentDot,
-                backgroundColor: sub.dotColor,
-              }}
-            />
-            <span
-              style={{
-                ...localStyles.subsectionHeadingPill,
-                backgroundColor: sub.pillBg,
-                borderColor: sub.pillBorder,
-                color: sub.pillColor,
-              }}
-            >
-              {sub.heading} ({subItems.length})
-            </span>
-          </div>
+          {isCollapsibleVerification ? (
+            <div style={localStyles.collapsedVerifyRow}>
+              <div style={localStyles.collapsedVerifyLeft}>
+                <span
+                  style={{
+                    ...localStyles.accentDot,
+                    backgroundColor: sub.dotColor,
+                  }}
+                />
+                <span style={localStyles.collapsedVerifyText}>
+                  <strong>
+                    {subItems.length}{' '}
+                    {subItems.length === 1 ? 'item needs' : 'items need'} engineer verification
+                  </strong>
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  setExpandedVerificationGroups((prev) => ({
+                    ...prev,
+                    [scopeKey]: !prev[scopeKey],
+                  }))
+                }
+                style={localStyles.toggleDetailsBtn}
+              >
+                {isExpanded ? 'Hide details' : 'Show details'}
+              </button>
+            </div>
+          ) : (
+            <div style={localStyles.subsectionHeader}>
+              <span
+                style={{
+                  ...localStyles.accentDot,
+                  backgroundColor: sub.dotColor,
+                }}
+              />
+              <span
+                style={{
+                  ...localStyles.subsectionHeadingPill,
+                  backgroundColor: sub.pillBg,
+                  borderColor: sub.pillBorder,
+                  color: sub.pillColor,
+                }}
+              >
+                {sub.heading} ({subItems.length})
+              </span>
+            </div>
+          )}
 
-          <ol style={localStyles.sentenceList}>
-            {subItems.map((item) => {
-              const hasProof = item.slPageNumber !== null || item.approvedPageNumber !== null;
-              const isEditing = editingItemId === item.itemId;
-              const isSaving = savingItemId === item.itemId;
+          {isExpanded && (
+            <ol style={localStyles.sentenceList}>
+              {subItems.map((item) => {
+                const hasProof = item.slPageNumber !== null || item.approvedPageNumber !== null;
+                const isEditing = editingItemId === item.itemId;
+                const isSaving = savingItemId === item.itemId;
+                const sheetBadge = item.approvedSheetCode ?? item.slSheetCode;
+                const hasValuePair = Boolean(item.slValue || item.approvedValue);
+                const appChipStyle =
+                  item.bucket === 'SL_CHANGE'
+                    ? localStyles.diffChipSl
+                    : item.bucket === 'LOCAL_NOTE'
+                      ? localStyles.diffChipLocal
+                      : item.bucket === 'NEEDS_VERIFICATION'
+                        ? localStyles.diffChipVerify
+                        : localStyles.diffChipNeutral;
 
-              return (
-                <li key={item.itemId} style={localStyles.sentenceListItem}>
-                  <div style={localStyles.sentenceRow}>
-                    <span style={localStyles.sentenceText}>{item.sentence}</span>
+                return (
+                  <li key={item.itemId} style={localStyles.sentenceListItem}>
+                    <div style={localStyles.sentenceRow}>
+                      <div style={localStyles.itemContentCol}>
+                        <div style={localStyles.itemHeaderLine}>
+                          <strong style={localStyles.itemParamLabel}>{item.parameterLabel}</strong>
+                          {sheetBadge && (
+                            <span style={localStyles.sheetTagBadge}>{sheetBadge}</span>
+                          )}
+                        </div>
+                        {hasValuePair && (
+                          <div style={localStyles.diffChipsRow}>
+                            <span style={localStyles.diffChipNeutral}>
+                              SL: {item.slValue ?? '—'}
+                            </span>
+                            <span style={localStyles.diffArrow}>→</span>
+                            <span style={appChipStyle}>
+                              Approved: {item.approvedValue ?? '—'}
+                            </span>
+                          </div>
+                        )}
+                        <span style={localStyles.sentenceTextSecondary}>{item.sentence}</span>
+                      </div>
 
-                    <div style={localStyles.itemActions}>
-                      {hasProof && (
-                        <button
-                          type="button"
-                          onClick={() => handleOpenProof(item)}
-                          style={localStyles.proofBtn}
-                        >
-                          View Proof
-                        </button>
-                      )}
-                      {item.linkedRowId !== null && (
-                        <button
-                          type="button"
-                          onClick={() => openInlineEditor(item)}
-                          style={{
-                            ...localStyles.verifyBtn,
-                            ...(isEditing ? localStyles.verifyBtnActive : {}),
-                          }}
-                        >
-                          {isEditing ? 'Close' : 'Verify / Edit'}
-                        </button>
-                      )}
-                    </div>
-                  </div>
-
-                  {isEditing && item.linkedRowId !== null && (
-                    <div style={localStyles.inlineEditor}>
-                      <div style={localStyles.editorTitle}>
-                        Inline Verification &amp; OCR Correction —{' '}
-                        <strong>
-                          {item.elevatorId} · {item.parameterLabel}
-                        </strong>
-                        {isGroupedCard && (
-                          <span style={localStyles.groupedEditHint}>
-                            {' '}
-                            (Applies to primary row {item.elevatorId})
-                          </span>
+                      <div style={localStyles.itemActions}>
+                        {hasProof && (
+                          <button
+                            type="button"
+                            onClick={() => handleOpenProof(item)}
+                            style={localStyles.proofBtn}
+                          >
+                            View Proof
+                          </button>
+                        )}
+                        {item.linkedRowId !== null && (
+                          <button
+                            type="button"
+                            onClick={() => openInlineEditor(item)}
+                            style={{
+                              ...localStyles.verifyBtn,
+                              ...(isEditing ? localStyles.verifyBtnActive : {}),
+                            }}
+                          >
+                            {isEditing ? 'Close' : 'Verify / Edit'}
+                          </button>
                         )}
                       </div>
-
-                      {verifyError && (
-                        <div style={baseStyles.exportErrorBox} role="alert">
-                          <span>{verifyError}</span>
-                        </div>
-                      )}
-
-                      <div style={localStyles.editorInputsRow}>
-                        <label style={localStyles.inputGroup}>
-                          <span style={localStyles.inputLabel}>
-                            Corrected SL Value (optional)
-                          </span>
-                          <input
-                            type="text"
-                            value={draftSlVal}
-                            onChange={(e) => setDraftSlVal(e.target.value)}
-                            style={localStyles.textInput}
-                            placeholder={item.slValue ?? 'Enter corrected SL value'}
-                          />
-                        </label>
-                        <label style={localStyles.inputGroup}>
-                          <span style={localStyles.inputLabel}>
-                            Corrected Approved Value (optional)
-                          </span>
-                          <input
-                            type="text"
-                            value={draftAppVal}
-                            onChange={(e) => setDraftAppVal(e.target.value)}
-                            style={localStyles.textInput}
-                            placeholder={item.approvedValue ?? 'Enter corrected Approved value'}
-                          />
-                        </label>
-                        <label style={{ ...localStyles.inputGroup, flex: '2 1 220px' }}>
-                          <span style={localStyles.inputLabel}>Engineer Note</span>
-                          <input
-                            type="text"
-                            value={draftComment}
-                            onChange={(e) => setDraftComment(e.target.value)}
-                            style={localStyles.textInput}
-                            placeholder="e.g., Confirmed on hi-res sheet crop"
-                          />
-                        </label>
-                      </div>
-
-                      <div style={localStyles.editorActionsRow}>
-                        <button
-                          type="button"
-                          disabled={isSaving}
-                          onClick={() =>
-                            void handleSaveVerification(item, 'CONFIRMED_MATCH_OCR_CORRECTED')
-                          }
-                          style={localStyles.confirmMatchBtn}
-                        >
-                          {isSaving ? 'Saving...' : 'Confirm Match (OCR Corrected)'}
-                        </button>
-                        <button
-                          type="button"
-                          disabled={isSaving}
-                          onClick={() => void handleSaveVerification(item, 'CONFIRMED_SL_IMPACT')}
-                          style={localStyles.confirmSlBtn}
-                        >
-                          Confirm SL Impact
-                        </button>
-                        <button
-                          type="button"
-                          disabled={isSaving}
-                          onClick={() => void handleSaveVerification(item, 'CONFIRMED_LOCAL_ONLY')}
-                          style={localStyles.confirmLocalBtn}
-                        >
-                          Confirm Local Only
-                        </button>
-                        <button
-                          type="button"
-                          disabled={isSaving}
-                          onClick={() => {
-                            setEditingItemId(null);
-                            setVerifyError(null);
-                          }}
-                          style={localStyles.cancelBtn}
-                        >
-                          Cancel
-                        </button>
-                      </div>
                     </div>
-                  )}
-                </li>
-              );
-            })}
-          </ol>
+
+                    {isEditing && item.linkedRowId !== null && (
+                      <div style={localStyles.inlineEditor}>
+                        <div style={localStyles.editorTitle}>
+                          Inline Verification &amp; OCR Correction —{' '}
+                          <strong>
+                            {item.elevatorId} · {item.parameterLabel}
+                          </strong>
+                          {isGroupedCard && (
+                            <span style={localStyles.groupedEditHint}>
+                              {' '}
+                              (Applies to primary row {item.elevatorId})
+                            </span>
+                          )}
+                        </div>
+
+                        {verifyError && (
+                          <div style={baseStyles.exportErrorBox} role="alert">
+                            <span>{verifyError}</span>
+                          </div>
+                        )}
+
+                        <div style={localStyles.editorInputsRow}>
+                          <label style={localStyles.inputGroup}>
+                            <span style={localStyles.inputLabel}>
+                              Corrected SL Value (optional)
+                            </span>
+                            <input
+                              type="text"
+                              value={draftSlVal}
+                              onChange={(e) => setDraftSlVal(e.target.value)}
+                              style={localStyles.textInput}
+                              placeholder={item.slValue ?? 'Enter corrected SL value'}
+                            />
+                          </label>
+                          <label style={localStyles.inputGroup}>
+                            <span style={localStyles.inputLabel}>
+                              Corrected Approved Value (optional)
+                            </span>
+                            <input
+                              type="text"
+                              value={draftAppVal}
+                              onChange={(e) => setDraftAppVal(e.target.value)}
+                              style={localStyles.textInput}
+                              placeholder={item.approvedValue ?? 'Enter corrected Approved value'}
+                            />
+                          </label>
+                          <label style={{ ...localStyles.inputGroup, flex: '2 1 220px' }}>
+                            <span style={localStyles.inputLabel}>Engineer Note</span>
+                            <input
+                              type="text"
+                              value={draftComment}
+                              onChange={(e) => setDraftComment(e.target.value)}
+                              style={localStyles.textInput}
+                              placeholder="e.g., Confirmed on hi-res sheet crop"
+                            />
+                          </label>
+                        </div>
+
+                        <div style={localStyles.editorActionsRow}>
+                          <button
+                            type="button"
+                            disabled={isSaving}
+                            onClick={() =>
+                              void handleSaveVerification(item, 'CONFIRMED_MATCH_OCR_CORRECTED')
+                            }
+                            style={localStyles.confirmMatchBtn}
+                          >
+                            {isSaving ? 'Saving...' : 'Confirm Match (OCR Corrected)'}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isSaving}
+                            onClick={() => void handleSaveVerification(item, 'CONFIRMED_SL_IMPACT')}
+                            style={localStyles.confirmSlBtn}
+                          >
+                            Confirm SL Impact
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isSaving}
+                            onClick={() => void handleSaveVerification(item, 'CONFIRMED_LOCAL_ONLY')}
+                            style={localStyles.confirmLocalBtn}
+                          >
+                            Confirm Local Only
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isSaving}
+                            onClick={() => {
+                              setEditingItemId(null);
+                              setVerifyError(null);
+                            }}
+                            style={localStyles.cancelBtn}
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </li>
+                );
+              })}
+            </ol>
+          )}
         </div>
       );
     });
@@ -519,6 +591,11 @@ export const ActionSummaryView: React.FC<ActionSummaryViewProps> = ({
         </div>
 
         <div style={localStyles.rightControls}>
+          {hiddenVerifyNotice && (
+            <span style={localStyles.headerStatusPill} role="status">
+              {actionSummary.totals.needsVerification} pending verification
+            </span>
+          )}
           <select
             aria-label="Filter Action Summary by Elevator"
             value={selectedElevator}
@@ -561,12 +638,6 @@ export const ActionSummaryView: React.FC<ActionSummaryViewProps> = ({
       {visibleGroups.length === 0 && visibleProjectWideItems.length === 0 ? (
         <div style={baseStyles.emptyState}>
           <div>No Supply-Line changes or missing values remain under the active filters.</div>
-          {hiddenVerifyNotice && (
-            <div style={localStyles.hiddenVerifyHint}>
-              Note: {hiddenVerifyNotice} — check &ldquo;Include Needs Verification&rdquo; above to
-              inspect and resolve them.
-            </div>
-          )}
         </div>
       ) : (
         <div style={localStyles.cardsList}>
@@ -606,7 +677,7 @@ export const ActionSummaryView: React.FC<ActionSummaryViewProps> = ({
                 </div>
               </div>
 
-              {renderItemList(group.items, group.elevatorIds.length > 1)}
+              {renderItemList(group.items, group.elevatorIds.length > 1, group.groupKey)}
             </article>
           ))}
 
@@ -618,7 +689,7 @@ export const ActionSummaryView: React.FC<ActionSummaryViewProps> = ({
                   <span style={baseStyles.layerBadge}>Unmatched Sheets &amp; Fleet Notes</span>
                 </div>
               </div>
-              {renderItemList(visibleProjectWideItems, false)}
+              {renderItemList(visibleProjectWideItems, false, 'PROJECT_WIDE')}
             </article>
           )}
         </div>
@@ -827,6 +898,124 @@ const localStyles: Record<string, React.CSSProperties> = {
   sentenceText: {
     flex: '1 1 380px',
     color: '#1E293B',
+  },
+  headerStatusPill: {
+    fontSize: '11.5px',
+    fontWeight: 700,
+    padding: '4px 10px',
+    borderRadius: '999px',
+    backgroundColor: '#FFFBEB',
+    border: '1px solid #FDE68A',
+    color: '#B45309',
+    whiteSpace: 'nowrap',
+  },
+  collapsedVerifyRow: {
+    display: 'flex',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    gap: '10px',
+    padding: '8px 12px',
+    borderRadius: '8px',
+    backgroundColor: '#FFFBEB',
+    border: '1px solid #FDE68A',
+  },
+  collapsedVerifyLeft: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: '8px',
+  },
+  collapsedVerifyText: {
+    fontSize: '12.5px',
+    color: '#92400E',
+  },
+  toggleDetailsBtn: {
+    padding: '4px 10px',
+    borderRadius: '6px',
+    border: '1px solid #F59E0B',
+    backgroundColor: '#FFFFFF',
+    color: '#B45309',
+    fontSize: '12px',
+    fontWeight: 600,
+    cursor: 'pointer',
+    whiteSpace: 'nowrap',
+  },
+  itemContentCol: {
+    flex: '1 1 380px',
+    display: 'flex',
+    flexDirection: 'column',
+    gap: '4px',
+  },
+  itemHeaderLine: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: '8px',
+    flexWrap: 'wrap',
+  },
+  itemParamLabel: {
+    fontSize: '13.5px',
+    fontWeight: 700,
+    color: '#0F172A',
+  },
+  sheetTagBadge: {
+    fontSize: '11px',
+    fontWeight: 700,
+    padding: '1px 7px',
+    borderRadius: '999px',
+    backgroundColor: '#F1F5F9',
+    border: '1px solid #CBD5E1',
+    color: '#475569',
+  },
+  diffChipsRow: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: '6px',
+    flexWrap: 'wrap',
+  },
+  diffArrow: {
+    fontSize: '12px',
+    fontWeight: 700,
+    color: '#64748B',
+  },
+  diffChipNeutral: {
+    fontSize: '12px',
+    fontWeight: 600,
+    padding: '2px 8px',
+    borderRadius: '6px',
+    backgroundColor: '#F8FAFC',
+    border: '1px solid #CBD5E1',
+    color: '#334155',
+  },
+  diffChipSl: {
+    fontSize: '12px',
+    fontWeight: 700,
+    padding: '2px 8px',
+    borderRadius: '6px',
+    backgroundColor: '#FEF2F2',
+    border: '1px solid #FECACA',
+    color: '#B91C1C',
+  },
+  diffChipLocal: {
+    fontSize: '12px',
+    fontWeight: 700,
+    padding: '2px 8px',
+    borderRadius: '6px',
+    backgroundColor: '#EFF6FF',
+    border: '1px solid #BFDBFE',
+    color: '#1E40AF',
+  },
+  diffChipVerify: {
+    fontSize: '12px',
+    fontWeight: 700,
+    padding: '2px 8px',
+    borderRadius: '6px',
+    backgroundColor: '#FFFBEB',
+    border: '1px solid #FDE68A',
+    color: '#B45309',
+  },
+  sentenceTextSecondary: {
+    fontSize: '12px',
+    color: '#64748B',
+    lineHeight: 1.4,
   },
   itemActions: {
     display: 'flex',

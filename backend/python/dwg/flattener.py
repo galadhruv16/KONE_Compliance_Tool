@@ -35,6 +35,38 @@ RASTER_ENTITY_TYPES = {
 
 TITLE_BLOCK_CUES = ("kone", "drawing title", "drg no")
 
+_REVCLOUD_LAYER_INCLUDE_RE = re.compile(
+    r"rev|cloud|markup|comment|redline|chg|change", re.IGNORECASE
+)
+_REVCLOUD_LAYER_EXCLUDE_RE = re.compile(
+    r"guiderail|guide.?rail|hatch|border|title|dim|shaft|wall|slab|bracket|cwt",
+    re.IGNORECASE,
+)
+
+
+def _is_revcloud_lwpolyline(raw_points: Sequence[Sequence[float]], layer: str) -> bool:
+    """Distinguish true AutoCAD REVCLOUD polylines from mechanical/structural bulged geometry."""
+    signed_bulges = [
+        float(point[4])
+        for point in raw_points
+        if len(point) > 4 and abs(float(point[4])) > 0.15
+    ]
+    if len(signed_bulges) < 6:
+        return False
+    layer_str = str(layer or "")
+    if _REVCLOUD_LAYER_INCLUDE_RE.search(layer_str):
+        return True
+    if _REVCLOUD_LAYER_EXCLUDE_RE.search(layer_str):
+        return False
+    if len(signed_bulges) < 8:
+        return False
+    total_pts = max(1, len(raw_points))
+    if (len(signed_bulges) / total_pts) < 0.70:
+        return False
+    pos_count = sum(1 for b in signed_bulges if b > 0)
+    neg_count = len(signed_bulges) - pos_count
+    return (max(pos_count, neg_count) / len(signed_bulges)) >= 0.80
+
 
 @dataclass
 class DwgTextAtom:
@@ -1543,12 +1575,7 @@ def flatten_dxf_sheet(
                         any_emitted = True
                 if not any_emitted and segment_pairs:
                     off_sheet_entity_count += 1
-                bulges = [
-                    abs(float(point[4]))
-                    for point in raw_points
-                    if len(point) > 4 and abs(float(point[4])) > 0.15
-                ]
-                if len(bulges) >= 6 and transformed:
+                if _is_revcloud_lwpolyline(raw_points, layer) and transformed:
                     xs = [point[0] for point in transformed]
                     ys = [point[1] for point in transformed]
                     min_x, max_x = min(xs), max(xs)
@@ -2364,12 +2391,7 @@ def build_world_model_cache(
                 if is_closed and len(transformed) >= 2 and (len(transformed) == 2 or transformed[0] != transformed[-1]):
                     p0, p1 = transformed[-1], transformed[0]
                     lines.append(_CachedWorldLine(p0[0], p0[1], p1[0], p1[1], layer))
-                bulges = [
-                    abs(float(point[4]))
-                    for point in raw_points
-                    if len(point) > 4 and abs(float(point[4])) > 0.15
-                ]
-                if len(bulges) >= 6:
+                if _is_revcloud_lwpolyline(raw_points, layer):
                     xs = [pt[0] for pt in transformed]
                     ys = [pt[1] for pt in transformed]
                     revclouds.append(
@@ -3279,12 +3301,7 @@ def flatten_dxf_doc_layout(
                         any_emitted = True
                 if not any_emitted and seg_pairs:
                     off_sheet_entity_count += 1
-                bulges = [
-                    abs(float(point[4]))
-                    for point in raw_points
-                    if len(point) > 4 and abs(float(point[4])) > 0.15
-                ]
-                if len(bulges) >= 6:
+                if _is_revcloud_lwpolyline(raw_points, layer):
                     xs = [pt[0] for pt in transformed]
                     ys = [pt[1] for pt in transformed]
                     min_x, max_x, min_y, max_y = min(xs), max(xs), min(ys), max(ys)

@@ -103,6 +103,8 @@ export const GadMs2DashboardPanel: React.FC<GadMs2DashboardPanelProps> = ({
   const [proofViewer, setProofViewer] = useState<ProofViewerRequest | null>(null);
   const [emailModalOptions, setEmailModalOptions] =
     useState<ActionSummaryFilterOptions | null>(null);
+  const [expandedFindingGroups, setExpandedFindingGroups] = useState<Record<string, boolean>>({});
+  const [expandedRevCloudSheets, setExpandedRevCloudSheets] = useState<Record<string, boolean>>({});
 
   const floorDiffMatrices = results.floorDiffMatrices;
 
@@ -113,6 +115,8 @@ export const GadMs2DashboardPanel: React.FC<GadMs2DashboardPanelProps> = ({
     setExportError(null);
     setProofViewer(null);
     setEmailModalOptions(null);
+    setExpandedFindingGroups({});
+    setExpandedRevCloudSheets({});
   }, [project.projectId, results.version]);
 
   useEffect(() => {
@@ -259,6 +263,69 @@ export const GadMs2DashboardPanel: React.FC<GadMs2DashboardPanelProps> = ({
       return true;
     });
   }, [results.findings, classFilter, layerFilter, elevatorFilter, signOffFilter]);
+
+  const groupedFindings = useMemo(() => {
+    const groups: Array<{
+      groupKey: string;
+      collapsible: boolean;
+      label: string;
+      items: GadComparisonFinding[];
+    }> = [];
+    const reviewBuckets = new Map<string, GadComparisonFinding[]>();
+
+    for (const f of filteredFindings) {
+      if (effectiveClassOf(f) === 'REQUIRES_ENGINEERING_REVIEW') {
+        const sheetLabel =
+          f.sheetCode ??
+          (f.approvedPageNumber !== null
+            ? `p.${f.approvedPageNumber}`
+            : f.slPageNumber !== null
+              ? `p.${f.slPageNumber}`
+              : 'sheet');
+        const key = `review::${f.parameterKey ?? 'other'}::${sheetLabel}`;
+        const list = reviewBuckets.get(key) ?? [];
+        list.push(f);
+        reviewBuckets.set(key, list);
+      } else {
+        groups.push({
+          groupKey: f.findingId,
+          collapsible: false,
+          label: f.title,
+          items: [f],
+        });
+      }
+    }
+
+    for (const [key, list] of reviewBuckets.entries()) {
+      if (list.length > 3) {
+        const sample = list[0]!;
+        const sheetLabel =
+          sample.sheetCode ??
+          (sample.approvedPageNumber !== null
+            ? `p.${sample.approvedPageNumber}`
+            : sample.slPageNumber !== null
+              ? `p.${sample.slPageNumber}`
+              : 'sheet');
+        groups.push({
+          groupKey: key,
+          collapsible: true,
+          label: `${list.length} items need engineering review — ${sample.parameterKey ?? sample.title} (${sheetLabel})`,
+          items: list,
+        });
+      } else {
+        for (const f of list) {
+          groups.push({
+            groupKey: f.findingId,
+            collapsible: false,
+            label: f.title,
+            items: [f],
+          });
+        }
+      }
+    }
+
+    return groups;
+  }, [filteredFindings]);
 
   const signedOffCount = useMemo(
     () => results.findings.filter((f) => Boolean(f.signOff)).length,
@@ -604,67 +671,111 @@ export const GadMs2DashboardPanel: React.FC<GadMs2DashboardPanelProps> = ({
                     </tr>
                   </thead>
                   <tbody>
-                    {cadSignals.revClouds.map((rc) => {
-                      const slPage =
-                        rc.slot === 'sl'
-                          ? rc.pageNumber
-                          : pairedSheetLookup.appToSl.get(rc.pageNumber) ?? null;
-                      const appPage =
-                        rc.slot === 'approved'
-                          ? rc.pageNumber
-                          : pairedSheetLookup.slToApp.get(rc.pageNumber) ?? null;
-                      const canOverlay = Boolean(getOverlayUrl && slPage !== null && appPage !== null);
-                      return (
-                        <tr key={rc.signalId}>
-                          <td style={styles.td}>
-                            {rc.slot === 'sl' ? 'SL' : 'Approved'} {rc.sheetCode ?? ''} p.{rc.pageNumber}
-                          </td>
-                          <td style={styles.td}>
-                            <span style={styles.similarBadge}>{rc.locationLabel}</span>
-                          </td>
-                          <td style={styles.td}>
-                            {rc.enclosedTexts.length > 0 ? rc.enclosedTexts.join(' · ') : '—'}
-                          </td>
-                          <td style={styles.td}>{rc.layer}</td>
-                          <td style={styles.td}>
-                            <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
-                              <button
-                                type="button"
-                                style={styles.compareZoomBtn}
-                                onClick={() =>
-                                  openCadProof(
-                                    `REVCLOUD — ${rc.sheetCode ?? `p.${rc.pageNumber}`}`,
-                                    `${rc.slot === 'sl' ? 'SL' : 'Approved'} p.${rc.pageNumber} · ${rc.locationLabel}`,
-                                    slPage,
-                                    appPage,
-                                    rc.slot === 'sl' ? 'left' : 'right'
-                                  )
-                                }
-                              >
-                                View Proof
-                              </button>
-                              {canOverlay && (
+                    {(() => {
+                      const buckets = new Map<string, typeof cadSignals.revClouds>();
+                      for (const rc of cadSignals.revClouds) {
+                        const key = `${rc.slot}:${rc.sheetCode ?? `p.${rc.pageNumber}`}`;
+                        const list = buckets.get(key) ?? [];
+                        list.push(rc);
+                        buckets.set(key, list);
+                      }
+                      const rowsOut: React.ReactNode[] = [];
+                      for (const [key, list] of buckets.entries()) {
+                        const isCollapsed = list.length > 3 && !expandedRevCloudSheets[key];
+                        if (list.length > 3) {
+                          const sample = list[0]!;
+                          rowsOut.push(
+                            <tr key={`grp-${key}`} style={{ backgroundColor: '#FFFBEB' }}>
+                              <td style={{ ...styles.td, fontWeight: 700 }} colSpan={4}>
+                                {sample.slot === 'sl' ? 'SL' : 'Approved'}{' '}
+                                {sample.sheetCode ?? `p.${sample.pageNumber}`} — {list.length}{' '}
+                                revision clouds grouped for review
+                              </td>
+                              <td style={styles.td}>
                                 <button
                                   type="button"
                                   style={styles.rerunBtn}
                                   onClick={() =>
-                                    openCadProof(
-                                      `REVCLOUD Overlay — ${rc.sheetCode ?? `p.${rc.pageNumber}`}`,
-                                      `SL p.${slPage} vs Approved p.${appPage}`,
-                                      slPage,
-                                      appPage,
-                                      'overlay'
-                                    )
+                                    setExpandedRevCloudSheets((prev) => ({
+                                      ...prev,
+                                      [key]: !prev[key],
+                                    }))
                                   }
                                 >
-                                  Overlay
+                                  {isCollapsed ? 'Show details' : 'Hide details'}
                                 </button>
-                              )}
-                            </div>
-                          </td>
-                        </tr>
-                      );
-                    })}
+                              </td>
+                            </tr>
+                          );
+                        }
+                        if (isCollapsed) continue;
+                        for (const rc of list) {
+                          const slPage =
+                            rc.slot === 'sl'
+                              ? rc.pageNumber
+                              : pairedSheetLookup.appToSl.get(rc.pageNumber) ?? null;
+                          const appPage =
+                            rc.slot === 'approved'
+                              ? rc.pageNumber
+                              : pairedSheetLookup.slToApp.get(rc.pageNumber) ?? null;
+                          const canOverlay = Boolean(
+                            getOverlayUrl && slPage !== null && appPage !== null
+                          );
+                          rowsOut.push(
+                            <tr key={rc.signalId}>
+                              <td style={styles.td}>
+                                {rc.slot === 'sl' ? 'SL' : 'Approved'} {rc.sheetCode ?? ''} p.
+                                {rc.pageNumber}
+                              </td>
+                              <td style={styles.td}>
+                                <span style={styles.similarBadge}>{rc.locationLabel}</span>
+                              </td>
+                              <td style={styles.td}>
+                                {rc.enclosedTexts.length > 0 ? rc.enclosedTexts.join(' · ') : '—'}
+                              </td>
+                              <td style={styles.td}>{rc.layer}</td>
+                              <td style={styles.td}>
+                                <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                                  <button
+                                    type="button"
+                                    style={styles.compareZoomBtn}
+                                    onClick={() =>
+                                      openCadProof(
+                                        `REVCLOUD — ${rc.sheetCode ?? `p.${rc.pageNumber}`}`,
+                                        `${rc.slot === 'sl' ? 'SL' : 'Approved'} p.${rc.pageNumber} · ${rc.locationLabel}`,
+                                        slPage,
+                                        appPage,
+                                        rc.slot === 'sl' ? 'left' : 'right'
+                                      )
+                                    }
+                                  >
+                                    View Proof
+                                  </button>
+                                  {canOverlay && (
+                                    <button
+                                      type="button"
+                                      style={styles.rerunBtn}
+                                      onClick={() =>
+                                        openCadProof(
+                                          `REVCLOUD Overlay — ${rc.sheetCode ?? `p.${rc.pageNumber}`}`,
+                                          `SL p.${slPage} vs Approved p.${appPage}`,
+                                          slPage,
+                                          appPage,
+                                          'overlay'
+                                        )
+                                      }
+                                    >
+                                      Overlay
+                                    </button>
+                                  )}
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        }
+                      }
+                      return rowsOut;
+                    })()}
                   </tbody>
                 </table>
               </div>
@@ -855,27 +966,87 @@ export const GadMs2DashboardPanel: React.FC<GadMs2DashboardPanelProps> = ({
             <div style={styles.emptyState}>No findings match the selected filters.</div>
           ) : (
             <div style={styles.cardsGrid}>
-              {filteredFindings.map((finding) => (
-                <Ms2FindingCard
-                  key={finding.findingId}
-                  projectId={project.projectId}
-                  cacheVersion={cacheVersion}
-                  finding={finding}
-                  draftDecision={draftDecisions[finding.findingId]}
-                  draftComment={draftComments[finding.findingId]}
-                  isSaving={savingFindingId === finding.findingId}
-                  onChangeDecision={(findingId, decision) =>
-                    setDraftDecisions((prev) => ({ ...prev, [findingId]: decision }))
-                  }
-                  onChangeComment={(findingId, comment) =>
-                    setDraftComments((prev) => ({ ...prev, [findingId]: comment }))
-                  }
-                  onSaveSignOff={(item) => void handleSaveSignOff(item)}
-                  onOpenProofViewer={setProofViewer}
-                  getThumbnailUrl={getThumbnailUrl}
-                  getOverlayUrl={getOverlayUrl}
-                />
-              ))}
+              {groupedFindings.map((grp) => {
+                if (!grp.collapsible) {
+                  const finding = grp.items[0]!;
+                  return (
+                    <Ms2FindingCard
+                      key={finding.findingId}
+                      projectId={project.projectId}
+                      cacheVersion={cacheVersion}
+                      finding={finding}
+                      draftDecision={draftDecisions[finding.findingId]}
+                      draftComment={draftComments[finding.findingId]}
+                      isSaving={savingFindingId === finding.findingId}
+                      onChangeDecision={(findingId, decision) =>
+                        setDraftDecisions((prev) => ({ ...prev, [findingId]: decision }))
+                      }
+                      onChangeComment={(findingId, comment) =>
+                        setDraftComments((prev) => ({ ...prev, [findingId]: comment }))
+                      }
+                      onSaveSignOff={(item) => void handleSaveSignOff(item)}
+                      onOpenProofViewer={setProofViewer}
+                      getThumbnailUrl={getThumbnailUrl}
+                      getOverlayUrl={getOverlayUrl}
+                    />
+                  );
+                }
+                const isExpanded = Boolean(expandedFindingGroups[grp.groupKey]);
+                return (
+                  <div key={grp.groupKey} style={styles.matrixWrapper}>
+                    <div
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        gap: '10px',
+                        padding: '10px 14px',
+                        backgroundColor: '#FFFBEB',
+                        borderBottom: isExpanded ? '1px solid #FDE68A' : 'none',
+                      }}
+                    >
+                      <strong style={{ fontSize: '13px', color: '#92400E' }}>{grp.label}</strong>
+                      <button
+                        type="button"
+                        style={styles.rerunBtn}
+                        onClick={() =>
+                          setExpandedFindingGroups((prev) => ({
+                            ...prev,
+                            [grp.groupKey]: !prev[grp.groupKey],
+                          }))
+                        }
+                      >
+                        {isExpanded ? 'Hide details' : 'Show details'}
+                      </button>
+                    </div>
+                    {isExpanded && (
+                      <div style={{ ...styles.cardsGrid, padding: '12px' }}>
+                        {grp.items.map((finding) => (
+                          <Ms2FindingCard
+                            key={finding.findingId}
+                            projectId={project.projectId}
+                            cacheVersion={cacheVersion}
+                            finding={finding}
+                            draftDecision={draftDecisions[finding.findingId]}
+                            draftComment={draftComments[finding.findingId]}
+                            isSaving={savingFindingId === finding.findingId}
+                            onChangeDecision={(findingId, decision) =>
+                              setDraftDecisions((prev) => ({ ...prev, [findingId]: decision }))
+                            }
+                            onChangeComment={(findingId, comment) =>
+                              setDraftComments((prev) => ({ ...prev, [findingId]: comment }))
+                            }
+                            onSaveSignOff={(item) => void handleSaveSignOff(item)}
+                            onOpenProofViewer={setProofViewer}
+                            getThumbnailUrl={getThumbnailUrl}
+                            getOverlayUrl={getOverlayUrl}
+                          />
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
             </div>
           )}
         </div>

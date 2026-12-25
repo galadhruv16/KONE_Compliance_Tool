@@ -11,6 +11,7 @@ import {
   GadProjectActionSummary,
   GadProjectComparisonResult,
 } from '../../../types/gad.js';
+import { classifySpecKeyMs2 } from './ms2Classifier.js';
 
 function cleanVal(val: string | null | undefined): string | null {
   const trimmed = val?.trim();
@@ -132,7 +133,10 @@ function buildTableRowActionItem(
   } else if (row.status === 'MISMATCH') {
     if (
       row.override?.decision === 'CONFIRMED_LOCAL_ONLY' ||
-      signOffEff === 'LOCAL_CONSTRUCTION_ONLY'
+      signOffEff === 'LOCAL_CONSTRUCTION_ONLY' ||
+      (signOffEff === null &&
+        (linkedFinding?.classification === 'LOCAL_CONSTRUCTION_ONLY' ||
+          classifySpecKeyMs2(row.parameterKey) === 'LOCAL_CONSTRUCTION_ONLY'))
     ) {
       bucket = 'LOCAL_NOTE';
       const notePart = combinedComment ? ` (${combinedComment})` : '';

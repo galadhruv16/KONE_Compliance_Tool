@@ -621,22 +621,48 @@ def _extract_dwg_drawing_and_sheet_code(
     sheet_code: Optional[str] = None
     from_tb = False
 
-    m_long = _KONE_LONG_DRG_RE.search(tb_joined) or _KONE_LONG_DRG_RE.search(all_joined)
+    # 1. Prefer the drawing number explicitly paired with the "Drg no" / "Drawing no" slot
+    # over earlier reference-drawing tables inside the title-block quadrant (e.g. B-3 / I-1 refs on L-1/M-1/S-1).
+    for m_slot in re.finditer(
+        r"\b(?:drg\.?|drawing)\s*(?:no\.?|number)\b[^\n]*\n\s*([^\n]+)",
+        tb_joined,
+        re.IGNORECASE,
+    ):
+        slot_line = m_slot.group(1)
+        m_slot_long = _KONE_LONG_DRG_RE.search(slot_line)
+        if m_slot_long:
+            drawing_number = m_slot_long.group(1).upper().rstrip(".,;")
+            m_code = _SHEET_CODE_FROM_DRG_RE.search(drawing_number)
+            if m_code:
+                sheet_code = f"{m_code.group(1).upper()}-{m_code.group(2)}"
+                return drawing_number, sheet_code, True
+        m_slot_short = _KONE_SHORT_DRG_RE.search(slot_line)
+        if m_slot_short:
+            drawing_number = m_slot_short.group(1).upper()
+            m_code = _SHEET_CODE_FROM_DRG_RE.search(drawing_number)
+            if m_code:
+                sheet_code = f"{m_code.group(1).upper()}-{m_code.group(2)}"
+            return drawing_number, sheet_code, True
+
+    # 2. Prefer the bottom-most match in tb_joined (own Drg no sits below reference tables).
+    tb_long_matches = list(_KONE_LONG_DRG_RE.finditer(tb_joined))
+    m_long = tb_long_matches[-1] if tb_long_matches else _KONE_LONG_DRG_RE.search(all_joined)
     if m_long:
         drawing_number = m_long.group(1).upper().rstrip(".,;")
         m_code = _SHEET_CODE_FROM_DRG_RE.search(drawing_number)
         if m_code:
             sheet_code = f"{m_code.group(1).upper()}-{m_code.group(2)}"
-            from_tb = bool(_KONE_LONG_DRG_RE.search(tb_joined))
+            from_tb = bool(tb_long_matches)
             return drawing_number, sheet_code, from_tb
 
-    m_short = _KONE_SHORT_DRG_RE.search(tb_joined) or _KONE_SHORT_DRG_RE.search(all_joined)
+    tb_short_matches = list(_KONE_SHORT_DRG_RE.finditer(tb_joined))
+    m_short = tb_short_matches[-1] if tb_short_matches else _KONE_SHORT_DRG_RE.search(all_joined)
     if m_short:
         drawing_number = m_short.group(1).upper()
         m_code = _SHEET_CODE_FROM_DRG_RE.search(drawing_number)
         if m_code:
             sheet_code = f"{m_code.group(1).upper()}-{m_code.group(2)}"
-            from_tb = bool(_KONE_SHORT_DRG_RE.search(tb_joined))
+            from_tb = bool(tb_short_matches)
         return drawing_number, sheet_code, from_tb
 
     clf_drg, clf_code = extract_drawing_and_sheet_code(tb_joined, all_joined)
@@ -878,27 +904,75 @@ def _classify_dwg_sheet(
     code_letter = code_up.split("-", 1)[0] if "-" in code_up else ""
 
     if tb_lines:
-        if "general drawing" in tb_low or "general arrangement" in tb_low or "general specification" in tb_low:
+        m_explicit_title = re.search(
+            r"\bdrawing\s+title\b[^\n]*\n((?:(?!\b(?:equipment\s+number|drg\.?\s*no|drawing\s+no|fl\s+ref)\b)[^\n]+\n?){1,3})",
+            tb_low,
+            re.IGNORECASE,
+        )
+        title_probe = m_explicit_title.group(1).strip() if m_explicit_title else tb_low
+        explicit_title_cat: Optional[str] = None
+
+        if "general drawing" in title_probe or "general arrangement" in title_probe or "general specification" in title_probe:
             _add_tb("G_SHEET", 0.60, "Matched General Drawing title block")
-        if "installation layout" in tb_low or "car and shaft plan" in tb_low or "lift section view" in tb_low:
+            explicit_title_cat = "G_SHEET"
+        if "installation layout" in title_probe or "car and shaft plan" in title_probe or "lift section view" in title_probe:
             _add_tb("I_SHEET", 0.60, "Matched Installation Layout title block")
-        if "authority approval" in tb_low or "approval layout" in tb_low or "buffer compressed" in tb_low:
+            explicit_title_cat = "I_SHEET"
+        if "authority approval" in title_probe or "approval layout" in title_probe or "buffer compressed" in title_probe:
             _add_tb("LAYOUT_A_SHEET", 0.60, "Matched Authority Approval title block")
+            explicit_title_cat = "LAYOUT_A_SHEET"
         if (
-            "layout for builder" in tb_low
-            or "forces on pit" in tb_low
-            or "guide rail and bracket" in tb_low
-            or "guide rail and dividing beam" in tb_low
+            "layout for builder" in title_probe
+            or "forces on pit" in title_probe
+            or "guide rail and bracket" in title_probe
+            or "guide rail and dividing beam" in title_probe
         ):
             _add_tb("LAYOUT_B_SHEET", 0.60, "Matched Layout for Builder title block")
-        if "floor chart" in tb_low:
+            explicit_title_cat = "LAYOUT_B_SHEET"
+        if "floor chart" in title_probe:
             _add_tb("FLOOR_CHART", 0.65, "Matched Floor Chart title block")
-        if "cop drawing" in tb_low or "car operating panel" in tb_low:
+            explicit_title_cat = "FLOOR_CHART"
+        if "cop drawing" in title_probe or "car operating panel" in title_probe:
             _add_tb("COP_DRAWING", 0.60, "Matched COP Drawing title block")
-        if "car interior" in tb_low:
+            explicit_title_cat = "COP_DRAWING"
+        if "car interior" in title_probe:
             _add_tb("CAR_INTERIOR_DRAWING", 0.60, "Matched Car Interior title block")
-        if "landing drawing" in tb_low and not has_fc_table_headers:
+            explicit_title_cat = "CAR_INTERIOR_DRAWING"
+        if (
+            ("landing drawing" in title_probe or "landing signalization" in title_probe or "landing signalisation" in title_probe)
+            and not has_fc_table_headers
+        ):
             _add_tb("LANDING_DRAWING", 0.60, "Matched Landing Drawing title block")
+            explicit_title_cat = "LANDING_DRAWING"
+
+        if m_explicit_title and explicit_title_cat:
+            _add_tb(explicit_title_cat, 0.35, "Boosted explicit Drawing title slot match")
+        elif m_explicit_title and not explicit_title_cat:
+            # Fallback to broad title-block scan if the line after "Drawing title" held a non-title label.
+            if "general drawing" in tb_low or "general arrangement" in tb_low or "general specification" in tb_low:
+                _add_tb("G_SHEET", 0.60, "Matched General Drawing title block")
+            if "installation layout" in tb_low or "car and shaft plan" in tb_low or "lift section view" in tb_low:
+                _add_tb("I_SHEET", 0.60, "Matched Installation Layout title block")
+            if "authority approval" in tb_low or "approval layout" in tb_low or "buffer compressed" in tb_low:
+                _add_tb("LAYOUT_A_SHEET", 0.60, "Matched Authority Approval title block")
+            if (
+                "layout for builder" in tb_low
+                or "forces on pit" in tb_low
+                or "guide rail and bracket" in tb_low
+                or "guide rail and dividing beam" in tb_low
+            ):
+                _add_tb("LAYOUT_B_SHEET", 0.60, "Matched Layout for Builder title block")
+            if "floor chart" in tb_low:
+                _add_tb("FLOOR_CHART", 0.65, "Matched Floor Chart title block")
+            if "cop drawing" in tb_low or "car operating panel" in tb_low:
+                _add_tb("COP_DRAWING", 0.60, "Matched COP Drawing title block")
+            if "car interior" in tb_low:
+                _add_tb("CAR_INTERIOR_DRAWING", 0.60, "Matched Car Interior title block")
+            if (
+                ("landing drawing" in tb_low or "landing signalization" in tb_low or "landing signalisation" in tb_low)
+                and not has_fc_table_headers
+            ):
+                _add_tb("LANDING_DRAWING", 0.60, "Matched Landing Drawing title block")
 
     if sheet_code_from_tb and code_letter in _SHEET_CODE_CATEGORY_MAP:
         if not (has_fc_table_headers and code_letter == "B"):

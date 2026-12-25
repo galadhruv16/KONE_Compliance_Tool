@@ -10,6 +10,8 @@ const rulePack = getRulePack();
 
 export const SUPPLY_LINE_IMPACT_KEYS = rulePack.supplyLineImpactKeySet;
 
+export const LOCAL_CONSTRUCTION_ONLY_KEYS = rulePack.localConstructionOnlyKeySet;
+
 export const BOM_IMPACT_REGEX = rulePack.bomImpactRegex;
 
 export const LOCAL_POSITION_ONLY_REGEX = rulePack.localPositionOnlyRegex;
@@ -22,6 +24,9 @@ export function classifySpecKeyMs2(canonicalKey: string | null): GadMs2Classific
     (SUPPLY_LINE_IMPACT_KEYS.has(canonicalKey) || canonicalKey.startsWith('item_'))
   ) {
     return 'SUPPLY_LINE_IMPACT';
+  }
+  if (canonicalKey && LOCAL_CONSTRUCTION_ONLY_KEYS.has(canonicalKey)) {
+    return 'LOCAL_CONSTRUCTION_ONLY';
   }
   return 'REQUIRES_ENGINEERING_REVIEW';
 }

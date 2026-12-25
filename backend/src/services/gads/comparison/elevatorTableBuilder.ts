@@ -301,8 +301,12 @@ export function buildElevatorComparisonTables(params: {
       appPairPages: GadPageExtractionResult[],
       pairTag: string
     ) => {
-      const slMsl = collectSpecMapForLift(slPairPages, liftId, inheritedFrom);
-      const appMsl = collectSpecMapForLift(appPairPages, liftId, inheritedFrom);
+      const slMsl = collectSpecMapForLift(slPairPages, liftId, inheritedFrom, {
+        allowSharedPairFallback: true,
+      });
+      const appMsl = collectSpecMapForLift(appPairPages, liftId, inheritedFrom, {
+        allowSharedPairFallback: true,
+      });
       const hasItem4 = slMsl.has('item_4_key_switch') || appMsl.has('item_4_key_switch');
       const hasItem9 = slMsl.has('item_9_handrail') || appMsl.has('item_9_handrail');
       const allKeys = Array.from(new Set([...slMsl.keys(), ...appMsl.keys()])).sort();

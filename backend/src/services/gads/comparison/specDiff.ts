@@ -582,12 +582,14 @@ function inferMslSheetCategory(
 export function collectSpecMapForLift(
   pages: GadPageExtractionResult[],
   targetLift: string,
-  inheritedFromLift: string | null
+  inheritedFromLift: string | null,
+  options?: { allowSharedPairFallback?: boolean }
 ): Map<string, GadSpecParamEntry> {
   const bestByKey = new Map<
     string,
     { item: GadSpecParamEntry; scopeTier: number; scopeSpecificity: number }
   >();
+  const fallbackByKey = new Map<string, GadSpecParamEntry[]>();
 
   for (const pg of pages) {
     for (const item of [...pg.specParams, ...pg.dimensionCallouts]) {
@@ -602,6 +604,11 @@ export function collectSpecMapForLift(
       } else if (scope.length === 0) {
         scopeTier = 0;
       } else {
+        if (options?.allowSharedPairFallback) {
+          const list = fallbackByKey.get(item.canonicalKey) ?? [];
+          list.push(item);
+          fallbackByKey.set(item.canonicalKey, list);
+        }
         continue;
       }
       const scopeSpecificity = scope.length === 0 ? 0 : 1000 - scope.length;
@@ -619,6 +626,18 @@ export function collectSpecMapForLift(
   const map = new Map<string, GadSpecParamEntry>();
   for (const [key, entry] of bestByKey.entries()) {
     map.set(key, entry.item);
+  }
+  if (options?.allowSharedPairFallback) {
+    for (const [key, candidates] of fallbackByKey.entries()) {
+      if (map.has(key) || candidates.length === 0) continue;
+      const first = candidates[0]!;
+      const allEquivalent = candidates.every((cand) =>
+        areSpecValuesEquivalent(key, first, cand)
+      );
+      if (allEquivalent) {
+        map.set(key, first);
+      }
+    }
   }
   return map;
 }
@@ -809,7 +828,9 @@ export function buildLayer1SpecDiffs(params: {
               ? `${slParam.parameterName} value ("${slParam.rawValue}" vs "${appParam.rawValue}") could not be parsed as a numeric floors/stops pair; verify engineering impact.`
               : cls === 'SUPPLY_LINE_IMPACT'
                 ? `${slParam.parameterName} changed from "${slParam.rawValue}" (SL) to "${appParam.rawValue}" (Approved), impacting factory specification.`
-                : `Specification difference detected on ${slParam.parameterName}; verify engineering impact.`,
+                : cls === 'LOCAL_CONSTRUCTION_ONLY'
+                  ? `${slParam.parameterName} changed from "${slParam.rawValue}" (SL) to "${appParam.rawValue}" (Approved); local / non-blocking difference (does not block MS2).`
+                  : `Specification difference detected on ${slParam.parameterName}; verify engineering impact.`,
           }
         );
       }
@@ -888,8 +909,12 @@ export function buildLayer1SpecDiffs(params: {
       }
 
       // Pass B: Sheet-pair-scoped M/S/L (including CAR_INTERIOR_ITEMS / COP_PANEL_VIEW sub-views) & non-structural entries
-      const slSpecs = collectSpecMapForLift(slPairPages, liftId, inheritedFrom);
-      const appSpecs = collectSpecMapForLift(appPairPages, liftId, inheritedFrom);
+      const slSpecs = collectSpecMapForLift(slPairPages, liftId, inheritedFrom, {
+        allowSharedPairFallback: pairIsMsl,
+      });
+      const appSpecs = collectSpecMapForLift(appPairPages, liftId, inheritedFrom, {
+        allowSharedPairFallback: pairIsMsl,
+      });
 
       const slHasTable = Array.from(slSpecs.keys()).some((k) => k.startsWith('item_'));
       const appHasTable = Array.from(appSpecs.keys()).some((k) => k.startsWith('item_'));
@@ -1218,7 +1243,9 @@ export function buildLayer1SpecDiffs(params: {
               rationale:
                 cls === 'SUPPLY_LINE_IMPACT'
                   ? `${slParam.parameterName} changed from "${slParam.rawValue}" (SL p${slParam.sourcePage}${slPg?.sheetCode ? ` ${slPg.sheetCode}` : ''}) to "${appParam.rawValue}" (Approved p${appParam.sourcePage}${appPg?.sheetCode ? ` ${appPg.sheetCode}` : ''}), impacting factory specification.`
-                  : `${slParam.parameterName} differs between SL p${slParam.sourcePage}${slPg?.sheetCode ? ` ${slPg.sheetCode}` : ''} ("${slParam.rawValue}") and relocated Approved table on p${appParam.sourcePage}${appPg?.sheetCode ? ` ${appPg.sheetCode}` : ''} ("${appParam.rawValue}"); verify engineering impact.`,
+                  : cls === 'LOCAL_CONSTRUCTION_ONLY'
+                    ? `${slParam.parameterName} changed from "${slParam.rawValue}" (SL p${slParam.sourcePage}${slPg?.sheetCode ? ` ${slPg.sheetCode}` : ''}) to "${appParam.rawValue}" (Approved p${appParam.sourcePage}${appPg?.sheetCode ? ` ${appPg.sheetCode}` : ''}); local / non-blocking difference (does not block MS2).`
+                    : `${slParam.parameterName} differs between SL p${slParam.sourcePage}${slPg?.sheetCode ? ` ${slPg.sheetCode}` : ''} ("${slParam.rawValue}") and relocated Approved table on p${appParam.sourcePage}${appPg?.sheetCode ? ` ${appPg.sheetCode}` : ''} ("${appParam.rawValue}"); verify engineering impact.`,
             }
           );
         }
@@ -1289,7 +1316,9 @@ export function buildLayer1SpecDiffs(params: {
             rationale:
               cls === 'SUPPLY_LINE_IMPACT'
                 ? `${slParam.parameterName} changed from "${slParam.rawValue}" (SL) to "${appParam.rawValue}" (Approved), impacting factory specification.`
-                : `Specification difference detected on ${slParam.parameterName}; verify engineering impact.`,
+                : cls === 'LOCAL_CONSTRUCTION_ONLY'
+                  ? `${slParam.parameterName} changed from "${slParam.rawValue}" (SL) to "${appParam.rawValue}" (Approved); local / non-blocking difference (does not block MS2).`
+                  : `Specification difference detected on ${slParam.parameterName}; verify engineering impact.`,
           });
         }
       }

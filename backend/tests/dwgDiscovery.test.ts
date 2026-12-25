@@ -1169,4 +1169,112 @@ print(json.dumps({
       await fs.rm(workDir, { recursive: true, force: true });
     }
   });
+
+  it('prefers Drg no slot over reference-drawing table, classifies LANDING SIGNALIZATION DRAWING, and expands multi-line MTEXT DESCRIPTION OF ITEMS', async () => {
+    const workDir = await fs.mkdtemp(path.join(os.tmpdir(), 'kone-dwg-msl-mtext-'));
+    try {
+      const pyScript = `
+import json, sys
+from pathlib import Path
+import ezdxf
+sys.path.insert(0, ${JSON.stringify(PYTHON_DIR)})
+from dwg.discovery import run_dwg_discovery
+from dwg.flattener import flatten_dxf_sheet
+from dwg.extractors import extract_dwg_msl_and_landing
+
+work = Path(sys.argv[1])
+
+def make_doc():
+    doc = ezdxf.new("R2010")
+    border = doc.blocks.new("Border")
+    border.add_lwpolyline([(0, 0), (1000, 0), (1000, 700), (0, 700)], close=True)
+    doc.modelspace().add_blockref("Border", insert=(0, 0))
+    return doc
+
+# 1. SL L-1 with B-3 reference table above Drg no slot
+d_l1 = make_doc()
+ml = d_l1.modelspace()
+ml.add_text("T-0006639024-03-10-B-3_A", dxfattribs={"height": 3.0}).set_placement((900, 185))
+ml.add_text("Drawing title", dxfattribs={"height": 3.0}).set_placement((850, 55))
+ml.add_text("LANDING DRAWING", dxfattribs={"height": 3.5}).set_placement((850, 42))
+ml.add_text("Drg no", dxfattribs={"height": 3.0}).set_placement((850, 22))
+ml.add_text("T-0006639024-03-10-L-1", dxfattribs={"height": 3.5}).set_placement((850, 8))
+ml.add_text("DESCRIPTION OF ITEMS", dxfattribs={"height": 4.0}).set_placement((200, 220))
+mt_l1 = ml.add_mtext(
+    "1 Button Round surface with braille\\P2 Display Dot Matrix\\P3 Faceplate Silver brushed StSt with AFP-ST4AFP",
+    dxfattribs={"char_height": 3.0, "insert": (200, 200)},
+)
+p_l1 = work / "sl_l1.dxf"
+d_l1.saveas(p_l1)
+
+# 2. Approved L-Drawing titled "LANDING SIGNALIZATION DRAWING" with COP revision history
+d_la = make_doc()
+ma = d_la.modelspace()
+ma.add_text("COP button updated", dxfattribs={"height": 3.0}).set_placement((840, 140))
+ma.add_text("Drawing title", dxfattribs={"height": 3.0}).set_placement((850, 55))
+ma.add_text("LANDING SIGNALIZATION DRAWING", dxfattribs={"height": 3.5}).set_placement((850, 42))
+ma.add_text("Drg no", dxfattribs={"height": 3.0}).set_placement((850, 22))
+ma.add_text("KONE-L-Drawing-01", dxfattribs={"height": 3.5}).set_placement((850, 8))
+p_la = work / "app_l.dxf"
+d_la.saveas(p_la)
+
+# 3. COP S-1 drawing with valueless items (2 Intercom, 7 mini USB) and AFP-ST4AFP finish code
+d_s1 = make_doc()
+ms = d_s1.modelspace()
+ms.add_text("Drawing title", dxfattribs={"height": 3.0}).set_placement((850, 55))
+ms.add_text("COP DRAWING", dxfattribs={"height": 3.5}).set_placement((850, 42))
+ms.add_text("Drg no", dxfattribs={"height": 3.0}).set_placement((850, 22))
+ms.add_text("T-0006639024-03-10-S-1", dxfattribs={"height": 3.5}).set_placement((850, 8))
+ms.add_text("DESCRIPTION OF ITEMS", dxfattribs={"height": 4.0}).set_placement((600, 410))
+ms.add_mtext(
+    "1 Display 10.4 inch vertical Media LCD\\P2 Intercom\\P5 Faceplate Silver brushed StSt with AFP-ST4AFP\\P7 mini USB",
+    dxfattribs={"char_height": 3.0, "insert": (600, 390)},
+)
+p_s1 = work / "sl_s1.dxf"
+d_s1.saveas(p_s1)
+
+disc = run_dwg_discovery({
+    "mode": "FULL",
+    "sheets": [
+        {"pageNumber": 1, "originalFilename": "sl_l1.dxf", "dxfPath": str(p_l1)},
+        {"pageNumber": 2, "originalFilename": "app_l.dxf", "dxfPath": str(p_la)},
+        {"pageNumber": 3, "originalFilename": "sl_s1.dxf", "dxfPath": str(p_s1)},
+    ],
+})
+
+l1_params, _ = extract_dwg_msl_and_landing(flatten_dxf_sheet(p_l1), 1, ["FL1"], sheet_category="LANDING_DRAWING", sub_views=["LANDING_OPENING_VIEW"])
+s1_params, _ = extract_dwg_msl_and_landing(flatten_dxf_sheet(p_s1), 3, ["FL1"], sheet_category="COP_DRAWING", sub_views=["COP_PANEL_VIEW"])
+
+print(json.dumps({
+    "codes": [pg["sheetCode"] for pg in disc["pages"]],
+    "cats": [pg["sheetCategory"] for pg in disc["pages"]],
+    "l1Items": {p["canonicalKey"]: p["rawValue"] for p in l1_params},
+    "s1Items": {p["canonicalKey"]: p["rawValue"] for p in s1_params},
+}))
+`;
+      const { stdout } = await execFileAsync(pythonExe, ['-c', pyScript, workDir], {
+        cwd: PYTHON_DIR,
+        env: { ...process.env, PYTHONUNBUFFERED: '1' },
+        windowsHide: true,
+      });
+      const res = JSON.parse(String(stdout).trim()) as {
+        codes: Array<string | null>;
+        cats: string[];
+        l1Items: Record<string, string>;
+        s1Items: Record<string, string>;
+      };
+      assert.equal(res.codes[0], 'L-1');
+      assert.equal(res.codes[2], 'S-1');
+      assert.deepEqual(res.cats, ['LANDING_DRAWING', 'LANDING_DRAWING', 'COP_DRAWING']);
+      assert.equal(res.l1Items.item_1_button, 'Round surface with braille');
+      assert.equal(res.l1Items.item_2_display, 'Dot Matrix');
+      assert.equal(res.l1Items.item_3_faceplate, 'Silver brushed StSt with AFP-ST4AFP');
+      assert.equal(res.s1Items.item_1_display, '10.4 inch vertical Media LCD');
+      assert.equal(res.s1Items.item_2_intercom, 'Present');
+      assert.equal(res.s1Items.item_5_faceplate, 'Silver brushed StSt with AFP-ST4AFP');
+      assert.equal(res.s1Items.item_7_mini_usb, 'Present');
+    } finally {
+      await fs.rm(workDir, { recursive: true, force: true });
+    }
+  });
 });

@@ -90,6 +90,7 @@ export const GadRulePackSchema = z.object({
     .array(z.tuple([z.string().trim().min(1), z.string().trim().min(1), z.string().min(1)]))
     .min(1),
   supplyLineImpactKeys: z.array(z.string().trim().min(1)).min(1),
+  localConstructionOnlyKeys: z.array(z.string().trim().min(1)).optional().default([]),
   bomImpactPattern: z.string().min(1),
   localPositionPattern: z.string().min(1),
   crossSheetPointerPattern: z.string().min(1),
@@ -101,6 +102,7 @@ export type GadRulePackConfig = z.infer<typeof GadRulePackSchema>;
 
 export interface LoadedGadRulePack extends GadRulePackConfig {
   supplyLineImpactKeySet: Set<string>;
+  localConstructionOnlyKeySet: Set<string>;
   bomImpactRegex: RegExp;
   localPositionOnlyRegex: RegExp;
   crossSheetPointerRegex: RegExp;
@@ -125,6 +127,7 @@ export function parseAndCompileRulePack(raw: unknown): LoadedGadRulePack {
   return {
     ...parsed,
     supplyLineImpactKeySet: new Set(parsed.supplyLineImpactKeys),
+    localConstructionOnlyKeySet: new Set(parsed.localConstructionOnlyKeys),
     bomImpactRegex: new RegExp(parsed.bomImpactPattern, 'i'),
     localPositionOnlyRegex: new RegExp(parsed.localPositionPattern, 'i'),
     crossSheetPointerRegex: new RegExp(parsed.crossSheetPointerPattern, 'i'),

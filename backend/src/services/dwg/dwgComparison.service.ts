@@ -359,10 +359,49 @@ export function runDwgDeterministicComparison(input: {
     );
   }
 
+  // Suppress unchanged baseline dimension overrides that appear identically on both SL and Approved
+  // for the same active mapped sheet pair (e.g. schematic break-line TRAVEL HEIGHT conventions).
+  const matchedBaselineOvrIds = new Set<string>();
+  const slOverridesByPage = new Map<number, DwgDimensionOverrideSignal[]>();
+  const appOverridesByPage = new Map<number, DwgDimensionOverrideSignal[]>();
+  for (const ovr of dimensionOverrides) {
+    const bucketMap = ovr.slot === 'sl' ? slOverridesByPage : appOverridesByPage;
+    const list = bucketMap.get(ovr.pageNumber) ?? [];
+    list.push(ovr);
+    bucketMap.set(ovr.pageNumber, list);
+  }
+  for (const pair of mapping.sheetPairs) {
+    if (pair.resolutionStatus === 'INTENTIONALLY_OMITTED') continue;
+    if (pair.slPageNumbers.length === 0 || pair.approvedPageNumbers.length === 0) continue;
+    const pairSlOvrs = pair.slPageNumbers
+      .flatMap((pn) => slOverridesByPage.get(pn) ?? [])
+      .filter((o) => !matchedBaselineOvrIds.has(o.signalId));
+    const pairAppOvrs = pair.approvedPageNumbers
+      .flatMap((pn) => appOverridesByPage.get(pn) ?? [])
+      .filter((o) => !matchedBaselineOvrIds.has(o.signalId));
+    for (const slOvr of pairSlOvrs) {
+      const slCode = (slOvr.dimCode ?? '').trim().toUpperCase();
+      const matchApp = pairAppOvrs.find(
+        (appOvr) =>
+          !matchedBaselineOvrIds.has(appOvr.signalId) &&
+          (appOvr.dimCode ?? '').trim().toUpperCase() === slCode &&
+          Math.abs(appOvr.displayedValue - slOvr.displayedValue) <= 1 &&
+          Math.abs(appOvr.measuredValue - slOvr.measuredValue) <= 2
+      );
+      if (matchApp) {
+        matchedBaselineOvrIds.add(slOvr.signalId);
+        matchedBaselineOvrIds.add(matchApp.signalId);
+      }
+    }
+  }
+  const activeDimensionOverrides = dimensionOverrides.filter(
+    (ovr) => !matchedBaselineOvrIds.has(ovr.signalId)
+  );
+
   // Free-text CAD note diffs are intentionally excluded from MS2 comparison and review.
   const extraFindings: GadComparisonFinding[] = [];
 
-  for (const ovr of dimensionOverrides) {
+  for (const ovr of activeDimensionOverrides) {
     const discList = ovr.slot === 'sl' ? slDiscovery : approvedDiscovery;
     const disc = findSheetDiscovery(discList, ovr.pageNumber);
     const label = ovr.dimCode ? `${ovr.dimCode} ` : '';
@@ -445,7 +484,7 @@ export function runDwgDeterministicComparison(input: {
   const { ms2Verdict, findingCounts } = computeVerdictFromFindings(allFindings);
 
   const cadSignals: DwgCadSignalsPayload = {
-    dimensionOverrides,
+    dimensionOverrides: activeDimensionOverrides,
     revClouds,
     noteDiffs,
     healthAlerts,

@@ -797,4 +797,39 @@ print(json.dumps({
       await fs.rm(workDir, { recursive: true, force: true });
     }
   });
+
+  it('filters false revclouds on mechanical layers and alternating bulges while keeping true REVCLOUDs', async () => {
+    const script = `
+import json, sys
+sys.path.insert(0, ${JSON.stringify(PYTHON_DIR)})
+from dwg.flattener import _is_revcloud_lwpolyline
+
+def mk_pts(bulges):
+    return [(i * 10.0, 0.0, 0.0, 0.0, b) for i, b in enumerate(bulges)]
+
+res = {
+    "guiderails": _is_revcloud_lwpolyline(mk_pts([0.5] * 10), "Guiderails"),
+    "contAlternating": _is_revcloud_lwpolyline(mk_pts([0.5, -0.5] * 5), "CONT_25"),
+    "contSparse": _is_revcloud_lwpolyline(mk_pts([0.5] * 8 + [0.0] * 10), "CONT_25"),
+    "contSixOnly": _is_revcloud_lwpolyline(mk_pts([0.5] * 6), "CONT_25"),
+    "genericUniform8": _is_revcloud_lwpolyline(mk_pts([0.5] * 8), "0"),
+    "revLayer6": _is_revcloud_lwpolyline(mk_pts([0.5] * 6), "REV_LAYER"),
+}
+print(json.dumps(res))
+`;
+    const res = await runPythonJson<{
+      guiderails: boolean;
+      contAlternating: boolean;
+      contSparse: boolean;
+      contSixOnly: boolean;
+      genericUniform8: boolean;
+      revLayer6: boolean;
+    }>(script, []);
+    assert.equal(res.guiderails, false);
+    assert.equal(res.contAlternating, false);
+    assert.equal(res.contSparse, false);
+    assert.equal(res.contSixOnly, false);
+    assert.equal(res.genericUniform8, true);
+    assert.equal(res.revLayer6, true);
+  });
 });

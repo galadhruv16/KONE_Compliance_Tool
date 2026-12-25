@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 import math
 import re
 import statistics
@@ -1600,7 +1601,10 @@ def _locate_description_table(
         if hdr.ny + 0.004 < a.ny < stop_y
         and left_x0 <= a.nx <= max_desc_x
         and not _is_title_block_atom(a)
-        and not any(pat.search(a.text) for pat, _ in _VIEW_CAPTION_TAGS)
+        and (
+            (bool(a.text.strip()) and bool(_DESC_NUM_RE.match(a.text.strip().splitlines()[0].strip())))
+            or not any(pat.search(a.text) for pat, _ in _VIEW_CAPTION_TAGS)
+        )
     ]
     if not table_atoms:
         return None
@@ -1833,6 +1837,50 @@ def _local_car_plan_cluster(
     return best
 
 
+def _split_single_atom_desc_row(
+    num_str: str,
+    rest_first: str,
+    matchers: List[Tuple[str, str, str]],
+) -> Optional[Tuple[str, str]]:
+    """Split a combined '1 Floor Decoration 0, Flooring not ordered' line into (label, value)."""
+    probe = f"{num_str} {rest_first}".strip()
+    for _key, canon_label, _pattern in matchers:
+        m_lbl_num = re.match(r"^(\d+(?:\.\d+)?)\s+(.+)$", canon_label.strip())
+        if not m_lbl_num:
+            continue
+        lbl_num, lbl_words = m_lbl_num.group(1), m_lbl_num.group(2).strip()
+        if lbl_num != num_str:
+            continue
+        flex_pat = r"\s+".join(re.escape(w) for w in lbl_words.split())
+        m_pref = re.match(rf"^({flex_pat})(?:\s*[:\-]\s*|\s+|$)(.*)$", rest_first, re.IGNORECASE)
+        if m_pref:
+            label = m_pref.group(1).strip()
+            value = m_pref.group(2).strip()
+            return (label, value if value else "Present")
+
+    # Fallback: match any matcher regex against probe when exact item number wording varies.
+    for _key, canon_label, pattern in matchers:
+        try:
+            m_pat = re.search(pattern, probe, re.IGNORECASE)
+        except re.error:
+            continue
+        if m_pat and m_pat.start() <= len(num_str) + 1:
+            end_in_rest = m_pat.end() - (len(num_str) + 1)
+            if end_in_rest > 0:
+                tail = rest_first[end_in_rest:]
+                if not tail or tail[0].isspace() or tail[0] in ":-":
+                    label = rest_first[:end_in_rest].strip()
+                    value = tail.lstrip(" :-\t").strip()
+                    if label:
+                        return (label, value if value else "Present")
+
+    # Safe punctuation fallback: never split internal hyphens inside finish codes like AFP-ST4AFP.
+    parts = re.split(r"\s+-\s+|\s*:\s*|\s{2,}", rest_first, maxsplit=1)
+    if len(parts) == 2 and parts[0].strip() and parts[1].strip():
+        return (parts[0].strip(), parts[1].strip())
+    return None
+
+
 def extract_dwg_msl_and_landing(
     sheet: FlattenedDwgSheet,
     page_number: int,
@@ -1850,7 +1898,20 @@ def extract_dwg_msl_and_landing(
     sub_view_set = set(sub_views or [])
     desc_table = _locate_description_table(sheet)
     if desc_table is not None:
-        item_atoms: List[DwgTextAtom] = desc_table["atoms"]
+        raw_item_atoms: List[DwgTextAtom] = desc_table["atoms"]
+        item_atoms: List[DwgTextAtom] = []
+        for atom in raw_item_atoms:
+            raw_lines = [ln.strip() for ln in atom.text.splitlines() if ln.strip()]
+            if len(raw_lines) <= 1:
+                item_atoms.append(atom)
+                continue
+            _, ay0, _, ay1 = _atom_rect(atom)
+            span_h = max(ay1 - ay0, 0.014 * len(raw_lines))
+            step_y = max(0.012, span_h / len(raw_lines))
+            for line_idx, line_txt in enumerate(raw_lines):
+                item_atoms.append(
+                    replace(atom, text=line_txt, ny=atom.ny + line_idx * step_y)
+                )
         left_col_x1: float = desc_table["left_col_x1"]
 
         def _desc_text(atom: DwgTextAtom) -> str:
@@ -1919,11 +1980,10 @@ def extract_dwg_msl_and_landing(
                     value_atoms = row_sorted[1:]
                     value = " ".join(_desc_text(a) for a in value_atoms).strip()
                 else:
-                    parts = re.split(r"\s*[:\-]\s*|\s{2,}", rest_first, maxsplit=1)
-                    if len(parts) == 2:
-                        label, value = parts[0].strip(), parts[1].strip()
-                    else:
+                    split_res = _split_single_atom_desc_row(num_str, rest_first, matchers)
+                    if split_res is None:
                         continue
+                    label, value = split_res
                     label_atoms = [row_sorted[0]]
             elif (
                 re.fullmatch(r"\d{1,2}(?:\.\d{1,2})?", first_text)

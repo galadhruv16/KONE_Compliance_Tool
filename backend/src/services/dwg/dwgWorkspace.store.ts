@@ -186,6 +186,12 @@ function buildMappedLiftMap(mapping: GadProjectMapping, slotKey: DwgSlotKey): Ma
   return out;
 }
 
+const MSL_EXTRACT_CATEGORIES = new Set([
+  'CAR_INTERIOR_DRAWING',
+  'COP_DRAWING',
+  'LANDING_DRAWING',
+]);
+
 function buildExtractionInputsForSlot(
   projectDir: string,
   slot: DwgSlot,
@@ -214,10 +220,14 @@ function buildExtractionInputsForSlot(
     )
     .map((sheet) => {
       const disc = discByPage.get(sheet.pageNumber);
+      const mappedLifts = mappedLiftMap.get(sheet.pageNumber) ?? [];
+      const isMslSheet = MSL_EXTRACT_CATEGORIES.has(disc?.sheetCategory ?? '');
       const liftIds =
-        disc && disc.elevatorIds.length > 0
-          ? disc.elevatorIds
-          : mappedLiftMap.get(sheet.pageNumber) ?? [];
+        isMslSheet && mappedLifts.length > 0
+          ? mappedLifts
+          : disc && disc.elevatorIds.length > 0
+            ? disc.elevatorIds
+            : mappedLifts;
       return {
         pageNumber: sheet.pageNumber,
         sheetCategory: disc?.sheetCategory ?? 'UNKNOWN_NEEDS_REVIEW',

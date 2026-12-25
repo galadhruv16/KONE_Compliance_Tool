@@ -4637,4 +4637,199 @@ describe('GAD-F9 Comparison REST API (/api/v1/gads/projects/:id/compare)', () =>
     assert.strictEqual(sMap.get('item_5_side_wall')?.rawValue, 'ST4 Brushed');
     assert.strictEqual(sMap.get('item_5_side_wall')?.sourcePage, 1);
   });
+
+  it('shares unanimous M/S/L sheet specs across all mapped lifts while preserving per-lift variations and refusing to guess conflicts', () => {
+    // Case A: Shared COP_DRAWING pair mapped to ['B-FL1', 'B-FL2'] where SL only stamped ['B-FL1']
+    const sharedMapping: GadProjectMapping = {
+      version: 1,
+      locked: true,
+      generatedAt: '2026-12-25T00:00:00.000Z',
+      lockedAt: '2026-12-25T00:01:00.000Z',
+      elevators: [
+        { elevatorId: 'B-FL1', inSl: true, inApproved: true, status: 'MATCHED', similarToElevatorId: null, notes: '' },
+        { elevatorId: 'B-FL2', inSl: true, inApproved: true, status: 'MATCHED', similarToElevatorId: null, notes: '' },
+      ],
+      sheetPairs: [
+        {
+          pairId: 'pair-cop',
+          pairKind: 'EXACT_MATCH',
+          sheetCategory: 'COP_DRAWING',
+          label: 'S-1 — COP Drawing',
+          slPageNumbers: [2],
+          approvedPageNumbers: [2],
+          coveredElevators: ['B-FL1', 'B-FL2'],
+          resolutionStatus: 'CONFIRMED',
+          notes: '',
+        },
+      ],
+    };
+
+    const sharedExtraction: GadProjectExtractionData = {
+      version: 1,
+      mappingVersion: 1,
+      extractedAt: '2026-12-25T00:02:00.000Z',
+      slPages: [
+        {
+          slot: 'slPdf',
+          pageNumber: 2,
+          sheetCategory: 'COP_DRAWING',
+          sheetCode: 'S-1',
+          extractionMethod: 'NATIVE_TEXT',
+          specParams: [
+            {
+              parameterName: '1 Display',
+              canonicalKey: 'item_1_display',
+              component: 'Description of Items',
+              elevatorScope: ['B-FL1'],
+              rawValue: '10.4 inch vertical Media LCD',
+              numericValue: null,
+              unit: null,
+              sourcePage: 2,
+              sourceRegion: 'SPEC_TABLE',
+              extractionMethod: 'NATIVE_TEXT',
+              confidence: 1,
+              verificationStatus: 'VERIFIED',
+            },
+            {
+              parameterName: '7 mini USB',
+              canonicalKey: 'item_7_mini_usb',
+              component: 'Description of Items',
+              elevatorScope: ['B-FL1'],
+              rawValue: 'Present',
+              numericValue: null,
+              unit: null,
+              sourcePage: 2,
+              sourceRegion: 'SPEC_TABLE',
+              extractionMethod: 'NATIVE_TEXT',
+              confidence: 1,
+              verificationStatus: 'VERIFIED',
+            },
+          ],
+          dimensionCallouts: [],
+          floorCharts: [],
+          digitalAnnotations: [],
+          warnings: [],
+        },
+      ],
+      approvedPages: [
+        {
+          slot: 'approvedPdf',
+          pageNumber: 2,
+          sheetCategory: 'COP_DRAWING',
+          sheetCode: 'S-1',
+          extractionMethod: 'NATIVE_TEXT',
+          specParams: [
+            {
+              parameterName: '1 Display',
+              canonicalKey: 'item_1_display',
+              component: 'Description of Items',
+              elevatorScope: ['B-FL1', 'B-FL2'],
+              rawValue: '10.4 inch vertical Media LCD',
+              numericValue: null,
+              unit: null,
+              sourcePage: 2,
+              sourceRegion: 'SPEC_TABLE',
+              extractionMethod: 'NATIVE_TEXT',
+              confidence: 1,
+              verificationStatus: 'VERIFIED',
+            },
+          ],
+          dimensionCallouts: [],
+          floorCharts: [],
+          digitalAnnotations: [],
+          warnings: [],
+        },
+      ],
+      summary: {
+        extractedAt: '2026-12-25T00:02:00.000Z',
+        mappingVersion: 1,
+        slPagesExtracted: 1,
+        approvedPagesExtracted: 1,
+        specParamCount: 3,
+        dimensionCalloutCount: 0,
+        floorChartCount: 0,
+        digitalAnnotationCount: 0,
+      },
+    };
+
+    const sharedResults = runDeterministicComparison({
+      mapping: sharedMapping,
+      extraction: sharedExtraction,
+      redlines: null,
+      slDiscovery: [],
+      approvedDiscovery: [],
+    });
+
+    const fl2Missing = (sharedResults.actionSummary?.elevators.find((e) => e.elevatorId === 'B-FL2')?.items ?? []).filter(
+      (i) => i.bucket === 'MISSING_VALUE'
+    );
+    assert.deepStrictEqual(
+      fl2Missing.map((i) => i.parameterKey),
+      ['item_7_mini_usb'],
+      'B-FL2 must inherit unanimous shared SL COP specs with zero false Missing rows (only genuine removal 7 mini USB)'
+    );
+    const fl2DisplayRow = sharedResults.elevatorTables
+      ?.find((t) => t.elevatorId === 'B-FL2')
+      ?.rows.find((r) => r.parameterKey === 'item_1_display');
+    assert.strictEqual(fl2DisplayRow?.status, 'MATCH');
+    const fl2UsbFinding = sharedResults.findings.find(
+      (f) => f.parameterKey === 'item_7_mini_usb' && f.elevatorIds.includes('B-FL2')
+    );
+    assert.ok(fl2UsbFinding, 'Genuine diff (7 mini USB removed on Approved) must still be detected for B-FL2');
+
+    // Case B: Conflicting per-lift variations on a shared M/S/L sheet
+    const variantPages = [
+      {
+        slot: 'slPdf' as const,
+        pageNumber: 2,
+        sheetCategory: 'COP_DRAWING' as const,
+        sheetCode: 'S-1',
+        extractionMethod: 'NATIVE_TEXT' as const,
+        specParams: [
+          {
+            parameterName: '1 Display',
+            canonicalKey: 'item_1_display',
+            elevatorScope: ['B-FL1'],
+            rawValue: 'A',
+            numericValue: null,
+            unit: null,
+            sourcePage: 2,
+            sourceRegion: 'SPEC_TABLE' as const,
+            extractionMethod: 'NATIVE_TEXT' as const,
+            confidence: 1,
+          },
+          {
+            parameterName: '1 Display',
+            canonicalKey: 'item_1_display',
+            elevatorScope: ['B-FL2'],
+            rawValue: 'B',
+            numericValue: null,
+            unit: null,
+            sourcePage: 2,
+            sourceRegion: 'SPEC_TABLE' as const,
+            extractionMethod: 'NATIVE_TEXT' as const,
+            confidence: 1,
+          },
+        ],
+        dimensionCallouts: [],
+        floorCharts: [],
+        digitalAnnotations: [],
+        warnings: [],
+      },
+    ];
+
+    assert.strictEqual(
+      collectSpecMapForLift(variantPages, 'B-FL1', null, { allowSharedPairFallback: true }).get('item_1_display')?.rawValue,
+      'A'
+    );
+    assert.strictEqual(
+      collectSpecMapForLift(variantPages, 'B-FL2', null, { allowSharedPairFallback: true }).get('item_1_display')?.rawValue,
+      'B'
+    );
+    assert.strictEqual(
+      collectSpecMapForLift(variantPages, 'B-FL3', null, { allowSharedPairFallback: true }).get('item_1_display'),
+      undefined,
+      'Must NOT guess between conflicting per-lift variations for B-FL3'
+    );
+  });
 });

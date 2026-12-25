@@ -100,7 +100,7 @@
     "car_height_ch", "car_width_bb", "car_depth_dd", "shaft_width_ww",
     "shaft_depth_wd", "door_clear_width_ll", "door_clear_height_hh",
     "door_raw_height_hr", "door_raw_width_lr", "car_dbg", "cwt_dbg",
-    "guide_rail_dbg", "top_floor_datum_e", "top_height_ht", "travel_height",
+    "guide_rail_dbg", "top_floor_datum_e", "travel_height",
     "b_sheet_travel", "b_sheet_shaft_height", "handrail", "false_ceiling",
     "finish_spec", "fireman_switch",
     "item_1_button", "item_2_display", "item_3_faceplate",
@@ -113,6 +113,9 @@
     "item_8_equipment_mark", "cop_wall_position", "ceiling_trap_door",
     "cop_main_width_mm", "cop_ext_width_mm", "cop_lower_plate_width_mm",
     "cop_ext_display_width_mm"
+  ],
+  "localConstructionOnlyKeys": [
+    "top_height_ht"
   ],
   "bomImpactPattern": "\\b(SH|PH|CH|BB|DD|WW|WD|LL|HH|LR|HR|DBG|LOAD|SPEED|TRAVEL|(?:STOPS|(?:NO\\.?\\s*OF|TOTAL|\\d+)\\s+STOP)|HANDRAIL|CEILING(?!\\s*SLAB\\b)|FINISH|FIREMAN|FRD|DCS|DOP|COP|LOP|LCS|LCI|HLI|KDS|(?:LANDING|CAR)\\s+DOOR\\s*(?:TYPE|WIDTH|HEIGHT|FINISH|MODEL|OPENING|SIZE)|CAR\\s*HEIGHT|MACHINE(?![\\s-]+(?:ROOM|LIFTING|BEAM)\\b)|DRIVE|ROSE\\s*GOLD|DOT\\s*MATRIX|(?:CAR(?:\\s+(?:TOP|ROOF|CEILING))?|CEILING)\\s+TRAP\\s*DOOR)\\b",
   "localPositionPattern": "\\b(left\\s*side|right\\s*side|on\\s*left|on\\s*right|wall\\s*filling|masonry|builder\\s*work|site\\s*note|illumination|pit\\s*clean)\\b",
