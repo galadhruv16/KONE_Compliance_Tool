@@ -177,11 +177,17 @@ _UNHYPH_BARE_THREE_LETTER = frozenset({"SHL"})
 _CANON_FULL_RE = re.compile(
     r"^([A-Z]{1,4}\d{0,2})-([A-Z]{0,4}?)0*(\d+)$"
 )
+_CANON_FULL_ALPHA_RE = re.compile(
+    r"^([A-Z]{1,4}\d{0,2})-([A-Z]{2,5})$"
+)
 _CANON_UNHYPH_RE = re.compile(
     rf"^([A-Z])({'|'.join(_KNOWN_LIFT_CODES)})0*(\d+)$"
 )
 _CANON_BARE_RE = re.compile(
     r"^([A-Z]{1,4}?)0*(\d+)$"
+)
+_CANON_BARE_ALPHA_RE = re.compile(
+    r"^([A-Z]{2,5})$"
 )
 
 
@@ -250,11 +256,28 @@ def lift_canonical_key(raw: str) -> Dict[str, Any]:
             number_int = int(m_unhyph.group(3))
             core_key = f"{core_type}{number_int}"
         else:
-            m_bare = _CANON_BARE_RE.match(no_sep)
-            if m_bare:
-                core_type = m_bare.group(1)
-                number_int = int(m_bare.group(2))
-                core_key = f"{core_type}{number_int}"
+            m_full_alpha = _CANON_FULL_ALPHA_RE.match(display)
+            if m_full_alpha:
+                left, right_alpha = m_full_alpha.group(1), m_full_alpha.group(2)
+                if left in ("LIFT", "ELEV"):
+                    prefix = ""
+                    core_type = right_alpha
+                    core_key = right_alpha
+                else:
+                    prefix = left
+                    core_type = right_alpha
+                    core_key = right_alpha
+            else:
+                m_bare = _CANON_BARE_RE.match(no_sep)
+                if m_bare:
+                    core_type = m_bare.group(1)
+                    number_int = int(m_bare.group(2))
+                    core_key = f"{core_type}{number_int}"
+                else:
+                    m_bare_alpha = _CANON_BARE_ALPHA_RE.match(no_sep)
+                    if m_bare_alpha:
+                        core_type = m_bare_alpha.group(1)
+                        core_key = core_type
 
     return {
         "display": display,
@@ -434,6 +457,44 @@ _SLOT_PREFIXED_CODE_RE = re.compile(
     r"\b(?:LIFT|ELEVATOR)\s*[-#:]?\s*([A-Z]\d{1,2})(?![A-Za-z0-9-])",
     re.IGNORECASE,
 )
+_SLOT_PREFIXED_ALPHA_RE = re.compile(
+    r"\b(?:LIFT|ELEVATOR)\s*[-#:]?\s*([A-Z]{2,4})(?![A-Za-z0-9-])"
+)
+_SLOT_TOWER_ALPHA_RE = re.compile(
+    r"(?<![A-Za-z0-9-])([A-Z]{1,3}\d{0,2})-([A-Z]{2,4})(?![A-Za-z0-9-])"
+)
+_SLOT_BARE_ALPHA_LIFT_RE = re.compile(
+    r"(?<![A-Za-z0-9-])([A-Z]{2}[LE])(?![A-Za-z0-9-])"
+)
+_SLOT_ALPHA_STOPWORDS = frozenset({
+    # Common 3-letter words/abbreviations ending in L or E
+    "ALL", "FFL", "SSL", "MRL", "DEL", "TEL", "COL", "VOL", "SOL", "VAL",
+    "CAL", "BAL", "NIL", "OIL", "REF", "SEE", "THE", "ONE", "USE", "DUE",
+    "PRE", "AGE", "ARE", "AVE", "EYE", "FEE", "ICE", "PIE", "TIE", "TOE",
+    "KCE", "LCE", "DCE", "ACE", "LCL", "HLE", "CLE", "ELE",
+    # Common CAD/elevator non-lift abbreviations (2-4 letters)
+    "CAR", "PIT", "TOP", "MAX", "MIN", "TYP", "LMR", "STD", "ISO", "DIN",
+    "REV", "DRG", "DWG", "PDF", "CAD", "GAD", "TDS", "BOM", "SAP", "QTY",
+    "NOS", "TBD", "TBC", "YES", "NOT", "AND", "FOR", "BUT", "OUT", "OFF",
+    "END", "NEW", "OLD", "LOW", "MID", "SUB", "AUX", "EXT", "INT", "SEC",
+    "DET", "DIM", "DIA", "RAD", "LEN", "WID", "HGT", "DEP", "THK", "CWT",
+    "OSG", "COP", "LOP", "DOP", "LCS", "LCI", "HLI", "FRD", "KDS", "KDM",
+    "NMX", "OBC", "DBG", "KONE", "PLAN", "VIEW", "NOTE", "PAGE", "DATE",
+    "NAME", "SIZE", "LINE", "FIRE", "SIDE", "CODE", "MODE", "NODE", "CORE",
+    "WIRE", "PIPE", "BASE", "CASE", "FACE", "GATE", "RATE", "SAFE", "SAME",
+    "TYPE", "WIDE", "ZONE", "NONE", "DONE", "DOOR", "WALL", "ROOF", "MAIN",
+    "LEFT", "LIFT", "ELEV", "WITH", "FROM", "THIS", "THAT", "HAVE", "BEEN",
+    "WILL", "EACH", "ONLY", "ALSO", "INTO", "OVER", "SUCH", "THAN", "THEM",
+    "THEN", "THEY", "WHEN", "WHAT", "YOUR", "AREA", "LOAD", "STOP", "DOOR",
+    "UNIT", "SPEC", "TECH", "DATA", "INFO", "ITEM", "MARK", "PART", "REF",
+    "NO", "NA", "OF", "IN", "ON", "TO", "AT", "BY", "AS", "IS", "OR", "AN",
+    "IF", "UP", "DO", "GO", "SO", "IT", "BE", "HE", "WE", "US", "ME", "MY",
+    "MM", "CM", "KG", "KN", "KW", "HZ", "MR", "GF", "UG", "LG", "BF", "TF",
+    "RF", "MS", "SS", "GI", "AL", "CU", "AC", "DC", "EN", "IS",
+})
+_SLOT_NON_TOWER_PREFIXES = _NON_TOWER_SPACE_WORDS | frozenset({
+    "REV", "ISO", "DIN", "STD", "EN", "IS", "FFL", "SSL", "KONE", "DRG", "DWG",
+})
 
 
 def extract_slot_lift_ids(raw_text: str) -> List[str]:
@@ -517,6 +578,30 @@ def extract_slot_lift_ids(raw_text: str) -> List[str]:
         if int(tok[1:]) == 0:
             continue
         _add(tok)
+
+    # Pure-alpha lift names inside trusted slots (e.g. "CPL", "T1-CPL", "LIFT CPL")
+    for m in _SLOT_PREFIXED_ALPHA_RE.finditer(raw_text):
+        tok = m.group(1).upper()
+        if tok not in _SLOT_ALPHA_STOPWORDS and tok not in ALWAYS_NON_LIFT_PREFIXES:
+            _add(tok)
+
+    for m in _SLOT_TOWER_ALPHA_RE.finditer(raw_text):
+        left, right = m.group(1).upper(), m.group(2).upper()
+        if (
+            left not in _SLOT_NON_TOWER_PREFIXES
+            and right not in _SLOT_ALPHA_STOPWORDS
+            and right not in ALWAYS_NON_LIFT_PREFIXES
+        ):
+            _add(f"{left}-{right}")
+
+    for m in _SLOT_BARE_ALPHA_LIFT_RE.finditer(raw_text):
+        tok = m.group(1).upper()
+        if tok not in _SLOT_ALPHA_STOPWORDS and tok not in ALWAYS_NON_LIFT_PREFIXES:
+            _add(tok)
+
+    stripped_up = raw_text.strip().upper()
+    if stripped_up in _KNOWN_LIFT_CODES:
+        _add(stripped_up)
 
     prefixed_after_suffixes = {item.split("-", 1)[1] for item in found if "-" in item}
     prefixed_after_towers = {item.split("-", 1)[0] for item in found if "-" in item}

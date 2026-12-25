@@ -107,8 +107,10 @@ const NON_TOWER_SPACE_WORDS = new Set([
 
 const UNHYPH_BARE_THREE_LETTER = new Set(['SHL']);
 const CANON_FULL_RE = /^([A-Z]{1,4}\d{0,2})-([A-Z]{0,4}?)0*(\d+)$/;
+const CANON_FULL_ALPHA_RE = /^([A-Z]{1,4}\d{0,2})-([A-Z]{2,5})$/;
 const CANON_UNHYPH_RE = new RegExp(`^([A-Z])(${KNOWN_CODE_ALT})0*(\\d+)$`);
 const CANON_BARE_RE = /^([A-Z]{1,4}?)0*(\d+)$/;
+const CANON_BARE_ALPHA_RE = /^([A-Z]{2,5})$/;
 
 export function canonicalizeLiftDisplay(raw: string): string {
   if (!raw) return '';
@@ -160,11 +162,32 @@ export function parseLiftCanonicalParts(raw: string): LiftCanonicalParts {
       numberInt = Number.parseInt(unhyphMatch[3]!, 10);
       coreKey = `${coreType}${numberInt}`;
     } else {
-      const bareMatch = CANON_BARE_RE.exec(noSep);
-      if (bareMatch) {
-        coreType = bareMatch[1]!;
-        numberInt = Number.parseInt(bareMatch[2]!, 10);
-        coreKey = `${coreType}${numberInt}`;
+      const fullAlphaMatch = CANON_FULL_ALPHA_RE.exec(display);
+      if (fullAlphaMatch) {
+        const left = fullAlphaMatch[1]!;
+        const rightAlpha = fullAlphaMatch[2]!;
+        if (left === 'LIFT' || left === 'ELEV') {
+          prefix = '';
+          coreType = rightAlpha;
+          coreKey = rightAlpha;
+        } else {
+          prefix = left;
+          coreType = rightAlpha;
+          coreKey = rightAlpha;
+        }
+      } else {
+        const bareMatch = CANON_BARE_RE.exec(noSep);
+        if (bareMatch) {
+          coreType = bareMatch[1]!;
+          numberInt = Number.parseInt(bareMatch[2]!, 10);
+          coreKey = `${coreType}${numberInt}`;
+        } else {
+          const bareAlphaMatch = CANON_BARE_ALPHA_RE.exec(noSep);
+          if (bareAlphaMatch) {
+            coreType = bareAlphaMatch[1]!;
+            coreKey = coreType;
+          }
+        }
       }
     }
   }

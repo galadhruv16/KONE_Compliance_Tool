@@ -13,7 +13,7 @@ from extractors.tokens import (
     render_crop_bgr,
     strip_table_gridlines,
 )
-from pdf_utils import expand_lift_token_or_range
+from pdf_utils import expand_lift_token_or_range, extract_slot_lift_ids
 from rule_pack import get_g_spec_bounds, get_g_spec_rules
 
 
@@ -263,7 +263,7 @@ def parse_spec_table_from_tokens(
     provisional_lift_xs = [
         t.cx
         for t in provisional_hdrs
-        if t.cx >= min_val_x and expand_lift_token_or_range(t.text, from_equipment_field=True)
+        if t.cx >= min_val_x and extract_slot_lift_ids(t.text)
     ]
     provisional_val_xs = [
         t.cx
@@ -324,7 +324,7 @@ def parse_spec_table_from_tokens(
         t.cx
         for t in header_row_toks
         if t.cx >= min_val_x
-        and expand_lift_token_or_range(t.text, from_equipment_field=True)
+        and extract_slot_lift_ids(t.text)
     ]
     header_xs = lift_header_xs or [
         t.cx for t in header_row_toks if t.cx >= min_val_x
@@ -431,7 +431,7 @@ def parse_spec_table_from_tokens(
             nearest_i = min(range(len(col_centers)), key=lambda i: abs(h_t.cx - col_centers[i]))
             if abs(h_t.cx - col_centers[nearest_i]) > 0.048:
                 continue
-        for l_id in expand_lift_token_or_range(h_t.text, from_equipment_field=True):
+        for l_id in extract_slot_lift_ids(h_t.text):
             if l_id not in col_elevators_raw[nearest_i]:
                 col_elevators_raw[nearest_i].append(l_id)
 

@@ -523,4 +523,66 @@ print(json.dumps(discover_pages(disc_spec)))
     ]);
     assert.strictEqual(linked.confirmedRoster[0]!.canonicalId, 'B-FL01');
   });
+
+  it('recognizes pure-alpha lift names like CPL and T1-CPL in canonical parsing and Python slot extraction', async () => {
+    assert.deepStrictEqual(parseLiftCanonicalParts('CPL'), {
+      display: 'CPL',
+      compactKey: 'CPL',
+      coreKey: 'CPL',
+      prefix: '',
+      coreType: 'CPL',
+      numberInt: null,
+    });
+    assert.deepStrictEqual(parseLiftCanonicalParts('T1-CPL'), {
+      display: 'T1-CPL',
+      compactKey: 'T1CPL',
+      coreKey: 'CPL',
+      prefix: 'T1',
+      coreType: 'CPL',
+      numberInt: null,
+    });
+
+    const state = reconcileDeclaredRoster(
+      { expectedCount: 1, declaredNames: ['CPL'], updatedAt: now },
+      makeScan(['CPL'], { CPL: '45909971' }),
+      makeScan(['CPL'], { CPL: '45909971' }),
+      now
+    );
+    assert.strictEqual(state.hasConflicts, false);
+    assert.strictEqual(state.items[0]!.matchStatus, 'EXACT_MATCH');
+    assert.strictEqual(state.items[0]!.resolvedCanonicalId, 'CPL');
+
+    const py = await resolvePythonExecutable();
+    const pyCode = [
+      'import json, sys',
+      "sys.path.insert(0, 'python')",
+      'from pdf_utils import extract_slot_lift_ids, lift_canonical_key',
+      'from discovery.equipment import extract_inline_lift_sap_pairs',
+      'from dwg.discovery import expand_dwg_lift_ranges',
+      'out = {',
+      "  'bare': extract_slot_lift_ids('CPL'),",
+      "  'mixed': extract_slot_lift_ids('Equipment Number: CPL, PL01'),",
+      "  'prefixed': extract_slot_lift_ids('T1-CPL'),",
+      "  'wordPrefixed': extract_slot_lift_ids('LIFT CPL'),",
+      "  'stopwords': extract_slot_lift_ids('ALL FFL MRL CWT OSG COP L1+L2+L3+N+PE'),",
+      "  'sap': extract_inline_lift_sap_pairs(['CPL (45909971)']),",
+      "  'dwg': expand_dwg_lift_ranges('CPL', trusted_slot=True),",
+      "  'canon': lift_canonical_key('T1-CPL'),",
+      '}',
+      'print(json.dumps(out))',
+    ].join('\n');
+    const { stdout } = await execFileAsync(py, ['-c', pyCode], {
+      cwd: process.cwd().endsWith('backend') ? process.cwd() : path.resolve(process.cwd(), 'backend'),
+    });
+    const parsed = JSON.parse(stdout.trim());
+    assert.deepStrictEqual(parsed.bare, ['CPL']);
+    assert.deepStrictEqual(parsed.mixed, ['PL01', 'CPL']);
+    assert.deepStrictEqual(parsed.prefixed, ['T1-CPL']);
+    assert.deepStrictEqual(parsed.wordPrefixed, ['CPL']);
+    assert.deepStrictEqual(parsed.stopwords, []);
+    assert.deepStrictEqual(parsed.sap, { '45909971': 'CPL' });
+    assert.deepStrictEqual(parsed.dwg, ['CPL']);
+    assert.strictEqual(parsed.canon.prefix, 'T1');
+    assert.strictEqual(parsed.canon.coreKey, 'CPL');
+  });
 });

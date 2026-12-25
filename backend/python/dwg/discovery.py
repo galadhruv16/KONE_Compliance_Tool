@@ -198,7 +198,7 @@ _TB_UMBRELLA_PATTERNS = frozenset(
     }
 )
 _INLINE_LIFT_SAP_4_RE = re.compile(
-    r"\b((?:[A-Z]{1,3}\d{0,2}\s*-\s*)?[A-Z]{1,4}\s*0?\d{1,2})\s*"
+    r"\b((?:[A-Z]{1,3}\d{0,2}\s*-\s*)?(?:[A-Z]{1,4}\s*0?\d{1,2}|[A-Z]{2,4}))\s*"
     r"(?:\(\s*(4\d{7})\s*\)|:\s*(4\d{7})(?!\d)|-\s*(4\d{7})(?!\d))",
     re.IGNORECASE,
 )

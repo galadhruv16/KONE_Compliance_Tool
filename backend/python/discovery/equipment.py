@@ -59,7 +59,7 @@ _VIEW_CAPTION_SAP_RE = re.compile(
     re.IGNORECASE,
 )
 _INLINE_LIFT_SAP_RE = re.compile(
-    r"\b((?:[A-Z]{1,3}\d{0,2}\s*[- ]\s*)?[A-Z]{1,4}\s*0?\d{1,2})\s*\(\s*(\d{7,10})\s*\)",
+    r"\b((?:[A-Z]{1,3}\d{0,2}\s*[- ]\s*)?(?:[A-Z]{1,4}\s*0?\d{1,2}|[A-Z]{2,4}))\s*\(\s*(\d{7,10})\s*\)",
     re.IGNORECASE,
 )
 _DRG_NUMBER_LINE_RE = re.compile(r"T[-−]\d|-\d{2}-", re.IGNORECASE)
@@ -453,7 +453,7 @@ def extract_equipment_and_towers(
                                 candidates.append(lid)
                 pre_start = max(0, idx - 4)
                 for cand in lines_src[pre_start:idx]:
-                    if re.fullmatch(r"\s*(?:[A-Z]{1,3}\d{0,2}\s*[- ]\s*)?(?:[A-Z]{1,4}\s*0?\d{1,2})\s*", cand, re.IGNORECASE):
+                    if re.fullmatch(r"\s*(?:[A-Z]{1,3}\d{0,2}\s*[- ]\s*)?(?:[A-Z]{1,4}\s*0?\d{1,2}|[A-Z]{2,4})\s*", cand, re.IGNORECASE):
                         for lid in extract_slot_lift_ids(cand):
                             if not _NON_LIFT_PREFIX_PAT.match(lid.split("-")[-1]) and lid not in candidates:
                                 candidates.append(lid)
