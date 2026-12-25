@@ -101,6 +101,7 @@ export const GadUploadAndTriagePage: React.FC<GadUploadAndTriagePageProps> = ({
       activeStep="upload"
       hasLockedMapping={hasLockedMapping}
       hasResults={hasResults}
+      isBusy={isAnyActionRunning}
       actionError={actionError}
       onNavigateStep={onNavigateStep}
       onBackToWorkspaces={onBackToWorkspaces}

@@ -4985,6 +4985,177 @@ describe('GAD-F9 Comparison REST API (/api/v1/gads/projects/:id/compare)', () =>
     );
   });
 
+  it('VER-002: does not cross-link a non-finding M/S/L row from Pair 1 to Pair 2 finding', () => {
+    const nowIso = new Date().toISOString();
+    const mapping: GadProjectMapping = {
+      version: 1,
+      locked: true,
+      generatedAt: nowIso,
+      lockedAt: nowIso,
+      elevators: [
+        {
+          elevatorId: 'PE01',
+          inSl: true,
+          inApproved: true,
+          status: 'MATCHED',
+          similarToElevatorId: null,
+          notes: '',
+        },
+      ],
+      sheetPairs: [
+        {
+          pairId: 'pair_m1',
+          pairKind: 'EXACT_MATCH',
+          sheetCategory: 'CAR_INTERIOR_DRAWING',
+          label: 'M-1',
+          slPageNumbers: [1],
+          approvedPageNumbers: [1],
+          coveredElevators: ['PE01'],
+          resolutionStatus: 'CONFIRMED',
+          notes: '',
+        },
+        {
+          pairId: 'pair_m2',
+          pairKind: 'EXACT_MATCH',
+          sheetCategory: 'CAR_INTERIOR_DRAWING',
+          label: 'M-2',
+          slPageNumbers: [2],
+          approvedPageNumbers: [2],
+          coveredElevators: ['PE01'],
+          resolutionStatus: 'CONFIRMED',
+          notes: '',
+        },
+      ],
+    };
+
+    const extraction: GadProjectExtractionData = {
+      slPages: [
+        {
+          slot: 'slPdf',
+          pageNumber: 1,
+          sheetCategory: 'CAR_INTERIOR_DRAWING',
+          sheetCode: 'M-1',
+          extractionMethod: 'NATIVE_TEXT',
+          specParams: [
+            {
+              parameterName: '1 Floor Decoration',
+              canonicalKey: 'item_1_floor_decoration',
+              elevatorScope: ['PE01'],
+              rawValue: 'Marble White',
+              numericValue: null,
+              unit: null,
+              sourcePage: 1,
+              sourceRegion: 'SPEC_TABLE',
+              sourceView: 'CAR_INTERIOR_ITEMS',
+              extractionMethod: 'NATIVE_TEXT',
+              confidence: 0.9,
+              verificationStatus: 'NEEDS_VERIFICATION',
+            },
+          ],
+          dimensionCallouts: [],
+          floorCharts: [],
+          digitalAnnotations: [],
+          warnings: [],
+        },
+        {
+          slot: 'slPdf',
+          pageNumber: 2,
+          sheetCategory: 'CAR_INTERIOR_DRAWING',
+          sheetCode: 'M-2',
+          extractionMethod: 'NATIVE_TEXT',
+          specParams: [
+            {
+              parameterName: '1 Floor Decoration',
+              canonicalKey: 'item_1_floor_decoration',
+              elevatorScope: ['PE01'],
+              rawValue: 'Granite Grey',
+              numericValue: null,
+              unit: null,
+              sourcePage: 2,
+              sourceRegion: 'SPEC_TABLE',
+              sourceView: 'CAR_INTERIOR_ITEMS',
+              extractionMethod: 'NATIVE_TEXT',
+              confidence: 0.98,
+              verificationStatus: 'VERIFIED',
+            },
+          ],
+          dimensionCallouts: [],
+          floorCharts: [],
+          digitalAnnotations: [],
+          warnings: [],
+        },
+      ],
+      approvedPages: [
+        {
+          slot: 'approvedPdf',
+          pageNumber: 1,
+          sheetCategory: 'CAR_INTERIOR_DRAWING',
+          sheetCode: 'M-1',
+          extractionMethod: 'NATIVE_TEXT',
+          specParams: [],
+          dimensionCallouts: [],
+          floorCharts: [],
+          digitalAnnotations: [],
+          warnings: [],
+        },
+        {
+          slot: 'approvedPdf',
+          pageNumber: 2,
+          sheetCategory: 'CAR_INTERIOR_DRAWING',
+          sheetCode: 'M-2',
+          extractionMethod: 'NATIVE_TEXT',
+          specParams: [
+            {
+              parameterName: '1 Floor Decoration',
+              canonicalKey: 'item_1_floor_decoration',
+              elevatorScope: ['PE01'],
+              rawValue: 'Granite Black',
+              numericValue: null,
+              unit: null,
+              sourcePage: 2,
+              sourceRegion: 'SPEC_TABLE',
+              sourceView: 'CAR_INTERIOR_ITEMS',
+              extractionMethod: 'NATIVE_TEXT',
+              confidence: 0.98,
+              verificationStatus: 'VERIFIED',
+            },
+          ],
+          dimensionCallouts: [],
+          floorCharts: [],
+          digitalAnnotations: [],
+          warnings: [],
+        },
+      ],
+      extractedAt: nowIso,
+    };
+
+    const res = runDeterministicComparison({
+      projectId: 'ver002-no-crosslink',
+      mapping,
+      extraction,
+      redlines: null,
+      slDiscovery: [
+        makeDiscoveryPage(1, 'CAR_INTERIOR_DRAWING', { sheetCode: 'M-1', elevatorIds: ['PE01'] }),
+        makeDiscoveryPage(2, 'CAR_INTERIOR_DRAWING', { sheetCode: 'M-2', elevatorIds: ['PE01'] }),
+      ],
+      approvedDiscovery: [
+        makeDiscoveryPage(1, 'CAR_INTERIOR_DRAWING', { sheetCode: 'M-1', elevatorIds: ['PE01'] }),
+        makeDiscoveryPage(2, 'CAR_INTERIOR_DRAWING', { sheetCode: 'M-2', elevatorIds: ['PE01'] }),
+      ],
+    });
+
+    const mslRows = (res.elevatorTables?.[0]?.rows ?? []).filter(
+      (r) => r.parameterKey === 'item_1_floor_decoration'
+    );
+    const pair1Row = mslRows.find((r) => r.slPageNumber === 1);
+    const pair2Row = mslRows.find((r) => r.slPageNumber === 2);
+    assert.ok(pair1Row && pair2Row);
+    assert.strictEqual(pair1Row.status, 'VERIFY');
+    assert.strictEqual(pair2Row.status, 'MISMATCH');
+    assert.ok(pair2Row.linkedFindingId);
+    assert.notStrictEqual(pair1Row.linkedFindingId, pair2Row.linkedFindingId);
+  });
+
   it('OPT-05: applies key-group-appropriate mm bounds in areSpecValuesEquivalent', () => {
     const mkNum = (key: string, raw: string, num: number, unit: string | null) => ({
       parameterName: key,

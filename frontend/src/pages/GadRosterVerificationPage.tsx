@@ -194,6 +194,7 @@ export const GadRosterVerificationPage: React.FC<GadRosterVerificationPageProps>
       activeStep="roster"
       hasLockedMapping={hasLockedMapping}
       hasResults={hasResults}
+      isBusy={isAnyActionRunning}
       actionError={actionError}
       onNavigateStep={onNavigateStep}
       onBackToWorkspaces={onBackToWorkspaces}

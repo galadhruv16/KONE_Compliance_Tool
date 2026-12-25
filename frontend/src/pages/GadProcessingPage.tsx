@@ -81,13 +81,7 @@ export const GadProcessingPage: React.FC<GadProcessingPageProps> = ({
       sawAnalyzingRef.current = true;
       return;
     }
-    if (
-      sawAnalyzingRef.current &&
-      !isAnalyzing &&
-      hasResults &&
-      !analyzeError &&
-      !activeAnalyzeRequests.has(project.projectId)
-    ) {
+    if (sawAnalyzingRef.current && !isAnalyzing && hasResults && !analyzeError) {
       sawAnalyzingRef.current = false;
       scheduleResultsRedirect();
     }

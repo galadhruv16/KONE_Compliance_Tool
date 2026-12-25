@@ -135,6 +135,7 @@ function findLinkedFindingId(
         (approvedPageNumber != null && f.approvedPageNumber === approvedPageNumber)
     );
     if (partial) return partial.findingId;
+    return null;
   }
   return mslMatches[0]?.findingId ?? null;
 }

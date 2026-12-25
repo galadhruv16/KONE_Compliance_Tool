@@ -1302,6 +1302,21 @@ miss_path = work / "miss.dxf"
 miss_path.write_bytes(b"0\\nSECTION\\n" + b"Y" * 1024 + b"\\n0\\nEOF\\n")
 ascii_miss = disc._quick_is_gsheet_candidate({"dxfPath": str(miss_path), "originalFilename": "sheet_02.dxf"})
 
+# VER-001: Verify MTEXT \P and double-space / font-code cues still trigger candidate detection
+bs = chr(92).encode("ascii")
+mtext_cue_path = work / "mtext_cue.dxf"
+mtext_cue_path.write_bytes(b"0\\nSECTION\\n{" + bs + b"fArial;TECHNICAL}" + bs + b"PSPECIFICATION  FOR\\n0\\nEOF\\n")
+ascii_mtext_hit = disc._quick_is_gsheet_candidate({"dxfPath": str(mtext_cue_path), "originalFilename": "sheet_03.dxf"})
+
+split_rated_path = work / "split_rated.dxf"
+split_rated_path.write_bytes(b"0\\nSECTION\\nRATED  LOAD\\n" + b"Z" * 1024 + b"\\nRATED" + bs + b"PSPEED\\n0\\nEOF\\n")
+ascii_split_rated_hit = disc._quick_is_gsheet_candidate({"dxfPath": str(split_rated_path), "originalFilename": "sheet_04.dxf"})
+
+# Cross-ref note must still be ignored
+xref_path = work / "xref_cue.dxf"
+xref_path.write_bytes(b"0\\nSECTION\\nSEE TECHNICAL SPECIFICATION FOR DETAILS\\n0\\nEOF\\n")
+ascii_xref_miss = disc._quick_is_gsheet_candidate({"dxfPath": str(xref_path), "originalFilename": "sheet_05.dxf"})
+
 # 2. Binary DXF G-sheet calls flatten_dxf_sheet only once inside _discover_dxf_group_gsheets
 bin_path = work / "bin_gsheet.dxf"
 bin_path.write_bytes(b"AutoCAD Binary DXF\\r\\n\\x1a\\x00" + b"\\x00" * 64)
@@ -1358,6 +1373,9 @@ finally:
 print(json.dumps({
     "asciiHit": ascii_hit,
     "asciiMiss": ascii_miss,
+    "asciiMtextHit": ascii_mtext_hit,
+    "asciiSplitRatedHit": ascii_split_rated_hit,
+    "asciiXrefMiss": ascii_xref_miss,
     "flattenCalls": flatten_calls,
     "discoveredCount": len(res),
     "failCount": len(fails),
@@ -1371,12 +1389,18 @@ print(json.dumps({
       const res = JSON.parse(String(stdout).trim()) as {
         asciiHit: boolean;
         asciiMiss: boolean;
+        asciiMtextHit: boolean;
+        asciiSplitRatedHit: boolean;
+        asciiXrefMiss: boolean;
         flattenCalls: number;
         discoveredCount: number;
         failCount: number;
       };
       assert.equal(res.asciiHit, true);
       assert.equal(res.asciiMiss, false);
+      assert.equal(res.asciiMtextHit, true);
+      assert.equal(res.asciiSplitRatedHit, true);
+      assert.equal(res.asciiXrefMiss, false);
       assert.equal(res.flattenCalls, 1, 'Binary DXF must be flattened exactly once');
       assert.equal(res.discoveredCount, 1);
       assert.equal(res.failCount, 0);

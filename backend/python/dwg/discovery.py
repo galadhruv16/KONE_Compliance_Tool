@@ -1630,24 +1630,51 @@ def discover_single_dxf_sheet(cfg: Dict[str, Any]) -> Dict[str, Any]:
 
 _GSHEET_CHUNK_BYTES = 1024 * 1024
 _GSHEET_CHUNK_OVERLAP = 512
-_GSHEET_PRIMARY_BYTE_CUES = (
-    b"technical specification",
-    b"kone product type",
-    b"general drawing",
+_GSHEET_SEP_RE = r"(?:\s+|\\[Pp]|\\[LlOoKk~]|\{[^}]{0,80};|[;{}]){1,4}"
+_GSHEET_PRIMARY_BYTE_CUES: Tuple[Tuple[str, re.Pattern[bytes]], ...] = (
+    (
+        "technical specification",
+        re.compile(b"technical" + _GSHEET_SEP_RE.encode("ascii") + b"specification"),
+    ),
+    (
+        "kone product type",
+        re.compile(
+            b"kone"
+            + _GSHEET_SEP_RE.encode("ascii")
+            + b"product"
+            + _GSHEET_SEP_RE.encode("ascii")
+            + b"type"
+        ),
+    ),
+    (
+        "general drawing",
+        re.compile(b"general" + _GSHEET_SEP_RE.encode("ascii") + b"drawing"),
+    ),
+)
+_GSHEET_RATED_LOAD_RE = re.compile(
+    b"rated" + _GSHEET_SEP_RE.encode("ascii") + b"load"
+)
+_GSHEET_RATED_SPEED_RE = re.compile(
+    b"rated" + _GSHEET_SEP_RE.encode("ascii") + b"speed"
 )
 
 
-def _slice_has_unstripped_cue(buf_lower: bytes, needle: bytes) -> bool:
-    pos = buf_lower.find(needle)
-    while pos != -1:
-        start = max(0, pos - 160)
-        end = min(len(buf_lower), pos + len(needle) + 160)
-        cleaned = _MTEXT_FORMAT_RE.sub(" ", buf_lower[start:end].decode("latin-1", errors="ignore"))
+def _slice_has_unstripped_cue(
+    buf_lower: bytes,
+    buf_raw: bytes,
+    pattern: re.Pattern[bytes],
+    canonical_phrase: str,
+) -> bool:
+    for m in pattern.finditer(buf_lower):
+        start = max(0, m.start() - 160)
+        end = min(len(buf_raw), m.end() + 160)
+        cleaned = _MTEXT_FORMAT_RE.sub(
+            " ", buf_raw[start:end].decode("latin-1", errors="ignore")
+        )
         cleaned = _strip_cross_ref_notes(cleaned)
         cleaned = re.sub(r"\s+", " ", cleaned).lower()
-        if needle.decode("ascii") in cleaned:
+        if canonical_phrase in cleaned:
             return True
-        pos = buf_lower.find(needle, pos + 1)
     return False
 
 
@@ -1681,13 +1708,17 @@ def _quick_is_gsheet_candidate(
                 chunk_idx += 1
                 window = tail + chunk
                 low = window.lower()
-                for cue in _GSHEET_PRIMARY_BYTE_CUES:
-                    if cue in low and _slice_has_unstripped_cue(low, cue):
+                for phrase, pattern in _GSHEET_PRIMARY_BYTE_CUES:
+                    if _slice_has_unstripped_cue(low, window, pattern, phrase):
                         return True
-                if not saw_rated_load and b"rated load" in low:
-                    saw_rated_load = _slice_has_unstripped_cue(low, b"rated load")
-                if not saw_rated_speed and b"rated speed" in low:
-                    saw_rated_speed = _slice_has_unstripped_cue(low, b"rated speed")
+                if not saw_rated_load and _slice_has_unstripped_cue(
+                    low, window, _GSHEET_RATED_LOAD_RE, "rated load"
+                ):
+                    saw_rated_load = True
+                if not saw_rated_speed and _slice_has_unstripped_cue(
+                    low, window, _GSHEET_RATED_SPEED_RE, "rated speed"
+                ):
+                    saw_rated_speed = True
                 if saw_rated_load and saw_rated_speed:
                     return True
                 tail = window[-_GSHEET_CHUNK_OVERLAP:]

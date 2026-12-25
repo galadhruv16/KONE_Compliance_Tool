@@ -62,6 +62,7 @@ export const GadResultsPage: React.FC<GadResultsPageProps> = ({
       activeStep="results"
       hasLockedMapping={hasLockedMapping}
       hasResults={Boolean(results)}
+      isBusy={isComparing}
       actionError={actionError}
       onNavigateStep={onNavigateStep}
       onBackToWorkspaces={onBackToWorkspaces}

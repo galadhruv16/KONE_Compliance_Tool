@@ -153,60 +153,125 @@ export async function saveSlotPdfsStage(
       );
     }
 
-    // All slots succeeded validation & inspection; commit files and workspace state atomically.
+    // All slots succeeded validation & inspection; commit files and workspace state atomically with rollback.
     const uploadedSlotSet = new Set(stagedEntries.map((s) => s.slot));
     const now = new Date().toISOString();
+    const swapPairs: Array<{
+      staged: string;
+      target: string;
+      backup: string;
+      hadTarget: boolean;
+      touched: boolean;
+      restored: boolean;
+    }> = [];
     for (const staged of stagedEntries) {
-      await fsOps.renameWithRetry(staged.tmpPdfPath, staged.targetPdfPath);
-      await fs.rm(staged.targetThumbsDir, { recursive: true, force: true });
-      await fsOps.renameWithRetry(staged.tmpThumbsDir, staged.targetThumbsDir);
-      workspace.files[staged.slot] = {
-        originalName: path.basename(staged.file.originalName || staged.storedFilename),
-        storedFilename: staged.storedFilename,
-        sizeBytes: staged.file.sizeBytes ?? staged.sizeBytes,
-        pageCount: staged.inspection!.pageCount,
-        uploadedAt: now,
-        producer: staged.inspection!.producer,
-        creator: staged.inspection!.creator,
-        documentEncodingSummary: staged.inspection!.documentEncodingSummary,
-        pages: staged.inspection!.pages,
+      swapPairs.push({
+        staged: staged.tmpPdfPath,
+        target: staged.targetPdfPath,
+        backup: `${staged.targetPdfPath}.${nonce}.bak`,
+        hadTarget: false,
+        touched: false,
+        restored: false,
+      });
+      swapPairs.push({
+        staged: staged.tmpThumbsDir,
+        target: staged.targetThumbsDir,
+        backup: `${staged.targetThumbsDir}.${nonce}.bak`,
+        hadTarget: false,
+        touched: false,
+        restored: false,
+      });
+    }
+
+    let committed = false;
+    try {
+      for (const pair of swapPairs) {
+        pair.hadTarget = await fs
+          .access(pair.target)
+          .then(() => true)
+          .catch(() => false);
+        if (pair.hadTarget) {
+          await fs.rm(pair.backup, { recursive: true, force: true });
+          await fsOps.renameWithRetry(pair.target, pair.backup);
+        }
+        pair.touched = true;
+        await fsOps.renameWithRetry(pair.staged, pair.target);
+      }
+
+      for (const staged of stagedEntries) {
+        workspace.files[staged.slot] = {
+          originalName: path.basename(staged.file.originalName || staged.storedFilename),
+          storedFilename: staged.storedFilename,
+          sizeBytes: staged.file.sizeBytes ?? staged.sizeBytes,
+          pageCount: staged.inspection!.pageCount,
+          uploadedAt: now,
+          producer: staged.inspection!.producer,
+          creator: staged.inspection!.creator,
+          documentEncodingSummary: staged.inspection!.documentEncodingSummary,
+          pages: staged.inspection!.pages,
+        };
+      }
+
+      await Promise.all([
+        fs.rm(path.join(pagesDir, 'sl_norm'), { recursive: true, force: true }),
+        fs.rm(path.join(pagesDir, 'approved_norm'), { recursive: true, force: true }),
+        fs.rm(path.join(pagesDir, 'sl_hires'), { recursive: true, force: true }),
+        fs.rm(path.join(pagesDir, 'approved_hires'), { recursive: true, force: true }),
+        fsOps.clearDownstreamMappingAndResults(projectDir),
+      ]);
+
+      if (uploadedSlotSet.has('slPdf') && !uploadedSlotSet.has('approvedPdf') && workspace.files.approvedPdf) {
+        delete workspace.files.approvedPdf.triage;
+        delete workspace.files.approvedPdf.discovery;
+      }
+      if (uploadedSlotSet.has('approvedPdf') && !uploadedSlotSet.has('slPdf') && workspace.files.slPdf) {
+        delete workspace.files.slPdf.triage;
+        delete workspace.files.slPdf.discovery;
+      }
+      delete workspace.triageSummary;
+      delete workspace.rosterVerification;
+      delete workspace.discoverySummary;
+      delete workspace.mappingSummary;
+      delete workspace.extractionSummary;
+      delete workspace.redlineSummary;
+
+      workspace.stage =
+        workspace.files.slPdf && workspace.files.approvedPdf ? 'FILES_UPLOADED' : 'CREATED';
+      workspace.ms2Verdict = 'PENDING';
+      workspace.findingCounts = {
+        supplyLineImpact: 0,
+        localConstructionOnly: 0,
+        requiresReview: 0,
       };
+      workspace.updatedAt = now;
+
+      await fsOps.writeJsonAtomic(fsOps.getMetadataPath(projectDir), workspace);
+      committed = true;
+    } catch (commitErr) {
+      if (!committed) {
+        for (const pair of [...swapPairs].reverse()) {
+          if (!pair.touched) continue;
+          await fs.rm(pair.target, { recursive: true, force: true }).catch(() => undefined);
+          if (pair.hadTarget) {
+            try {
+              await fsOps.renameWithRetry(pair.backup, pair.target);
+              pair.restored = true;
+            } catch {
+              pair.restored = false;
+            }
+          }
+        }
+      }
+      throw commitErr;
+    } finally {
+      await Promise.all(
+        swapPairs.map((pair) =>
+          committed || !pair.hadTarget || !pair.touched || pair.restored
+            ? fs.rm(pair.backup, { recursive: true, force: true }).catch(() => undefined)
+            : Promise.resolve()
+        )
+      );
     }
-
-    await Promise.all([
-      fs.rm(path.join(pagesDir, 'sl_norm'), { recursive: true, force: true }),
-      fs.rm(path.join(pagesDir, 'approved_norm'), { recursive: true, force: true }),
-      fs.rm(path.join(pagesDir, 'sl_hires'), { recursive: true, force: true }),
-      fs.rm(path.join(pagesDir, 'approved_hires'), { recursive: true, force: true }),
-      fsOps.clearDownstreamMappingAndResults(projectDir),
-    ]);
-
-    if (uploadedSlotSet.has('slPdf') && !uploadedSlotSet.has('approvedPdf') && workspace.files.approvedPdf) {
-      delete workspace.files.approvedPdf.triage;
-      delete workspace.files.approvedPdf.discovery;
-    }
-    if (uploadedSlotSet.has('approvedPdf') && !uploadedSlotSet.has('slPdf') && workspace.files.slPdf) {
-      delete workspace.files.slPdf.triage;
-      delete workspace.files.slPdf.discovery;
-    }
-    delete workspace.triageSummary;
-    delete workspace.rosterVerification;
-    delete workspace.discoverySummary;
-    delete workspace.mappingSummary;
-    delete workspace.extractionSummary;
-    delete workspace.redlineSummary;
-
-    workspace.stage =
-      workspace.files.slPdf && workspace.files.approvedPdf ? 'FILES_UPLOADED' : 'CREATED';
-    workspace.ms2Verdict = 'PENDING';
-    workspace.findingCounts = {
-      supplyLineImpact: 0,
-      localConstructionOnly: 0,
-      requiresReview: 0,
-    };
-    workspace.updatedAt = now;
-
-    await fsOps.writeJsonAtomic(fsOps.getMetadataPath(projectDir), workspace);
     if (manageComplete) {
       const summary = stagedEntries
         .map(

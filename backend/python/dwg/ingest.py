@@ -783,15 +783,35 @@ def ingest_cad_slot(config: Dict[str, Any]) -> Dict[str, Any]:
 
         flag_suspected_duplicates(sheets)
 
-        for staged_dir, target_dir in (
-            (staged_files_dir, out_files_dir),
-            (staged_dxf_dir, out_dxf_dir),
-            (staged_thumbs_dir, out_thumbs_dir),
-        ):
-            target_dir.parent.mkdir(parents=True, exist_ok=True)
-            if target_dir.exists():
-                shutil.rmtree(target_dir)
-            shutil.move(str(staged_dir), str(target_dir))
+        swaps: List[Tuple[Path, Optional[Path], bool]] = []
+        swap_nonce = staging_dir.name
+        try:
+            for staged_dir, target_dir in (
+                (staged_files_dir, out_files_dir),
+                (staged_dxf_dir, out_dxf_dir),
+                (staged_thumbs_dir, out_thumbs_dir),
+            ):
+                target_dir.parent.mkdir(parents=True, exist_ok=True)
+                backup_dir: Optional[Path] = None
+                if target_dir.exists():
+                    backup_dir = target_dir.parent / f".{target_dir.name}.{swap_nonce}.bak"
+                    if backup_dir.exists():
+                        shutil.rmtree(backup_dir, ignore_errors=True)
+                    target_dir.rename(backup_dir)
+                swaps.append((target_dir, backup_dir, False))
+                shutil.move(str(staged_dir), str(target_dir))
+                swaps[-1] = (target_dir, backup_dir, True)
+        except Exception:
+            for target_dir, backup_dir, moved_new in reversed(swaps):
+                if moved_new and target_dir.exists():
+                    shutil.rmtree(target_dir, ignore_errors=True)
+                if backup_dir is not None and backup_dir.exists():
+                    backup_dir.rename(target_dir)
+            raise
+        else:
+            for _, backup_dir, _ in swaps:
+                if backup_dir is not None and backup_dir.exists():
+                    shutil.rmtree(backup_dir, ignore_errors=True)
 
         emit_progress(
             "FINALIZE",

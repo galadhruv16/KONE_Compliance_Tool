@@ -65,6 +65,7 @@ export const GadMappingPage: React.FC<GadMappingPageProps> = ({
       activeStep="mapping"
       hasLockedMapping={Boolean(mapping?.locked)}
       hasResults={hasResults}
+      isBusy={isBusy}
       actionError={actionError}
       onNavigateStep={onNavigateStep}
       onBackToWorkspaces={onBackToWorkspaces}
