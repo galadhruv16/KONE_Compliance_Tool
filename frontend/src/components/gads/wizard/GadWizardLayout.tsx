@@ -9,6 +9,7 @@ interface GadWizardLayoutProps {
   activeStep: GadProjectStep;
   hasLockedMapping?: boolean;
   hasResults?: boolean;
+  isBusy?: boolean;
   actionError?: string | null;
   onNavigateStep: (step: GadProjectStep) => void;
   onBackToWorkspaces: () => void;
@@ -21,6 +22,7 @@ export const GadWizardLayout: React.FC<GadWizardLayoutProps> = ({
   activeStep,
   hasLockedMapping = false,
   hasResults = false,
+  isBusy = false,
   actionError,
   onNavigateStep,
   onBackToWorkspaces,
@@ -28,7 +30,16 @@ export const GadWizardLayout: React.FC<GadWizardLayoutProps> = ({
   children,
 }) => {
   const headerRight = (
-    <button type="button" onClick={onBackToWorkspaces} style={styles.backBtn}>
+    <button
+      type="button"
+      disabled={isBusy}
+      onClick={onBackToWorkspaces}
+      style={{
+        ...styles.backBtn,
+        opacity: isBusy ? 0.55 : 1,
+        cursor: isBusy ? 'not-allowed' : 'pointer',
+      }}
+    >
       ← All GAD Projects
     </button>
   );
@@ -60,6 +71,7 @@ export const GadWizardLayout: React.FC<GadWizardLayoutProps> = ({
             isDiscovered={isDiscovered}
             isMapped={hasLockedMapping}
             isCompared={hasResults}
+            isBusy={isBusy}
             onSelectStep={onNavigateStep}
           />
 

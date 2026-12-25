@@ -391,12 +391,14 @@ export class DwgWorkspaceStore {
     });
   }
 
-  async uploadSlotBundle(
+  async uploadSlotBundles(
     projectId: string,
-    slot: DwgSlot,
-    uploadedFiles: Array<{ tempPath: string; originalName: string }>,
-    uploadKind: 'ZIP' | 'MULTI_FILE',
-    sourceLabel: string,
+    entries: Array<{
+      slot: DwgSlot;
+      uploadedFiles: Array<{ tempPath: string; originalName: string }>;
+      uploadKind: 'ZIP' | 'MULTI_FILE';
+      sourceLabel: string;
+    }>,
     ingestWorker: DwgIngestWorker,
     progressRange?: {
       startPercent: number;
@@ -410,57 +412,101 @@ export class DwgWorkspaceStore {
       const workspace = await this.getProject(projectId);
       if (!workspace) throw new ProjectNotFoundError();
 
-      if (uploadedFiles.length === 0) {
+      if (entries.length === 0) {
         throw new PdfValidationError('EMPTY_CAD_UPLOAD', 'No CAD files were uploaded.', 400);
+      }
+      // Pre-validate every slot entry before touching disk or starting progress.
+      try {
+        for (const entry of entries) {
+          if (entry.uploadedFiles.length === 0) {
+            throw new PdfValidationError('EMPTY_CAD_UPLOAD', 'No CAD files were uploaded.', 400);
+          }
+          for (const f of entry.uploadedFiles) {
+            const ext = path.extname(f.originalName || f.tempPath).toLowerCase();
+            if (ext !== '.dwg' && ext !== '.dxf' && ext !== '.zip') {
+              throw new PdfValidationError(
+                'UNSUPPORTED_CAD_FORMAT',
+                `Unsupported CAD upload extension: ${ext || '(none)'}. Expected .dwg, .dxf, or .zip.`,
+                400
+              );
+            }
+          }
+        }
+      } catch (err) {
+        this.progressTracker.fail(
+          projectId,
+          err instanceof PdfValidationError ? err.code : 'DWG_INGEST_FAILED',
+          err instanceof Error ? sanitizeWorkerText(err.message) : 'CAD upload failed validation.'
+        );
+        throw err;
       }
 
       await this.ensureProjectSubdirs(projectDir);
-      const { rawDir, dxfDir, thumbsDir, hiresDir } = buildDwgSlotDirs(projectDir, slot);
       const nonce = crypto.randomBytes(6).toString('hex');
-      const swapPairs = [
-        {
-          staged: `${rawDir}.${nonce}.tmp`,
-          target: rawDir,
-          backup: `${rawDir}.${nonce}.bak`,
-          hadTarget: false,
-          touched: false,
-          restored: false,
-        },
-        {
-          staged: `${dxfDir}.${nonce}.tmp`,
-          target: dxfDir,
-          backup: `${dxfDir}.${nonce}.bak`,
-          hadTarget: false,
-          touched: false,
-          restored: false,
-        },
-        {
-          staged: `${thumbsDir}.${nonce}.tmp`,
-          target: thumbsDir,
-          backup: `${thumbsDir}.${nonce}.bak`,
-          hadTarget: false,
-          touched: false,
-          restored: false,
-        },
-      ];
+      const allSwapPairs: Array<{
+        staged: string;
+        target: string;
+        backup: string;
+        hadTarget: boolean;
+        touched: boolean;
+        restored: boolean;
+      }> = [];
+
+      const stagedSlots = entries.map((entry) => {
+        const { rawDir, dxfDir, thumbsDir, hiresDir } = buildDwgSlotDirs(projectDir, entry.slot);
+        const swapPairs = [
+          {
+            staged: `${rawDir}.${nonce}.tmp`,
+            target: rawDir,
+            backup: `${rawDir}.${nonce}.bak`,
+            hadTarget: false,
+            touched: false,
+            restored: false,
+          },
+          {
+            staged: `${dxfDir}.${nonce}.tmp`,
+            target: dxfDir,
+            backup: `${dxfDir}.${nonce}.bak`,
+            hadTarget: false,
+            touched: false,
+            restored: false,
+          },
+          {
+            staged: `${thumbsDir}.${nonce}.tmp`,
+            target: thumbsDir,
+            backup: `${thumbsDir}.${nonce}.bak`,
+            hadTarget: false,
+            touched: false,
+            restored: false,
+          },
+        ];
+        allSwapPairs.push(...swapPairs);
+        return {
+          ...entry,
+          hiresDir,
+          swapPairs,
+          ingested: null as Awaited<ReturnType<DwgIngestWorker['ingestSlot']>> | null,
+        };
+      });
 
       const startPercent = progressRange?.startPercent ?? 5;
       const endPercent = progressRange?.endPercent ?? 92;
       const manageStart = progressRange?.manageStart !== false;
       const manageComplete = progressRange?.manageComplete !== false;
+      const totalFiles = entries.reduce((sum, e) => sum + e.uploadedFiles.length, 0);
 
       if (manageStart) {
         this.progressTracker.start(
           projectId,
           'UPLOAD_INSPECT',
-          Math.max(1, uploadedFiles.length),
-          `Ingesting ${slot === 'slDwg' ? 'Supply-Line' : 'Customer-Approved'} CAD files...`,
+          Math.max(1, totalFiles),
+          `Ingesting ${entries.map((e) => (e.slot === 'slDwg' ? 'Supply-Line' : 'Customer-Approved')).join(' & ')} CAD files...`,
           'UNPACK'
         );
       }
 
       const rollbackSwaps = async (): Promise<void> => {
-        for (const pair of [...swapPairs].reverse()) {
+        for (const pair of [...allSwapPairs].reverse()) {
           if (!pair.touched) continue;
           await fs.rm(pair.target, { recursive: true, force: true }).catch(() => undefined);
           if (pair.hadTarget) {
@@ -477,32 +523,40 @@ export class DwgWorkspaceStore {
       let committed = false;
       try {
         await Promise.all(
-          swapPairs.map((pair) => fs.mkdir(pair.staged, { recursive: true }))
+          allSwapPairs.map((pair) => fs.mkdir(pair.staged, { recursive: true }))
         );
 
-        const ingested = await ingestWorker.ingestSlot(
-          {
-            slot,
-            uploadedFiles,
-            outFilesDir: swapPairs[0]!.staged,
-            outDxfDir: swapPairs[1]!.staged,
-            outThumbsDir: swapPairs[2]!.staged,
-            renderThumbnails: true,
-          },
-          (evt) => {
-            this.progressTracker.update(projectId, {
-              phase: evt.phase,
-              percent: mapRangePercent(evt.current, evt.total, startPercent, endPercent),
-              current: evt.current,
-              total: evt.total,
-              message: evt.message,
-              pageNumber: evt.pageNumber,
-              sheetCode: evt.sheetCode,
-            });
-          }
-        );
+        const span = endPercent - startPercent;
+        for (let i = 0; i < stagedSlots.length; i += 1) {
+          const item = stagedSlots[i]!;
+          const slotStart = Math.round(startPercent + (span * i) / stagedSlots.length);
+          const slotEnd = Math.round(startPercent + (span * (i + 1)) / stagedSlots.length);
 
-        for (const pair of swapPairs) {
+          item.ingested = await ingestWorker.ingestSlot(
+            {
+              slot: item.slot,
+              uploadedFiles: item.uploadedFiles,
+              outFilesDir: item.swapPairs[0]!.staged,
+              outDxfDir: item.swapPairs[1]!.staged,
+              outThumbsDir: item.swapPairs[2]!.staged,
+              renderThumbnails: true,
+            },
+            (evt) => {
+              this.progressTracker.update(projectId, {
+                phase: evt.phase,
+                percent: mapRangePercent(evt.current, evt.total, slotStart, slotEnd),
+                current: evt.current,
+                total: evt.total,
+                message: evt.message,
+                pageNumber: evt.pageNumber,
+                sheetCode: evt.sheetCode,
+              });
+            }
+          );
+        }
+
+        // All slots succeeded ingestion; swap staged directories and persist workspace atomically.
+        for (const pair of allSwapPairs) {
           pair.hadTarget = await fs
             .access(pair.target)
             .then(() => true)
@@ -515,24 +569,30 @@ export class DwgWorkspaceStore {
           await this.fsOps.renameWithRetry(pair.staged, pair.target);
         }
 
-        await fs.rm(hiresDir, { recursive: true, force: true });
-        await fs.mkdir(hiresDir, { recursive: true });
+        for (const item of stagedSlots) {
+          await fs.rm(item.hiresDir, { recursive: true, force: true });
+          await fs.mkdir(item.hiresDir, { recursive: true });
+        }
 
         const now = new Date().toISOString();
-        const metadata: DwgSlotMetadata = {
-          uploadedAt: now,
-          uploadKind: ingested.uploadKind ?? uploadKind,
-          sourceLabel,
-          totalFilesReceived: ingested.totalFilesReceived,
-          activeSheetCount: ingested.activeSheetCount,
-          ignoredFiles: ingested.ignoredFiles,
-          sheets: ingested.sheets,
-        };
+        const uploadedSlotSet = new Set(stagedSlots.map((s) => s.slot));
+        for (const item of stagedSlots) {
+          const ingested = item.ingested!;
+          const metadata: DwgSlotMetadata = {
+            uploadedAt: now,
+            uploadKind: ingested.uploadKind ?? item.uploadKind,
+            sourceLabel: item.sourceLabel,
+            totalFilesReceived: ingested.totalFilesReceived,
+            activeSheetCount: ingested.activeSheetCount,
+            ignoredFiles: ingested.ignoredFiles,
+            sheets: ingested.sheets,
+          };
+          workspace.files[item.slot] = metadata;
+        }
 
-        workspace.files[slot] = metadata;
-        if (slot === 'slDwg' && workspace.files.approvedDwg) {
+        if (uploadedSlotSet.has('slDwg') && !uploadedSlotSet.has('approvedDwg') && workspace.files.approvedDwg) {
           delete workspace.files.approvedDwg.discovery;
-        } else if (slot === 'approvedDwg' && workspace.files.slDwg) {
+        } else if (uploadedSlotSet.has('approvedDwg') && !uploadedSlotSet.has('slDwg') && workspace.files.slDwg) {
           delete workspace.files.slDwg.discovery;
         }
 
@@ -545,10 +605,13 @@ export class DwgWorkspaceStore {
         await this.fsOps.writeJsonAtomic(this.fsOps.getMetadataPath(projectDir), workspace);
         committed = true;
         if (manageComplete) {
-          this.progressTracker.complete(
-            projectId,
-            `Ingested ${ingested.sheets.length} sheet(s) for ${slot === 'slDwg' ? 'Supply-Line' : 'Customer-Approved'}.`
-          );
+          const summary = stagedSlots
+            .map(
+              (s) =>
+                `${s.ingested!.sheets.length} sheet(s) for ${s.slot === 'slDwg' ? 'Supply-Line' : 'Customer-Approved'}`
+            )
+            .join(', ');
+          this.progressTracker.complete(projectId, `Ingested ${summary}.`);
         }
         return workspace;
       } catch (err) {
@@ -565,7 +628,7 @@ export class DwgWorkspaceStore {
         throw err;
       } finally {
         await Promise.all(
-          swapPairs.flatMap((pair) => {
+          allSwapPairs.flatMap((pair) => {
             const ops: Promise<void>[] = [
               fs.rm(pair.staged, { recursive: true, force: true }).catch(() => undefined),
             ];
@@ -579,6 +642,28 @@ export class DwgWorkspaceStore {
         );
       }
     });
+  }
+
+  async uploadSlotBundle(
+    projectId: string,
+    slot: DwgSlot,
+    uploadedFiles: Array<{ tempPath: string; originalName: string }>,
+    uploadKind: 'ZIP' | 'MULTI_FILE',
+    sourceLabel: string,
+    ingestWorker: DwgIngestWorker,
+    progressRange?: {
+      startPercent: number;
+      endPercent: number;
+      manageStart?: boolean;
+      manageComplete?: boolean;
+    }
+  ): Promise<DwgProjectWorkspace> {
+    return this.uploadSlotBundles(
+      projectId,
+      [{ slot, uploadedFiles, uploadKind, sourceLabel }],
+      ingestWorker,
+      progressRange
+    );
   }
 
   async updateSheetOverride(
@@ -883,7 +968,11 @@ export class DwgWorkspaceStore {
         appMeta.discovery = appDiscovery;
 
         const now = new Date().toISOString();
+        const existingMapping = await this.fsOps.readJsonOptional<GadProjectMapping>(
+          this.fsOps.getMappingPath(projectDir)
+        );
         const mapping = proposeProjectMapping(slDiscovery, appDiscovery, confirmedRoster);
+        mapping.version = existingMapping ? existingMapping.version + 1 : 1;
 
         await this.fsOps.clearDownstreamResultsOnly(projectDir, { createCropsDir: false });
         await fs.rm(path.join(projectDir, 'pages', 'overlays'), { recursive: true, force: true });

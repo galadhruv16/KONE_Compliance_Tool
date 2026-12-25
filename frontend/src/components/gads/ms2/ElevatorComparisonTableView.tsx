@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { getGadThumbnailUrl } from '../../../services/gadApi.js';
 import type {
   GadElevatorComparisonRow,
@@ -81,6 +81,8 @@ export const ElevatorComparisonTableView: React.FC<ElevatorComparisonTableViewPr
   const [draftComment, setDraftComment] = useState<string>('');
   const [savingRowId, setSavingRowId] = useState<string | null>(null);
   const [rowError, setRowError] = useState<string | null>(null);
+  const editingRowIdRef = useRef<string | null>(null);
+  editingRowIdRef.current = editingRowId;
 
   const hasMslRows = useMemo(
     () => tables.some((t) => t.rows.some((r) => r.section === 'MSL_ITEMS')),
@@ -117,6 +119,7 @@ export const ElevatorComparisonTableView: React.FC<ElevatorComparisonTableViewPr
   }, [scopedRows, statusFilter]);
 
   const openEditor = (row: GadElevatorComparisonRow) => {
+    if (savingRowId !== null) return;
     if (editingRowId === row.rowId) {
       setEditingRowId(null);
       setRowError(null);
@@ -135,6 +138,7 @@ export const ElevatorComparisonTableView: React.FC<ElevatorComparisonTableViewPr
   ) => {
     setRowError(null);
     setSavingRowId(row.rowId);
+    const settlingId = row.rowId;
     try {
       const nextSl =
         draftSlVal.trim() && draftSlVal.trim() !== (row.slValue ?? '').trim()
@@ -150,11 +154,15 @@ export const ElevatorComparisonTableView: React.FC<ElevatorComparisonTableViewPr
         correctedApprovedValue: nextApp,
         comment: draftComment.trim(),
       });
-      setEditingRowId(null);
+      if (editingRowIdRef.current === settlingId) {
+        setEditingRowId(null);
+      }
     } catch (err) {
-      setRowError(err instanceof Error ? err.message : 'Failed to save verification.');
+      if (editingRowIdRef.current === settlingId) {
+        setRowError(err instanceof Error ? err.message : 'Failed to save verification.');
+      }
     } finally {
-      setSavingRowId(null);
+      setSavingRowId((prev) => (prev === settlingId ? null : prev));
     }
   };
 
@@ -436,10 +444,14 @@ export const ElevatorComparisonTableView: React.FC<ElevatorComparisonTableViewPr
                             {canVerify && (
                               <button
                                 type="button"
+                                disabled={savingRowId !== null}
                                 onClick={() => openEditor(row)}
                                 style={{
                                   ...localStyles.verifyBtn,
                                   ...(isEditing ? localStyles.verifyBtnActive : {}),
+                                  ...(savingRowId !== null
+                                    ? { opacity: 0.55, cursor: 'not-allowed' }
+                                    : {}),
                                 }}
                               >
                                 {isEditing

@@ -1351,13 +1351,23 @@ def _discover_single_flattened_sheet(
     return discovery, sap_by_elevator, all_lines
 
 
-def _discover_single_dxf_internal(cfg: Dict[str, Any]) -> Tuple[Dict[str, Any], Dict[str, str], List[str]]:
+def _discover_single_dxf_internal(
+    cfg: Dict[str, Any],
+    flattened_cache: Optional[Dict[str, FlattenedDwgSheet]] = None,
+) -> Tuple[Dict[str, Any], Dict[str, str], List[str]]:
     dxf_path = Path(str(cfg["dxfPath"]))
     layout_name = cfg.get("layoutName")
-    sheet = flatten_dxf_sheet(
-        dxf_path,
-        layout_name=str(layout_name) if layout_name else None,
+    cache_key = str(dxf_path)
+    sheet = (
+        flattened_cache.get(cache_key)
+        if flattened_cache is not None and not layout_name
+        else None
     )
+    if sheet is None:
+        sheet = flatten_dxf_sheet(
+            dxf_path,
+            layout_name=str(layout_name) if layout_name else None,
+        )
     return _discover_single_flattened_sheet(cfg, sheet)
 
 
@@ -1408,12 +1418,15 @@ def _discover_dxf_group_gsheets(
     dxf_path = Path(str(group_cfgs[0]["dxfPath"]))
     has_layouts = any(bool(cfg.get("layoutName")) for cfg in group_cfgs)
     if not has_layouts:
+        flattened_cache: Dict[str, FlattenedDwgSheet] = {}
         for cfg in group_cfgs:
-            if not _quick_is_gsheet_candidate(cfg):
+            if not _quick_is_gsheet_candidate(cfg, flattened_cache=flattened_cache):
                 continue
             page_num = _safe_page_number(cfg.get("pageNumber"))
             try:
-                results.append(_discover_single_dxf_internal(cfg))
+                results.append(
+                    _discover_single_dxf_internal(cfg, flattened_cache=flattened_cache)
+                )
             except Exception as exc:
                 failures.append((page_num, _failure_exception_name(exc)))
         return results, failures
@@ -1615,7 +1628,33 @@ def discover_single_dxf_sheet(cfg: Dict[str, Any]) -> Dict[str, Any]:
         return _failed_discovery_payload(cfg.get("pageNumber"), exc)
 
 
-def _quick_is_gsheet_candidate(sheet_cfg: Dict[str, Any]) -> bool:
+_GSHEET_CHUNK_BYTES = 1024 * 1024
+_GSHEET_CHUNK_OVERLAP = 512
+_GSHEET_PRIMARY_BYTE_CUES = (
+    b"technical specification",
+    b"kone product type",
+    b"general drawing",
+)
+
+
+def _slice_has_unstripped_cue(buf_lower: bytes, needle: bytes) -> bool:
+    pos = buf_lower.find(needle)
+    while pos != -1:
+        start = max(0, pos - 160)
+        end = min(len(buf_lower), pos + len(needle) + 160)
+        cleaned = _MTEXT_FORMAT_RE.sub(" ", buf_lower[start:end].decode("latin-1", errors="ignore"))
+        cleaned = _strip_cross_ref_notes(cleaned)
+        cleaned = re.sub(r"\s+", " ", cleaned).lower()
+        if needle.decode("ascii") in cleaned:
+            return True
+        pos = buf_lower.find(needle, pos + 1)
+    return False
+
+
+def _quick_is_gsheet_candidate(
+    sheet_cfg: Dict[str, Any],
+    flattened_cache: Optional[Dict[str, FlattenedDwgSheet]] = None,
+) -> bool:
     filename = str(sheet_cfg.get("originalFilename") or "")
     if "G-" in filename.upper():
         return True
@@ -1626,12 +1665,43 @@ def _quick_is_gsheet_candidate(sheet_cfg: Dict[str, Any]) -> bool:
     if not dxf_path.is_file():
         return False
     try:
-        raw_bytes = dxf_path.read_bytes()
-        decoded = raw_bytes.decode("latin-1", errors="ignore")
-        if _contains_gsheet_cue(decoded):
-            return True
-        if raw_bytes.startswith(b"AutoCAD Binary DXF"):
-            sheet = flatten_dxf_sheet(dxf_path)
+        is_binary = False
+        saw_rated_load = False
+        saw_rated_speed = False
+        tail = b""
+        with dxf_path.open("rb") as fh:
+            chunk_idx = 0
+            while True:
+                chunk = fh.read(_GSHEET_CHUNK_BYTES)
+                if not chunk:
+                    break
+                if chunk_idx == 0 and chunk.startswith(b"AutoCAD Binary DXF"):
+                    is_binary = True
+                    break
+                chunk_idx += 1
+                window = tail + chunk
+                low = window.lower()
+                for cue in _GSHEET_PRIMARY_BYTE_CUES:
+                    if cue in low and _slice_has_unstripped_cue(low, cue):
+                        return True
+                if not saw_rated_load and b"rated load" in low:
+                    saw_rated_load = _slice_has_unstripped_cue(low, b"rated load")
+                if not saw_rated_speed and b"rated speed" in low:
+                    saw_rated_speed = _slice_has_unstripped_cue(low, b"rated speed")
+                if saw_rated_load and saw_rated_speed:
+                    return True
+                tail = window[-_GSHEET_CHUNK_OVERLAP:]
+        if is_binary:
+            cache_key = str(dxf_path)
+            sheet = (
+                flattened_cache.get(cache_key)
+                if flattened_cache is not None
+                else None
+            )
+            if sheet is None:
+                sheet = flatten_dxf_sheet(dxf_path)
+                if flattened_cache is not None:
+                    flattened_cache[cache_key] = sheet
             joined = "\n".join(
                 a.text for a in sheet.text_atoms if a.in_frame and not a.occluded_by_wipeout
             )

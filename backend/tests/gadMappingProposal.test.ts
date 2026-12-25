@@ -1018,4 +1018,83 @@ print(json.dumps(res))
       0
     );
   });
+
+  it('OPT-06: marks co-hosted Landing Opening SL sheet as used and keeps disjoint Floor Chart towers separate', () => {
+    // 1. Co-hosted Landing Opening pairing (REV-110)
+    const coHostedMapping = proposeProjectMapping(
+      [
+        makeDiscoveryPage(1, 'LAYOUT_B_SHEET', {
+          sheetCode: 'B-9',
+          elevatorIds: ['T1-PE01'],
+          subViews: ['LANDING_OPENING_VIEW'],
+        }),
+      ],
+      [
+        makeDiscoveryPage(1, 'LAYOUT_B_SHEET', {
+          sheetCode: 'B-9',
+          elevatorIds: ['T2-PE01'],
+          subViews: ['LANDING_OPENING_VIEW'],
+        }),
+      ]
+    );
+    assert.strictEqual(
+      coHostedMapping.sheetPairs.filter((p) => p.pairKind === 'EXACT_MATCH').length,
+      1
+    );
+    assert.strictEqual(
+      coHostedMapping.sheetPairs.filter((p) => p.pairKind === 'UNMATCHED_SL_SHEET').length,
+      0
+    );
+
+    // 2. Disjoint tower Floor Charts plus an empty-elevatorIds Floor Chart (REV-113)
+    const fcMapping = proposeProjectMapping(
+      [
+        makeDiscoveryPage(1, 'FLOOR_CHART', {
+          sheetCode: 'B-1',
+          elevatorIds: ['T1-PE01'],
+          subViews: ['FLOOR_CHART_SCHEDULE'],
+        }),
+        makeDiscoveryPage(2, 'FLOOR_CHART', {
+          sheetCode: 'B-2',
+          elevatorIds: ['T2-PE01'],
+          subViews: ['FLOOR_CHART_SCHEDULE'],
+        }),
+        makeDiscoveryPage(3, 'FLOOR_CHART', {
+          sheetCode: 'B-3',
+          elevatorIds: [],
+          subViews: ['FLOOR_CHART_SCHEDULE'],
+        }),
+      ],
+      [
+        makeDiscoveryPage(1, 'FLOOR_CHART', {
+          sheetCode: 'B-1',
+          elevatorIds: ['T1-PE01'],
+          subViews: ['FLOOR_CHART_SCHEDULE'],
+        }),
+        makeDiscoveryPage(2, 'FLOOR_CHART', {
+          sheetCode: 'B-2',
+          elevatorIds: ['T2-PE01'],
+          subViews: ['FLOOR_CHART_SCHEDULE'],
+        }),
+      ]
+    );
+    const pairedFcs = fcMapping.sheetPairs.filter((p) => p.pairKind === 'FLOOR_CHART_LINK');
+    assert.strictEqual(pairedFcs.length, 2, 'Tower A and Tower B must remain separate pairs');
+    assert.deepStrictEqual(
+      pairedFcs.find((p) => p.slPageNumbers.includes(1))?.approvedPageNumbers,
+      [1]
+    );
+    assert.deepStrictEqual(
+      pairedFcs.find((p) => p.slPageNumbers.includes(2))?.approvedPageNumbers,
+      [2]
+    );
+    assert.deepStrictEqual(
+      pairedFcs.find((p) => p.slPageNumbers.includes(1))?.coveredElevators,
+      ['T1-PE01']
+    );
+    assert.deepStrictEqual(
+      pairedFcs.find((p) => p.slPageNumbers.includes(2))?.coveredElevators,
+      ['T2-PE01']
+    );
+  });
 });

@@ -395,8 +395,11 @@ export function getDwgProgressUrl(projectId: string): string {
   return `${API_BASE_URL}/dwg-gads/projects/${encodeURIComponent(projectId)}/progress`;
 }
 
-export async function getDwgProgress(projectId: string): Promise<GadProgressEvent> {
-  const res = await fetch(getDwgProgressUrl(projectId));
+export async function getDwgProgress(
+  projectId: string,
+  signal?: AbortSignal
+): Promise<GadProgressEvent> {
+  const res = await fetch(getDwgProgressUrl(projectId), signal ? { signal } : undefined);
   const data = await parseApiJson<{ progress: GadProgressEvent }>(res);
   return data.progress;
 }

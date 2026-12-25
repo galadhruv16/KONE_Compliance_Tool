@@ -42,43 +42,27 @@ export function createIngestTriageHandlers(
           return;
         }
 
-        const uploadedSlots: GadPdfSlot[] = [];
-        let latestWorkspace = await store.getProject(req.params.projectId);
-        if (!latestWorkspace) {
-          throw new ProjectNotFoundError();
-        }
-
         const slotEntries: Array<{ slot: GadPdfSlot; file?: Express.Multer.File }> = [
           { slot: 'slPdf', file: slFile },
           { slot: 'approvedPdf', file: approvedFile },
         ];
-
         const presentEntries = slotEntries.filter(
           (entry): entry is { slot: GadPdfSlot; file: Express.Multer.File } => Boolean(entry.file)
         );
-        const uploadingBoth = presentEntries.length === 2;
-
-        for (let i = 0; i < presentEntries.length; i += 1) {
-          const { slot, file } = presentEntries[i]!;
-          const progressRange = uploadingBoth
-            ? i === 0
-              ? { startPct: 5, endPct: 48, manageStart: true, manageComplete: false }
-              : { startPct: 50, endPct: 95, manageStart: false, manageComplete: true }
-            : undefined;
-          latestWorkspace = await store.saveSlotPdf(
-            req.params.projectId,
+        const uploadedSlots = presentEntries.map((entry) => entry.slot);
+        const latestWorkspace = await store.saveSlotPdfs(
+          req.params.projectId,
+          presentEntries.map(({ slot, file }) => ({
             slot,
-            {
+            file: {
               originalName: file.originalname,
               filePath: file.path,
               buffer: file.buffer,
               sizeBytes: file.size,
             },
-            inspector,
-            progressRange
-          );
-          uploadedSlots.push(slot);
-        }
+          })),
+          inspector
+        );
 
         logger.info('Uploaded and inventoried GAD PDFs', {
           event: 'gad.workspace.files_uploaded',

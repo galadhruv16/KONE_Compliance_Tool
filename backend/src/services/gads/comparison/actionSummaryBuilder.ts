@@ -621,10 +621,11 @@ export function buildProjectActionSummary(
     itemsByLift.set(liftId, []);
   }
 
-  // Track rows already represented by elevatorTables for strict deduplication
+  // Track findings already represented by elevatorTables for strict deduplication
+  // without hiding mismatches from other sheet pairs that share the same parameterKey.
   const representedFindingIds = new Set<string>();
   const representedLiftFindingKeys = new Set<string>();
-  const representedLiftParamKeys = new Set<string>();
+  const representedUnlinkedNonMatchLiftParamKeys = new Set<string>();
 
   for (const tbl of tables) {
     const liftItems = ensureLiftItems(tbl.elevatorId);
@@ -632,8 +633,9 @@ export function buildProjectActionSummary(
       if (row.linkedFindingId) {
         representedFindingIds.add(row.linkedFindingId);
         representedLiftFindingKeys.add(`${row.elevatorId}::${row.linkedFindingId}`);
+      } else if (row.status !== 'MATCH') {
+        representedUnlinkedNonMatchLiftParamKeys.add(`${row.elevatorId}::${row.parameterKey}`);
       }
-      representedLiftParamKeys.add(`${row.elevatorId}::${row.parameterKey}`);
       const linkedFinding = row.linkedFindingId
         ? findingsById.get(row.linkedFindingId)
         : undefined;
@@ -689,7 +691,7 @@ export function buildProjectActionSummary(
         for (const liftId of finding.elevatorIds) {
           if (
             representedLiftFindingKeys.has(`${liftId}::${finding.findingId}`) ||
-            representedLiftParamKeys.has(`${liftId}::${finding.parameterKey}`)
+            representedUnlinkedNonMatchLiftParamKeys.has(`${liftId}::${finding.parameterKey}`)
           ) {
             continue;
           }

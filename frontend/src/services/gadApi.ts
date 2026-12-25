@@ -199,9 +199,13 @@ export async function analyzeGadProject(
   }>(res);
 }
 
-export async function getGadProgress(projectId: string): Promise<GadProgressEvent> {
+export async function getGadProgress(
+  projectId: string,
+  signal?: AbortSignal
+): Promise<GadProgressEvent> {
   const res = await fetch(
-    `${API_BASE_URL}/gads/projects/${encodeURIComponent(projectId)}/progress`
+    `${API_BASE_URL}/gads/projects/${encodeURIComponent(projectId)}/progress`,
+    signal ? { signal } : undefined
   );
   const data = await parseApiJson<{ progress: GadProgressEvent }>(res);
   return data.progress;

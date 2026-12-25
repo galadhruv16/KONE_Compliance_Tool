@@ -832,4 +832,128 @@ print(json.dumps(res))
     assert.equal(res.genericUniform8, true);
     assert.equal(res.revLayer6, true);
   });
+
+  it('occludes viewport-projected Model Space text under a Paper Space WIPEOUT while keeping later Paper Space text visible', async () => {
+    const workDir = await fs.mkdtemp(path.join(os.tmpdir(), 'kone-dwg-flat-wipeout-'));
+    try {
+      const script = `
+import json, sys
+from pathlib import Path
+import ezdxf
+sys.path.insert(0, ${JSON.stringify(PYTHON_DIR)})
+from dwg.flattener import build_world_model_cache, flatten_dxf_doc_layout
+
+work = Path(sys.argv[1])
+doc = ezdxf.new("R2010")
+msp = doc.modelspace()
+# Model space text centered at (500, 350)
+msp.add_text("MODEL HIDDEN TEXT", dxfattribs={"height": 10}).set_placement((500, 350))
+
+ps = doc.layouts.new("G-1")
+ps.add_lwpolyline([(0, 0), (1000, 0), (1000, 700), (0, 700)], close=True)
+# Viewport covering the full layout mapping model (0..1000, 0..700) 1:1
+ps.add_viewport(
+    center=(500, 350),
+    size=(1000, 700),
+    view_center_point=(500, 350),
+    view_height=700,
+    dxfattribs={"status": 1, "id": 2},
+)
+# Paper Space wipeout covering (400..600, 250..450)
+ps.add_wipeout([(400, 250), (600, 250), (600, 450), (400, 450)])
+# Paper Space text drawn AFTER the wipeout inside the same box
+ps.add_text("PAPER VISIBLE TEXT", dxfattribs={"height": 10}).set_placement((500, 350))
+
+path = work / "wipeout_vp.dxf"
+doc.saveas(path)
+loaded = ezdxf.readfile(path)
+cache = build_world_model_cache(loaded, set())
+sheet = flatten_dxf_doc_layout(loaded, path, "G-1", off_frozen=set(), unresolved_xrefs=[], msp_cache=cache)
+out = {t.text: t.occluded_by_wipeout for t in sheet.text_atoms}
+print(json.dumps(out))
+`;
+      const res = await runPythonJson<Record<string, boolean>>(script, [workDir]);
+      assert.equal(res['MODEL HIDDEN TEXT'], true);
+      assert.equal(res['PAPER VISIBLE TEXT'], false);
+    } finally {
+      await fs.rm(workDir, { recursive: true, force: true });
+    }
+  });
+
+  it('emits segments for off-center ARCs crossing the frame while culling completely off-sheet ARCs', async () => {
+    const workDir = await fs.mkdtemp(path.join(os.tmpdir(), 'kone-dwg-flat-arc-'));
+    try {
+      const script = `
+import json, sys
+from pathlib import Path
+import ezdxf
+sys.path.insert(0, ${JSON.stringify(PYTHON_DIR)})
+from dwg.flattener import build_world_model_cache, flatten_dxf_doc_layout, flatten_dxf_sheet
+
+work = Path(sys.argv[1])
+
+def make_dxf(add_crossing_arc: bool, path: Path):
+    doc = ezdxf.new("R2010")
+    b = doc.blocks.new("Border")
+    b.add_lwpolyline([(0, 0), (1000, 0), (1000, 700), (0, 700)], close=True)
+    msp = doc.modelspace()
+    msp.add_blockref("Border", insert=(0, 0))
+    if add_crossing_arc:
+        # Center well outside left edge (-200, 350), radius 400 -> crosses into (200, 350)
+        msp.add_arc(center=(-200, 350), radius=400, start_angle=-45, end_angle=45, dxfattribs={"layer": "ARC_CROSS"})
+    # Completely off-sheet arc far outside frame
+    msp.add_arc(center=(5000, 5000), radius=100, start_angle=0, end_angle=90, dxfattribs={"layer": "ARC_OUT"})
+    doc.saveas(path)
+
+p_with = work / "with_arc.dxf"
+p_without = work / "without_arc.dxf"
+make_dxf(True, p_with)
+make_dxf(False, p_without)
+
+s_with = flatten_dxf_sheet(p_with)
+s_without = flatten_dxf_sheet(p_without)
+
+# Also check Paper Space flatten_dxf_doc_layout
+doc_ps = ezdxf.new("R2010")
+b_ps = doc_ps.blocks.new("Border")
+b_ps.add_lwpolyline([(0, 0), (1000, 0), (1000, 700), (0, 700)], close=True)
+ps = doc_ps.layouts.new("I-1")
+ps.add_blockref("Border", insert=(0, 0))
+ps.add_arc(center=(-200, 350), radius=400, start_angle=-45, end_angle=45, dxfattribs={"layer": "ARC_CROSS"})
+ps.add_arc(center=(5000, 5000), radius=100, start_angle=0, end_angle=90, dxfattribs={"layer": "ARC_OUT"})
+p_ps = work / "ps_arc.dxf"
+doc_ps.saveas(p_ps)
+loaded_ps = ezdxf.readfile(p_ps)
+s_ps = flatten_dxf_doc_layout(loaded_ps, p_ps, "I-1", off_frozen=set(), unresolved_xrefs=[], msp_cache=build_world_model_cache(loaded_ps, set()))
+
+print(json.dumps({
+    "msCrossCount": sum(1 for ln in s_with.lines if ln.layer == "ARC_CROSS"),
+    "msOutCount": sum(1 for ln in s_with.lines if ln.layer == "ARC_OUT"),
+    "msOffWith": s_with.off_sheet_entity_count,
+    "msOffWithout": s_without.off_sheet_entity_count,
+    "psCrossCount": sum(1 for ln in s_ps.lines if ln.layer == "ARC_CROSS"),
+    "psOutCount": sum(1 for ln in s_ps.lines if ln.layer == "ARC_OUT"),
+    "psOffCount": s_ps.off_sheet_entity_count,
+}))
+`;
+      const res = await runPythonJson<{
+        msCrossCount: number;
+        msOutCount: number;
+        msOffWith: number;
+        msOffWithout: number;
+        psCrossCount: number;
+        psOutCount: number;
+        psOffCount: number;
+      }>(script, [workDir]);
+      assert.ok(res.msCrossCount >= 1, 'MS off-center crossing ARC must emit segments');
+      assert.equal(res.msOutCount, 0);
+      assert.ok(res.msOffWithout >= 1, 'Completely off-sheet MS ARC must increment off_sheet_entity_count');
+      assert.equal(res.msOffWith, res.msOffWithout, 'Crossing MS ARC must not increment off_sheet_entity_count');
+      assert.ok(res.psCrossCount >= 1, 'PS off-center crossing ARC must emit segments');
+      assert.equal(res.psOutCount, 0);
+      assert.ok(res.psOffCount >= 1, 'Completely off-sheet PS ARC must increment off_sheet_entity_count');
+    } finally {
+      await fs.rm(workDir, { recursive: true, force: true });
+    }
+  });
 });

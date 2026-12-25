@@ -36,13 +36,19 @@ export const GadProcessingPage: React.FC<GadProcessingPageProps> = ({
   onSwitchMode,
 }) => {
   const autoTriggeredRef = useRef(false);
+  const sawAnalyzingRef = useRef(isAnalyzing);
   const mountedRef = useRef(true);
   const redirectTimerRef = useRef<number | null>(null);
+  const onNavigateStepRef = useRef(onNavigateStep);
   const { progress, elapsedSeconds } = useGadLiveProgress(
     project.projectId,
     isAnalyzing,
     ['EXTRACT_AND_COMPARE']
   );
+
+  useEffect(() => {
+    onNavigateStepRef.current = onNavigateStep;
+  }, [onNavigateStep]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -57,7 +63,35 @@ export const GadProcessingPage: React.FC<GadProcessingPageProps> = ({
 
   useEffect(() => {
     autoTriggeredRef.current = false;
+    sawAnalyzingRef.current = isAnalyzing;
   }, [project.projectId, rerunRequested]);
+
+  const scheduleResultsRedirect = () => {
+    if (redirectTimerRef.current !== null) return;
+    redirectTimerRef.current = window.setTimeout(() => {
+      redirectTimerRef.current = null;
+      if (mountedRef.current) {
+        onNavigateStepRef.current('results', { replace: true });
+      }
+    }, 550);
+  };
+
+  useEffect(() => {
+    if (isAnalyzing) {
+      sawAnalyzingRef.current = true;
+      return;
+    }
+    if (
+      sawAnalyzingRef.current &&
+      !isAnalyzing &&
+      hasResults &&
+      !analyzeError &&
+      !activeAnalyzeRequests.has(project.projectId)
+    ) {
+      sawAnalyzingRef.current = false;
+      scheduleResultsRedirect();
+    }
+  }, [isAnalyzing, hasResults, analyzeError, project.projectId]);
 
   const shouldAutoStart =
     hasLockedMapping && (rerunRequested || !hasResults || project.stage === 'MAPPED' || project.stage === 'EXTRACTED' || project.stage === 'REDLINES_HUNTED');
@@ -69,14 +103,8 @@ export const GadProcessingPage: React.FC<GadProcessingPageProps> = ({
     try {
       const res = await onRunAnalyze();
       if (res && mountedRef.current) {
-        if (redirectTimerRef.current !== null) {
-          window.clearTimeout(redirectTimerRef.current);
-        }
-        redirectTimerRef.current = window.setTimeout(() => {
-          if (mountedRef.current) {
-            onNavigateStep('results', { replace: true });
-          }
-        }, 550);
+        sawAnalyzingRef.current = false;
+        scheduleResultsRedirect();
       }
     } finally {
       activeAnalyzeRequests.delete(key);
@@ -122,6 +150,7 @@ export const GadProcessingPage: React.FC<GadProcessingPageProps> = ({
       activeStep="processing"
       hasLockedMapping={hasLockedMapping}
       hasResults={hasResults}
+      isBusy={isAnalyzing}
       onNavigateStep={onNavigateStep}
       onBackToWorkspaces={onBackToWorkspaces}
       onSwitchMode={onSwitchMode}

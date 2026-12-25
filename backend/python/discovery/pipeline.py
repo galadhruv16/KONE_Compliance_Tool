@@ -10,6 +10,7 @@ import fitz  # PyMuPDF  # noqa: E402
 import numpy as np  # noqa: E402
 
 from extractors.table_grid import find_spec_table_grid  # noqa: E402
+from extractors.tokens import transform_norm_rect  # noqa: E402
 from pdf_utils import (  # noqa: E402
     create_rapidocr,
     emit_progress,
@@ -41,7 +42,9 @@ from discovery.ocr_regions import (
 )
 
 
-def _extract_page_shx_and_text(page: fitz.Page) -> Tuple[str, List[str], List[Tuple[float, float, str]], List[str], List[str], List[str], bool]:
+def _extract_page_shx_and_text(
+    page: fitz.Page, rot_deg: int = 0
+) -> Tuple[str, List[str], List[Tuple[float, float, str]], List[str], List[str], List[str], bool]:
     native_text = (page.get_text("text") or "").strip()
     annot_lines: List[str] = []
     annot_items: List[Tuple[float, float, str]] = []
@@ -66,7 +69,10 @@ def _extract_page_shx_and_text(page: fitz.Page) -> Tuple[str, List[str], List[Tu
         if "autocad shx text" in title.lower():
             has_shx = True
         ar = a.rect * page.rotation_matrix
-        nx, ny = ar.x0 / w_pt, ar.y0 / h_pt
+        if rot_deg % 360 == 0:
+            nx, ny = ar.x0 / w_pt, ar.y0 / h_pt
+        else:
+            nx, ny, _, _ = transform_norm_rect(ar, w_pt, h_pt, rot_deg)
         annot_items.append((nx, ny, content))
         if nx >= 0.48 and ny >= 0.80:
             title_annot_lines.append(content)
@@ -313,7 +319,7 @@ def scan_gsheets_only(spec_path: Path) -> Dict[str, Any]:
                 top_annot_lines,
                 shx_spec_hdr_lines,
                 has_shx,
-            ) = _extract_page_shx_and_text(page)
+            ) = _extract_page_shx_and_text(page, rot_deg)
             use_native_only = has_shx and len(annot_lines) >= 20
 
             if use_native_only:
@@ -595,38 +601,15 @@ def discover_pages(spec_path: Path) -> Dict[str, Any]:
             )
 
             page = doc.load_page(pg_num - 1)
-            native_text = (page.get_text("text") or "").strip()
-            annot_lines: List[str] = []
-            annot_items: List[Tuple[float, float, str]] = []
-            title_annot_lines: List[str] = []
-            top_annot_lines: List[str] = []
-            has_shx = False
-            w_pt = max(float(page.rect.width), 1.0)
-            h_pt = max(float(page.rect.height), 1.0)
-            shx_spec_hdr_lines: List[str] = []
-
-            for a in page.annots() or []:
-                info = a.info or {}
-                content = str(info.get("content") or "").strip()
-                content_low = content.lower()
-                if not content or (
-                    ("abbreviations:" in content_low or "abbreviations used" in content_low)
-                    and len(content) > 120
-                ):
-                    continue
-                annot_lines.append(content)
-                title = str(info.get("title") or "")
-                if "autocad shx text" in title.lower():
-                    has_shx = True
-                ar = a.rect * page.rotation_matrix
-                nx, ny = ar.x0 / w_pt, ar.y0 / h_pt
-                annot_items.append((nx, ny, content))
-                if nx >= 0.48 and ny >= 0.80:
-                    title_annot_lines.append(content)
-                if ny <= 0.25:
-                    top_annot_lines.append(content)
-                if nx <= 0.45 and ny <= 0.085:
-                    shx_spec_hdr_lines.append(content)
+            (
+                native_text,
+                annot_lines,
+                annot_items,
+                title_annot_lines,
+                top_annot_lines,
+                shx_spec_hdr_lines,
+                has_shx,
+            ) = _extract_page_shx_and_text(page, rot_deg)
 
             use_native_only = has_shx and len(annot_lines) >= 20
             reasons: List[str] = []

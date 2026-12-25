@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   analyzeGadProject,
   confirmGadRoster,
@@ -410,6 +410,7 @@ export function useGadProjectWorkspace(projectId: string) {
   };
 
   const handleAnalyzeProject = async (): Promise<GadProjectComparisonResult | null> => {
+    if (isAnyActionRunning) return null;
     const targetId = projectId;
     setIsAnalyzing(true);
     setAnalyzeError(null);
@@ -609,6 +610,11 @@ export function useGadProjectWorkspace(projectId: string) {
     }
   };
 
+  const clearTransientErrors = useCallback(() => {
+    setActionError(null);
+    setAnalyzeError(null);
+  }, []);
+
   return {
     project,
     setProject,
@@ -649,6 +655,7 @@ export function useGadProjectWorkspace(projectId: string) {
     handleProposeMapping,
     handleSaveMapping,
     handleAnalyzeProject,
+    clearTransientErrors,
     handleRunSpecExtraction,
     handleRunRedlineHunt,
     handleRunComparison,

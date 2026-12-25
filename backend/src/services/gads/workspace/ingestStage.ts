@@ -27,12 +27,16 @@ export interface UploadProgressRange {
   manageComplete?: boolean;
 }
 
-export async function saveSlotPdfStage(
+export interface SlotPdfUploadInput {
+  slot: GadPdfSlot;
+  file: { originalName: string; buffer?: Buffer; filePath?: string; sizeBytes?: number };
+}
+
+export async function saveSlotPdfsStage(
   fsOps: WorkspaceFilesystem,
   getProject: (projectId: string) => Promise<GadProjectWorkspace | null>,
   projectId: string,
-  slot: GadPdfSlot,
-  file: { originalName: string; buffer?: Buffer; filePath?: string; sizeBytes?: number },
+  entries: SlotPdfUploadInput[],
   inspector: PdfInventoryInspector,
   progressTracker?: GadProgressTracker,
   progressRange?: UploadProgressRange
@@ -46,31 +50,34 @@ export async function saveSlotPdfStage(
   if (!workspace) {
     throw new ProjectNotFoundError();
   }
-
-  let sizeBytes = 0;
-  try {
-    if (file.filePath) {
-      sizeBytes = await assertValidPdfFile(file.filePath);
-    } else if (file.buffer) {
-      assertValidPdfBuffer(file.buffer);
-      sizeBytes = file.buffer.length;
-    } else {
-      throw new PdfValidationError('EMPTY_PDF_FILE', 'Uploaded file is empty.', 400);
-    }
-  } catch (err) {
-    if (!manageStart) {
-      progressTracker?.fail(
-        projectId,
-        err instanceof PdfValidationError ? err.code : 'INVALID_PDF_FILE',
-        err instanceof Error ? err.message : 'Uploaded PDF failed validation.'
-      );
-    }
-    throw err;
+  if (entries.length === 0) {
+    throw new PdfValidationError('EMPTY_PDF_FILE', 'No PDF files were uploaded.', 400);
   }
 
-  const slotKey: GadPdfSlotKey = slot === 'slPdf' ? 'sl' : 'approved';
-  const storedFilename = slot === 'slPdf' ? 'sl.pdf' : 'approved.pdf';
-  const nonce = crypto.randomBytes(4).toString('hex');
+  // Pre-validate every uploaded PDF before mutating disk state or starting progress.
+  const validatedSizes: number[] = [];
+  try {
+    for (const entry of entries) {
+      const { file } = entry;
+      let sizeBytes = 0;
+      if (file.filePath) {
+        sizeBytes = await assertValidPdfFile(file.filePath);
+      } else if (file.buffer) {
+        assertValidPdfBuffer(file.buffer);
+        sizeBytes = file.buffer.length;
+      } else {
+        throw new PdfValidationError('EMPTY_PDF_FILE', 'Uploaded file is empty.', 400);
+      }
+      validatedSizes.push(sizeBytes);
+    }
+  } catch (err) {
+    progressTracker?.fail(
+      projectId,
+      err instanceof PdfValidationError ? err.code : 'INVALID_PDF_FILE',
+      err instanceof Error ? err.message : 'Uploaded PDF failed validation.'
+    );
+    throw err;
+  }
 
   const filesDir = path.join(projectDir, 'files');
   const pagesDir = path.join(projectDir, 'pages');
@@ -79,47 +86,92 @@ export async function saveSlotPdfStage(
     fs.mkdir(pagesDir, { recursive: true }),
   ]);
 
-  const tmpPdfPath = path.join(filesDir, `${slotKey}.${nonce}.tmp.pdf`);
-  const tmpThumbsDir = path.join(pagesDir, `${slotKey}.${nonce}.tmp`);
-  const targetPdfPath = path.join(filesDir, storedFilename);
-  const targetThumbsDir = path.join(pagesDir, slotKey);
+  const nonce = crypto.randomBytes(4).toString('hex');
+  const stagedEntries = entries.map((entry, idx) => {
+    const slotKey: GadPdfSlotKey = entry.slot === 'slPdf' ? 'sl' : 'approved';
+    const storedFilename: 'sl.pdf' | 'approved.pdf' =
+      entry.slot === 'slPdf' ? 'sl.pdf' : 'approved.pdf';
+    return {
+      slot: entry.slot,
+      file: entry.file,
+      sizeBytes: validatedSizes[idx]!,
+      slotKey,
+      storedFilename,
+      slotLabel: entry.slot === 'slPdf' ? 'Supply-Line PDF' : 'Customer-Approved PDF',
+      tmpPdfPath: path.join(filesDir, `${slotKey}.${nonce}.tmp.pdf`),
+      tmpThumbsDir: path.join(pagesDir, `${slotKey}.${nonce}.tmp`),
+      targetPdfPath: path.join(filesDir, storedFilename),
+      targetThumbsDir: path.join(pagesDir, slotKey),
+      inspection: null as Awaited<ReturnType<PdfInventoryInspector['inspectAndRender']>> | null,
+    };
+  });
 
   try {
-    if (file.filePath) {
-      await fs.copyFile(file.filePath, tmpPdfPath);
-    } else if (file.buffer) {
-      await fs.writeFile(tmpPdfPath, file.buffer);
-    }
-    const slotLabel = slot === 'slPdf' ? 'Supply-Line PDF' : 'Customer-Approved PDF';
     if (manageStart) {
       progressTracker?.start(
         projectId,
         'UPLOAD_INSPECT',
-        1,
-        `Inspecting ${slotLabel}...`,
+        stagedEntries.length,
+        `Inspecting ${stagedEntries.map((s) => s.slotLabel).join(' & ')}...`,
         'INSPECT_PAGE'
       );
-    } else {
-      progressTracker?.update(projectId, {
-        phase: 'INSPECT_PAGE',
-        percent: startPct,
-        message: `Inspecting ${slotLabel}...`,
-      });
     }
-    const inspection = await inspector.inspectAndRender(tmpPdfPath, tmpThumbsDir, (evt) => {
-      progressTracker?.update(projectId, {
-        phase: evt.phase,
-        percent: mapRangePercent(evt.current, evt.total, startPct, endPct),
-        current: evt.current,
-        total: evt.total,
-        message: `${slotLabel}: ${evt.message}`,
-        pageNumber: evt.pageNumber,
-      });
-    });
 
-    await fsOps.renameWithRetry(tmpPdfPath, targetPdfPath);
-    await fs.rm(targetThumbsDir, { recursive: true, force: true });
-    await fsOps.renameWithRetry(tmpThumbsDir, targetThumbsDir);
+    const span = endPct - startPct;
+    for (let i = 0; i < stagedEntries.length; i += 1) {
+      const staged = stagedEntries[i]!;
+      const slotStart = Math.round(startPct + (span * i) / stagedEntries.length);
+      const slotEnd = Math.round(startPct + (span * (i + 1)) / stagedEntries.length);
+
+      if (staged.file.filePath) {
+        await fs.copyFile(staged.file.filePath, staged.tmpPdfPath);
+      } else if (staged.file.buffer) {
+        await fs.writeFile(staged.tmpPdfPath, staged.file.buffer);
+      }
+
+      if (!manageStart || i > 0) {
+        progressTracker?.update(projectId, {
+          phase: 'INSPECT_PAGE',
+          percent: slotStart,
+          message: `Inspecting ${staged.slotLabel}...`,
+        });
+      }
+
+      staged.inspection = await inspector.inspectAndRender(
+        staged.tmpPdfPath,
+        staged.tmpThumbsDir,
+        (evt) => {
+          progressTracker?.update(projectId, {
+            phase: evt.phase,
+            percent: mapRangePercent(evt.current, evt.total, slotStart, slotEnd),
+            current: evt.current,
+            total: evt.total,
+            message: `${staged.slotLabel}: ${evt.message}`,
+            pageNumber: evt.pageNumber,
+          });
+        }
+      );
+    }
+
+    // All slots succeeded validation & inspection; commit files and workspace state atomically.
+    const uploadedSlotSet = new Set(stagedEntries.map((s) => s.slot));
+    const now = new Date().toISOString();
+    for (const staged of stagedEntries) {
+      await fsOps.renameWithRetry(staged.tmpPdfPath, staged.targetPdfPath);
+      await fs.rm(staged.targetThumbsDir, { recursive: true, force: true });
+      await fsOps.renameWithRetry(staged.tmpThumbsDir, staged.targetThumbsDir);
+      workspace.files[staged.slot] = {
+        originalName: path.basename(staged.file.originalName || staged.storedFilename),
+        storedFilename: staged.storedFilename,
+        sizeBytes: staged.file.sizeBytes ?? staged.sizeBytes,
+        pageCount: staged.inspection!.pageCount,
+        uploadedAt: now,
+        producer: staged.inspection!.producer,
+        creator: staged.inspection!.creator,
+        documentEncodingSummary: staged.inspection!.documentEncodingSummary,
+        pages: staged.inspection!.pages,
+      };
+    }
 
     await Promise.all([
       fs.rm(path.join(pagesDir, 'sl_norm'), { recursive: true, force: true }),
@@ -129,24 +181,11 @@ export async function saveSlotPdfStage(
       fsOps.clearDownstreamMappingAndResults(projectDir),
     ]);
 
-    const now = new Date().toISOString();
-    workspace.files[slot] = {
-      originalName: path.basename(file.originalName || storedFilename),
-      storedFilename,
-      sizeBytes: file.sizeBytes ?? sizeBytes,
-      pageCount: inspection.pageCount,
-      uploadedAt: now,
-      producer: inspection.producer,
-      creator: inspection.creator,
-      documentEncodingSummary: inspection.documentEncodingSummary,
-      pages: inspection.pages,
-    };
-
-    if (slot === 'slPdf' && workspace.files.approvedPdf) {
+    if (uploadedSlotSet.has('slPdf') && !uploadedSlotSet.has('approvedPdf') && workspace.files.approvedPdf) {
       delete workspace.files.approvedPdf.triage;
       delete workspace.files.approvedPdf.discovery;
     }
-    if (slot === 'approvedPdf' && workspace.files.slPdf) {
+    if (uploadedSlotSet.has('approvedPdf') && !uploadedSlotSet.has('slPdf') && workspace.files.slPdf) {
       delete workspace.files.slPdf.triage;
       delete workspace.files.slPdf.discovery;
     }
@@ -169,15 +208,18 @@ export async function saveSlotPdfStage(
 
     await fsOps.writeJsonAtomic(fsOps.getMetadataPath(projectDir), workspace);
     if (manageComplete) {
-      progressTracker?.complete(
-        projectId,
-        `Uploaded ${slotLabel} (${inspection.pageCount} page${inspection.pageCount === 1 ? '' : 's'}).`
-      );
+      const summary = stagedEntries
+        .map(
+          (s) =>
+            `${s.slotLabel} (${s.inspection!.pageCount} page${s.inspection!.pageCount === 1 ? '' : 's'})`
+        )
+        .join(', ');
+      progressTracker?.complete(projectId, `Uploaded ${summary}.`);
     } else {
       progressTracker?.update(projectId, {
         phase: 'INSPECT_PAGE',
         percent: endPct,
-        message: `Uploaded ${slotLabel} (${inspection.pageCount} page${inspection.pageCount === 1 ? '' : 's'}).`,
+        message: `Uploaded ${stagedEntries.map((s) => s.slotLabel).join(', ')}.`,
       });
     }
     return workspace;
@@ -189,11 +231,34 @@ export async function saveSlotPdfStage(
     );
     throw err;
   } finally {
-    await Promise.all([
-      fs.rm(tmpPdfPath, { force: true }).catch(() => undefined),
-      fs.rm(tmpThumbsDir, { recursive: true, force: true }).catch(() => undefined),
-    ]);
+    await Promise.all(
+      stagedEntries.flatMap((staged) => [
+        fs.rm(staged.tmpPdfPath, { force: true }).catch(() => undefined),
+        fs.rm(staged.tmpThumbsDir, { recursive: true, force: true }).catch(() => undefined),
+      ])
+    );
   }
+}
+
+export async function saveSlotPdfStage(
+  fsOps: WorkspaceFilesystem,
+  getProject: (projectId: string) => Promise<GadProjectWorkspace | null>,
+  projectId: string,
+  slot: GadPdfSlot,
+  file: { originalName: string; buffer?: Buffer; filePath?: string; sizeBytes?: number },
+  inspector: PdfInventoryInspector,
+  progressTracker?: GadProgressTracker,
+  progressRange?: UploadProgressRange
+): Promise<GadProjectWorkspace> {
+  return saveSlotPdfsStage(
+    fsOps,
+    getProject,
+    projectId,
+    [{ slot, file }],
+    inspector,
+    progressTracker,
+    progressRange
+  );
 }
 
 export async function runPageTriageStage(

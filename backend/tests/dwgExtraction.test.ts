@@ -1362,4 +1362,120 @@ doc_i.saveas(work / "I_SIG.dxf")
       await fs.rm(workDir, { recursive: true, force: true });
     }
   });
+
+  it('filters 3,000 atoms with precomputed legend_zones identically to reference check in under 100 ms', async () => {
+    const pyScript = `
+import json, sys, time
+sys.path.insert(0, ${JSON.stringify(PYTHON_DIR)})
+from dwg.flattener import DwgTextAtom
+import dwg.extractors as ex
+
+atoms = []
+for i in range(3000):
+    if i in (100, 1500):
+        txt = "LEGEND"
+    elif i % 25 == 0:
+        txt = "THIS IS A VERY LONG NOTE LINE THAT EXCEEDS FORTY EIGHT CHARACTERS EASILY"
+    else:
+        txt = f"DIM {1000 + i}"
+    nx = (i % 60) / 60.0
+    ny = (i // 60) / 50.0
+    atoms.append(
+        DwgTextAtom(
+            text=txt,
+            raw_text=txt,
+            source="TEXT",
+            x=nx * 1000.0,
+            y=(1.0 - ny) * 700.0,
+            nx=nx,
+            ny=ny,
+            height_norm=0.01,
+            rotation_deg=0.0,
+            layer="0",
+            block_path="",
+            in_frame=True,
+            occluded_by_wipeout=False,
+        )
+    )
+
+# Reference unoptimized check
+ref = [ex._is_legend_or_note_atom(a, atoms) for a in atoms]
+
+# Precomputed O(N) path
+t0 = time.perf_counter()
+zones = ex._compute_legend_zones(atoms)
+fast = [ex._is_legend_or_note_atom(a, atoms, zones) for a in atoms]
+elapsed_ms = (time.perf_counter() - t0) * 1000.0
+
+print(json.dumps({
+    "identical": ref == fast,
+    "filteredCount": sum(1 for x in fast if x),
+    "elapsedMs": round(elapsed_ms, 2),
+}))
+`;
+    const { stdout } = await execFileAsync(pythonExe, ['-c', pyScript], {
+      cwd: PYTHON_DIR,
+      env: { ...process.env, PYTHONUNBUFFERED: '1' },
+      windowsHide: true,
+    });
+    const res = JSON.parse(String(stdout).trim()) as {
+      identical: boolean;
+      filteredCount: number;
+      elapsedMs: number;
+    };
+    assert.equal(res.identical, true);
+    assert.ok(res.filteredCount > 100);
+    assert.ok(res.elapsedMs < 100, `Expected < 100 ms, got ${res.elapsedMs} ms`);
+  });
+
+  it('detects manual dimension overrides with stacked tolerances while ignoring <> and tolerance-only dims', async () => {
+    const pyScript = `
+import json, sys
+sys.path.insert(0, ${JSON.stringify(PYTHON_DIR)})
+from dwg.flattener import DwgDimensionAtom, FlattenedDwgSheet
+from dwg.cad_signals import detect_dimension_overrides
+
+sheet = FlattenedDwgSheet(
+    dxf_path="sample.dxf",
+    dwg_version="AC1024",
+    insunits=4,
+    layout_names=[],
+    frame_bbox=(0.0, 0.0, 1000.0, 700.0),
+    frame_source="BLOCK:Border",
+    text_atoms=[],
+    paper_space_texts=[],
+    lines=[],
+    dimensions=[
+        DwgDimensionAtom(raw_text="2500\\\\S+10^-0;", display_text="2500 +10^-0", measured_value=2100.0, nx=0.2, ny=0.2, layer="DIM", block_path=""),
+        DwgDimensionAtom(raw_text="<>\\\\S+10^-0;", display_text="2100 +10^-0", measured_value=2100.0, nx=0.3, ny=0.3, layer="DIM", block_path=""),
+        DwgDimensionAtom(raw_text="\\\\A1; {\\\\H1.0x;\\\\S+40^ -0;}", display_text="+40 -0", measured_value=2100.0, nx=0.4, ny=0.4, layer="DIM", block_path=""),
+    ],
+    insert_blocks=[],
+    revclouds=[],
+    off_sheet_entity_count=0,
+    raster_underlay_count=0,
+    unresolved_xrefs=[],
+    health_status="HEALTHY",
+    health_warnings=[],
+)
+
+overrides = detect_dimension_overrides(sheet, "approved", 1, "I-1")
+print(json.dumps(overrides))
+`;
+    const { stdout } = await execFileAsync(pythonExe, ['-c', pyScript], {
+      cwd: PYTHON_DIR,
+      env: { ...process.env, PYTHONUNBUFFERED: '1' },
+      windowsHide: true,
+    });
+    const overrides = JSON.parse(String(stdout).trim()) as Array<{
+      rawText: string;
+      displayedValue: number;
+      measuredValue: number;
+      deltaMm: number;
+    }>;
+    assert.equal(overrides.length, 1);
+    assert.equal(overrides[0].displayedValue, 2500);
+    assert.equal(overrides[0].measuredValue, 2100);
+    assert.equal(overrides[0].deltaMm, 400);
+  });
 });

@@ -449,6 +449,64 @@ describe('GAD-F8 Modular VisionReader Adapter', () => {
       globalThis.fetch = origFetch;
     }
   });
+
+  it('OPT-07: PocVisionApiReader aborts stalled fetch cleanly via timeoutMs and returns original candidates', async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'kone-f8-vr-timeout-'));
+    tempRoots.push(tmpDir);
+    await fs.writeFile(path.join(tmpDir, 'crop_1_app.png'), Buffer.from('PNG'));
+
+    const sampleCandidate: GadRedlineFindingCandidate = {
+      findingId: 'red-timeout',
+      pairId: 'pair-1',
+      slPageNumber: 1,
+      approvedPageNumber: 1,
+      sheetCategory: 'LAYOUT_A_SHEET',
+      sheetCode: 'A-1',
+      elevatorIds: ['PE01'],
+      detectorKind: 'COLOR_INK_HSV',
+      inkColor: 'RED',
+      approvedRectNorm: [0.2, 0.2, 0.4, 0.4],
+      slRectNorm: [0.2, 0.2, 0.4, 0.4],
+      approvedCropFilename: 'crop_1_app.png',
+      slCropFilename: 'crop_1_sl.png',
+      ocrText: 'original text',
+      nearestCadContext: ['5100 SH'],
+      ocrConfidence: 0.42,
+      visionReaderMode: 'OFFLINE_OCR',
+      requiresHumanReview: true,
+      reviewReason: 'Low confidence',
+    };
+
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = ((_url, init) =>
+      new Promise<Response>((_resolve, reject) => {
+        const sig = init?.signal;
+        if (!sig) return;
+        if (sig.aborted) {
+          reject(sig.reason ?? new Error('Aborted'));
+          return;
+        }
+        sig.addEventListener('abort', () => {
+          reject(sig.reason ?? new Error('Aborted'));
+        });
+      })) as typeof fetch;
+
+    try {
+      const start = Date.now();
+      const poc = new PocVisionApiReader({
+        apiKey: 'test-key',
+        endpoint: 'https://example.invalid/v1/chat/completions',
+        timeoutMs: 100,
+      });
+      const out = await poc.enrichCandidates([sampleCandidate], tmpDir);
+      const elapsed = Date.now() - start;
+      assert.strictEqual(out[0]!.ocrText, 'original text');
+      assert.strictEqual(out[0]!.visionReaderMode, 'OFFLINE_OCR');
+      assert.ok(elapsed < 2000, `Expected quick timeout abort, took ${elapsed}ms`);
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
 });
 
 describe('GAD-F8 Redline Hunt REST API & Crop Serving', () => {

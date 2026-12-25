@@ -103,6 +103,20 @@ export const SupplyLineEmailModal: React.FC<SupplyLineEmailModalProps> = ({
   const [copyError, setCopyError] = useState<string | null>(null);
   const copyTimerRef = useRef<number | null>(null);
   const modalCardRef = useRef<HTMLDivElement | null>(null);
+  const onCloseRef = useRef(onClose);
+
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (!hasManualEdits) {
@@ -160,17 +174,14 @@ export const SupplyLineEmailModal: React.FC<SupplyLineEmailModalProps> = ({
           first.focus();
         }
       } else if (e.key === 'Escape') {
-        onClose();
+        onCloseRef.current();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => {
       window.removeEventListener('keydown', onKeyDown);
-      if (copyTimerRef.current !== null) {
-        window.clearTimeout(copyTimerRef.current);
-      }
     };
-  }, [onClose]);
+  }, []);
 
   const handleResetToGenerated = () => {
     setSubject(generatedDraft.subject);
@@ -212,9 +223,16 @@ export const SupplyLineEmailModal: React.FC<SupplyLineEmailModalProps> = ({
     a.href = url;
     a.download = `${toProjectSlug(project.projectName)}-supply-line-summary.txt`;
     document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
+    try {
+      a.click();
+    } finally {
+      if (a.parentNode) {
+        a.parentNode.removeChild(a);
+      }
+      window.setTimeout(() => {
+        URL.revokeObjectURL(url);
+      }, 1000);
+    }
   };
 
   return (

@@ -4832,4 +4832,206 @@ describe('GAD-F9 Comparison REST API (/api/v1/gads/projects/:id/compare)', () =>
       'Must NOT guess between conflicting per-lift variations for B-FL3'
     );
   });
+
+  it('OPT-05: preserves duplicate M/S/L category pairs in elevatorTables and actionSummary without hiding mismatches', () => {
+    const nowIso = new Date().toISOString();
+    const mapping: GadProjectMapping = {
+      version: 1,
+      locked: true,
+      generatedAt: nowIso,
+      lockedAt: nowIso,
+      elevators: [
+        {
+          elevatorId: 'PE01',
+          inSl: true,
+          inApproved: true,
+          status: 'MATCHED',
+          similarToElevatorId: null,
+          notes: '',
+        },
+      ],
+      sheetPairs: [
+        {
+          pairId: 'pair_m1',
+          pairKind: 'EXACT_MATCH',
+          sheetCategory: 'CAR_INTERIOR_DRAWING',
+          label: 'M-1',
+          slPageNumbers: [1],
+          approvedPageNumbers: [1],
+          coveredElevators: ['PE01'],
+          resolutionStatus: 'CONFIRMED',
+          notes: 'M-1 matched',
+        },
+        {
+          pairId: 'pair_m2',
+          pairKind: 'EXACT_MATCH',
+          sheetCategory: 'CAR_INTERIOR_DRAWING',
+          label: 'M-2',
+          slPageNumbers: [2],
+          approvedPageNumbers: [2],
+          coveredElevators: ['PE01'],
+          resolutionStatus: 'CONFIRMED',
+          notes: 'M-2 matched',
+        },
+      ],
+    };
+
+    const mkParam = (page: number, val: string) => ({
+      parameterName: '1 Floor Decoration',
+      canonicalKey: 'item_1_floor_decoration',
+      elevatorScope: ['PE01'],
+      rawValue: val,
+      numericValue: null,
+      unit: null,
+      sourcePage: page,
+      sourceRegion: 'SPEC_TABLE' as const,
+      sourceView: 'CAR_INTERIOR_ITEMS' as const,
+      extractionMethod: 'NATIVE_TEXT' as const,
+      confidence: 0.98,
+      verificationStatus: 'VERIFIED' as const,
+    });
+
+    const extraction: GadProjectExtractionData = {
+      slPages: [
+        {
+          slot: 'slPdf',
+          pageNumber: 1,
+          sheetCategory: 'CAR_INTERIOR_DRAWING',
+          sheetCode: 'M-1',
+          extractionMethod: 'NATIVE_TEXT',
+          specParams: [mkParam(1, 'Marble White')],
+          dimensionCallouts: [],
+          floorCharts: [],
+          digitalAnnotations: [],
+          warnings: [],
+        },
+        {
+          slot: 'slPdf',
+          pageNumber: 2,
+          sheetCategory: 'CAR_INTERIOR_DRAWING',
+          sheetCode: 'M-2',
+          extractionMethod: 'NATIVE_TEXT',
+          specParams: [mkParam(2, 'Granite Grey')],
+          dimensionCallouts: [],
+          floorCharts: [],
+          digitalAnnotations: [],
+          warnings: [],
+        },
+      ],
+      approvedPages: [
+        {
+          slot: 'approvedPdf',
+          pageNumber: 1,
+          sheetCategory: 'CAR_INTERIOR_DRAWING',
+          sheetCode: 'M-1',
+          extractionMethod: 'NATIVE_TEXT',
+          specParams: [mkParam(1, 'Marble White')],
+          dimensionCallouts: [],
+          floorCharts: [],
+          digitalAnnotations: [],
+          warnings: [],
+        },
+        {
+          slot: 'approvedPdf',
+          pageNumber: 2,
+          sheetCategory: 'CAR_INTERIOR_DRAWING',
+          sheetCode: 'M-2',
+          extractionMethod: 'NATIVE_TEXT',
+          specParams: [mkParam(2, 'Granite Black')],
+          dimensionCallouts: [],
+          floorCharts: [],
+          digitalAnnotations: [],
+          warnings: [],
+        },
+      ],
+      extractedAt: new Date().toISOString(),
+    };
+
+    const res = runDeterministicComparison({
+      projectId: 'opt05-msl',
+      mapping,
+      extraction,
+      redlines: null,
+      slDiscovery: [
+        makeDiscoveryPage(1, 'CAR_INTERIOR_DRAWING', { sheetCode: 'M-1', elevatorIds: ['PE01'] }),
+        makeDiscoveryPage(2, 'CAR_INTERIOR_DRAWING', { sheetCode: 'M-2', elevatorIds: ['PE01'] }),
+      ],
+      approvedDiscovery: [
+        makeDiscoveryPage(1, 'CAR_INTERIOR_DRAWING', { sheetCode: 'M-1', elevatorIds: ['PE01'] }),
+        makeDiscoveryPage(2, 'CAR_INTERIOR_DRAWING', { sheetCode: 'M-2', elevatorIds: ['PE01'] }),
+      ],
+    });
+
+    const mslRows = (res.elevatorTables?.[0]?.rows ?? []).filter(
+      (r) => r.parameterKey === 'item_1_floor_decoration'
+    );
+    assert.strictEqual(mslRows.length, 2, 'Both M-1 and M-2 rows must be preserved');
+    assert.strictEqual(mslRows.some((r) => r.status === 'MATCH' && r.slPageNumber === 1), true);
+    const mismatchRow = mslRows.find((r) => r.status === 'MISMATCH' && r.slPageNumber === 2);
+    assert.ok(mismatchRow, 'M-2 mismatch row must be present');
+    assert.ok(mismatchRow.linkedFindingId, 'M-2 mismatch row must link to finding');
+
+    const liftSummary = res.actionSummary?.elevators.find((e) => e.elevatorId === 'PE01');
+    assert.ok(liftSummary, 'Action summary must include PE01');
+    assert.strictEqual(
+      liftSummary.items.some(
+        (it) =>
+          it.bucket === 'SL_CHANGE' &&
+          it.parameterKey === 'item_1_floor_decoration' &&
+          it.approvedValue === 'Granite Black'
+      ),
+      true,
+      'Action summary must surface M-2 SUPPLY_LINE_IMPACT mismatch'
+    );
+  });
+
+  it('OPT-05: applies key-group-appropriate mm bounds in areSpecValuesEquivalent', () => {
+    const mkNum = (key: string, raw: string, num: number, unit: string | null) => ({
+      parameterName: key,
+      canonicalKey: key,
+      elevatorScope: ['PE01'],
+      rawValue: raw,
+      numericValue: num,
+      unit,
+      sourcePage: 1,
+      sourceRegion: 'DIMENSION_CALLOUT' as const,
+      extractionMethod: 'NATIVE_TEXT' as const,
+      confidence: 0.99,
+      verificationStatus: 'VERIFIED' as const,
+    });
+
+    assert.strictEqual(
+      areSpecValuesEquivalent(
+        'cop_main_width_mm',
+        mkNum('cop_main_width_mm', '210', 210, null),
+        mkNum('cop_main_width_mm', '210 mm', 210, 'mm')
+      ),
+      true
+    );
+    assert.strictEqual(
+      areSpecValuesEquivalent(
+        'b_sheet_shaft_height',
+        mkNum('b_sheet_shaft_height', '42000', 42000, null),
+        mkNum('b_sheet_shaft_height', '42000 mm', 42000, 'mm')
+      ),
+      true
+    );
+    assert.strictEqual(
+      areSpecValuesEquivalent(
+        'b_sheet_shaft_height',
+        mkNum('b_sheet_shaft_height', '42', 42, null),
+        mkNum('b_sheet_shaft_height', '42000 mm', 42000, 'mm')
+      ),
+      false
+    );
+    assert.strictEqual(
+      areSpecValuesEquivalent(
+        'shaft_headroom_sh',
+        mkNum('shaft_headroom_sh', '210', 210, null),
+        mkNum('shaft_headroom_sh', '210 mm', 210, 'mm')
+      ),
+      false,
+      'Standard structural dim still rejects < 400 bare value'
+    );
+  });
 });

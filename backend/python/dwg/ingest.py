@@ -494,18 +494,18 @@ def ingest_cad_slot(config: Dict[str, Any]) -> Dict[str, Any]:
     out_dxf_dir = Path(config["outDxfDir"])
     out_thumbs_dir = Path(config["outThumbsDir"])
 
-    for directory in (out_files_dir, out_dxf_dir, out_thumbs_dir):
-        if directory.exists():
-            shutil.rmtree(directory, ignore_errors=True)
-        directory.mkdir(parents=True, exist_ok=True)
-
     ignored_files: List[Dict[str, str]] = []
     candidates: List[Dict[str, Any]] = []
     any_zip = False
     total_files_received = 0
     staging_dir = Path(tempfile.mkdtemp(prefix="dwg_ingest_stage_"))
+    staged_files_dir = staging_dir / "out_files"
+    staged_dxf_dir = staging_dir / "out_dxf"
+    staged_thumbs_dir = staging_dir / "out_thumbs"
     oda_in_dir = staging_dir / "oda_in"
     oda_out_dir = staging_dir / "oda_out"
+    for directory in (staged_files_dir, staged_dxf_dir, staged_thumbs_dir):
+        directory.mkdir(parents=True, exist_ok=True)
 
     try:
         for upload_index, upload in enumerate(uploaded_files):
@@ -595,13 +595,13 @@ def ingest_cad_slot(config: Dict[str, Any]) -> Dict[str, Any]:
             record["pageNumber"] = page_number
             if record["sourceFormat"] == "DWG":
                 stored_dwg_name = f"{stored_base}.dwg"
-                shutil.copy2(record["stagedPath"], out_files_dir / stored_dwg_name)
+                shutil.copy2(record["stagedPath"], staged_files_dir / stored_dwg_name)
                 record["storedDwgFilename"] = stored_dwg_name
                 record["storedDxfFilename"] = None
                 dwg_records.append(record)
             else:
                 stored_dxf_name = f"{stored_base}.dxf"
-                shutil.copy2(record["stagedPath"], out_dxf_dir / stored_dxf_name)
+                shutil.copy2(record["stagedPath"], staged_dxf_dir / stored_dxf_name)
                 record["storedDwgFilename"] = None
                 record["storedDxfFilename"] = stored_dxf_name
 
@@ -625,7 +625,7 @@ def ingest_cad_slot(config: Dict[str, Any]) -> Dict[str, Any]:
                 dxf_path = converted.get(safe_name)
                 if dxf_path is not None and Path(dxf_path).is_file():
                     stored_dxf_name = f"sheet_{record['pageNumber']:04d}.dxf"
-                    shutil.move(str(dxf_path), str(out_dxf_dir / stored_dxf_name))
+                    shutil.move(str(dxf_path), str(staged_dxf_dir / stored_dxf_name))
                     record["storedDxfFilename"] = stored_dxf_name
                 else:
                     record["conversionFailed"] = True
@@ -634,8 +634,8 @@ def ingest_cad_slot(config: Dict[str, Any]) -> Dict[str, Any]:
         inspect_tasks = [
             {
                 "fileIndex": index,
-                "dxfPath": str(out_dxf_dir / str(record["storedDxfFilename"])),
-                "outThumbsDir": str(out_thumbs_dir) if render_thumbnails else None,
+                "dxfPath": str(staged_dxf_dir / str(record["storedDxfFilename"])),
+                "outThumbsDir": str(staged_thumbs_dir) if render_thumbnails else None,
                 "renderThumbnails": render_thumbnails,
             }
             for index, record in enumerate(valid_records)
@@ -769,8 +769,8 @@ def ingest_cad_slot(config: Dict[str, Any]) -> Dict[str, Any]:
                 tmp_thumb = sheet.get("thumbFilename")
                 if render_thumbnails and tmp_thumb:
                     final_thumb = f"page_{page_number:04d}.png"
-                    src_thumb = out_thumbs_dir / str(tmp_thumb)
-                    dst_thumb = out_thumbs_dir / final_thumb
+                    src_thumb = staged_thumbs_dir / str(tmp_thumb)
+                    dst_thumb = staged_thumbs_dir / final_thumb
                     if src_thumb.is_file():
                         if src_thumb != dst_thumb:
                             if dst_thumb.exists():
@@ -782,6 +782,16 @@ def ingest_cad_slot(config: Dict[str, Any]) -> Dict[str, Any]:
                 sheets.append(sheet)
 
         flag_suspected_duplicates(sheets)
+
+        for staged_dir, target_dir in (
+            (staged_files_dir, out_files_dir),
+            (staged_dxf_dir, out_dxf_dir),
+            (staged_thumbs_dir, out_thumbs_dir),
+        ):
+            target_dir.parent.mkdir(parents=True, exist_ok=True)
+            if target_dir.exists():
+                shutil.rmtree(target_dir)
+            shutil.move(str(staged_dir), str(target_dir))
 
         emit_progress(
             "FINALIZE",

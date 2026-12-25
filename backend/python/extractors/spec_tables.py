@@ -63,7 +63,9 @@ def _is_valid_g_spec_value(
         return False
 
     bounds = _G_SPEC_BOUNDS.get(canon_key)
-    if bounds and num_val is not None:
+    if bounds:
+        if num_val is None:
+            return canon_key == "car_entrances"
         lo, hi = bounds
         return num_val >= lo and (hi is None or num_val <= hi)
     return True
@@ -670,7 +672,7 @@ def parse_spec_table_from_tokens(
                     if canon_key == "rated_speed":
                         rec_val = re.sub(r"\bm/s[A-Za-z]\b", "m/s", rec_val, flags=re.IGNORECASE)
                     num_val, unit = parse_numeric_and_unit(rec_val)
-                    if num_val is None or not _is_valid_g_spec_value(
+                    if not _is_valid_g_spec_value(
                         canon_key, raw_label, rec_val, num_val, unit
                     ):
                         continue

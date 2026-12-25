@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { getGadThumbnailUrl } from '../../../services/gadApi.js';
 import type {
   GadActionSummaryBucket,
@@ -134,6 +134,8 @@ export const ActionSummaryView: React.FC<ActionSummaryViewProps> = ({
   const [draftComment, setDraftComment] = useState<string>('');
   const [savingItemId, setSavingItemId] = useState<string | null>(null);
   const [verifyError, setVerifyError] = useState<string | null>(null);
+  const editingItemIdRef = useRef<string | null>(null);
+  editingItemIdRef.current = editingItemId;
 
   const filterOptions: ActionSummaryFilterOptions = useMemo(
     () => ({
@@ -243,7 +245,7 @@ export const ActionSummaryView: React.FC<ActionSummaryViewProps> = ({
   };
 
   const openInlineEditor = (item: GadActionSummaryItem) => {
-    if (!item.linkedRowId) return;
+    if (!item.linkedRowId || savingItemId !== null) return;
     if (editingItemId === item.itemId) {
       setEditingItemId(null);
       setVerifyError(null);
@@ -278,6 +280,7 @@ export const ActionSummaryView: React.FC<ActionSummaryViewProps> = ({
 
     setVerifyError(null);
     setSavingItemId(item.itemId);
+    const settlingId = item.itemId;
     try {
       await onVerifyRow(item.linkedRowId, {
         decision,
@@ -285,11 +288,15 @@ export const ActionSummaryView: React.FC<ActionSummaryViewProps> = ({
         correctedApprovedValue: nextApp,
         comment: draftComment.trim(),
       });
-      setEditingItemId(null);
+      if (editingItemIdRef.current === settlingId) {
+        setEditingItemId(null);
+      }
     } catch (err) {
-      setVerifyError(err instanceof Error ? err.message : 'Failed to save verification.');
+      if (editingItemIdRef.current === settlingId) {
+        setVerifyError(err instanceof Error ? err.message : 'Failed to save verification.');
+      }
     } finally {
-      setSavingItemId(null);
+      setSavingItemId((prev) => (prev === settlingId ? null : prev));
     }
   };
 
@@ -411,10 +418,14 @@ export const ActionSummaryView: React.FC<ActionSummaryViewProps> = ({
                         {item.linkedRowId !== null && (
                           <button
                             type="button"
+                            disabled={savingItemId !== null}
                             onClick={() => openInlineEditor(item)}
                             style={{
                               ...localStyles.verifyBtn,
                               ...(isEditing ? localStyles.verifyBtnActive : {}),
+                              ...(savingItemId !== null
+                                ? { opacity: 0.55, cursor: 'not-allowed' }
+                                : {}),
                             }}
                           >
                             {isEditing ? 'Close' : 'Verify / Edit'}

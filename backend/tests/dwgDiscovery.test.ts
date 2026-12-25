@@ -1277,4 +1277,111 @@ print(json.dumps({
       await fs.rm(workDir, { recursive: true, force: true });
     }
   });
+
+  it('detects ASCII G-sheet cues straddling a 1 MiB chunk boundary and flattens Binary DXFs only once', async () => {
+    const workDir = await fs.mkdtemp(path.join(os.tmpdir(), 'kone-dwg-disc-opt03-'));
+    try {
+      const pyScript = `
+import json, sys
+from pathlib import Path
+sys.path.insert(0, ${JSON.stringify(PYTHON_DIR)})
+import dwg.discovery as disc
+from dwg.flattener import DwgTextAtom, FlattenedDwgSheet
+
+work = Path(sys.argv[1])
+
+# 1. ASCII DXF with "TECHNICAL SPECIFICATION" straddling the 1 MiB chunk boundary
+boundary_path = work / "boundary.dxf"
+pad_len = (1024 * 1024) - 10
+with boundary_path.open("wb") as fh:
+    fh.write(b"0\\nSECTION\\n" + b"X" * pad_len + b"TECHNICAL SPECIFICATION FOR ELEVATOR\\n0\\nEOF\\n")
+ascii_hit = disc._quick_is_gsheet_candidate({"dxfPath": str(boundary_path), "originalFilename": "sheet_01.dxf"})
+
+# Also verify non-matching ASCII DXF returns False
+miss_path = work / "miss.dxf"
+miss_path.write_bytes(b"0\\nSECTION\\n" + b"Y" * 1024 + b"\\n0\\nEOF\\n")
+ascii_miss = disc._quick_is_gsheet_candidate({"dxfPath": str(miss_path), "originalFilename": "sheet_02.dxf"})
+
+# 2. Binary DXF G-sheet calls flatten_dxf_sheet only once inside _discover_dxf_group_gsheets
+bin_path = work / "bin_gsheet.dxf"
+bin_path.write_bytes(b"AutoCAD Binary DXF\\r\\n\\x1a\\x00" + b"\\x00" * 64)
+
+flatten_calls = 0
+orig_flatten = disc.flatten_dxf_sheet
+def fake_flatten(dxf_path, layout_name=None, doc=None):
+    global flatten_calls
+    flatten_calls += 1
+    return FlattenedDwgSheet(
+        dxf_path=str(dxf_path),
+        dwg_version="AC1024",
+        insunits=4,
+        layout_names=[],
+        frame_bbox=(0.0, 0.0, 1000.0, 700.0),
+        frame_source="BLOCK:Border",
+        text_atoms=[
+            DwgTextAtom(
+                text="TECHNICAL SPECIFICATION FOR ELEVATOR",
+                raw_text="TECHNICAL SPECIFICATION FOR ELEVATOR",
+                source="TEXT",
+                x=100.0,
+                y=630.0,
+                nx=0.1,
+                ny=0.1,
+                height_norm=0.01,
+                rotation_deg=0.0,
+                layer="0",
+                block_path="",
+                in_frame=True,
+                occluded_by_wipeout=False,
+            )
+        ],
+        paper_space_texts=[],
+        lines=[],
+        dimensions=[],
+        insert_blocks=[],
+        revclouds=[],
+        off_sheet_entity_count=0,
+        raster_underlay_count=0,
+        unresolved_xrefs=[],
+        health_status="HEALTHY",
+        health_warnings=[],
+    )
+
+disc.flatten_dxf_sheet = fake_flatten
+try:
+    res, fails = disc._discover_dxf_group_gsheets([
+        {"pageNumber": 1, "originalFilename": "sheet_bin.dxf", "dxfPath": str(bin_path)}
+    ])
+finally:
+    disc.flatten_dxf_sheet = orig_flatten
+
+print(json.dumps({
+    "asciiHit": ascii_hit,
+    "asciiMiss": ascii_miss,
+    "flattenCalls": flatten_calls,
+    "discoveredCount": len(res),
+    "failCount": len(fails),
+}))
+`;
+      const { stdout } = await execFileAsync(pythonExe, ['-c', pyScript, workDir], {
+        cwd: PYTHON_DIR,
+        env: { ...process.env, PYTHONUNBUFFERED: '1' },
+        windowsHide: true,
+      });
+      const res = JSON.parse(String(stdout).trim()) as {
+        asciiHit: boolean;
+        asciiMiss: boolean;
+        flattenCalls: number;
+        discoveredCount: number;
+        failCount: number;
+      };
+      assert.equal(res.asciiHit, true);
+      assert.equal(res.asciiMiss, false);
+      assert.equal(res.flattenCalls, 1, 'Binary DXF must be flattened exactly once');
+      assert.equal(res.discoveredCount, 1);
+      assert.equal(res.failCount, 0);
+    } finally {
+      await fs.rm(workDir, { recursive: true, force: true });
+    }
+  });
 });

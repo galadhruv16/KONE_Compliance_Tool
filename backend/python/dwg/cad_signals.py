@@ -9,8 +9,7 @@ from dwg.flattener import FlattenedDwgSheet
 
 
 _TOLERANCE_OR_FORMULA_RE = re.compile(
-    r"(\\S[^;]*;|"
-    r"\b(?:TH|SH|PH|CH|WW|WD|BB|DD|LL|HH|LR|HR|DBG)\s*[/+\-*]\s*(?:\d+|TH|SH|PH|CH)|"
+    r"(\b(?:TH|SH|PH|CH|WW|WD|BB|DD|LL|HH|LR|HR|DBG)\s*[/+\-*]\s*(?:\d+|TH|SH|PH|CH)|"
     r"^\s*[+-]\d+(?:\.\d+)?\s*$|"
     r"^\s*[+-]\d+(?:\.\d+)?\s*/\s*[+-]\d+(?:\.\d+)?\s*$)",
     re.IGNORECASE,
@@ -54,6 +53,7 @@ _NOTE_SOURCES = frozenset({"TEXT", "MTEXT", "MLEADER"})
 def _strip_mtext_wrappers(text: str) -> str:
     """Strip benign MTEXT alignment/style wrappers while preserving override text."""
     cleaned = str(text or "")
+    cleaned = re.sub(r"\\S[^;]*;", "", cleaned)
     cleaned = re.sub(r"\\[A-Za-z][^;\r\n{}\\]*;", "", cleaned)
     cleaned = re.sub(r"\\P", " ", cleaned)
     cleaned = re.sub(r"\\[LlOoKk~]", " ", cleaned)

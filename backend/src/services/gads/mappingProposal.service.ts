@@ -780,61 +780,131 @@ export function proposeProjectMapping(
   const appFloorCharts = approvedSheets.filter((s) => s.sheetCategory === 'FLOOR_CHART');
 
   if (slFloorCharts.length > 0 && appFloorCharts.length > 0) {
-    // Cluster by overlapping elevator IDs so disjoint tower groups stay separate
+    const emitFloorChartPair = (
+      matchingSls: GadPageDiscovery[],
+      matchedApps: GadPageDiscovery[]
+    ) => {
+      const coveredSet = new Set<string>();
+      for (const s of matchingSls) {
+        usedSl.add(s.pageNumber);
+        for (const lift of s.elevatorIds) coveredSet.add(lift);
+      }
+      for (const a of matchedApps) {
+        usedApproved.add(a.pageNumber);
+        for (const lift of a.elevatorIds) coveredSet.add(lift);
+      }
+      const slNums = matchingSls.map((s) => s.pageNumber).sort((a, b) => a - b);
+      const appNums = matchedApps.map((a) => a.pageNumber).sort((a, b) => a - b);
+      const isSplitCombined = slNums.length !== appNums.length;
+
+      sheetPairs.push({
+        pairId: `pair-${pairSeq++}`,
+        pairKind: 'FLOOR_CHART_LINK',
+        sheetCategory: 'FLOOR_CHART',
+        label: truncateLabel(
+          `Floor Charts${coveredSet.size > 0 ? ` (${Array.from(coveredSet).sort().join(', ')})` : ''}`
+        ),
+        slPageNumbers: slNums,
+        approvedPageNumbers: appNums,
+        coveredElevators: Array.from(coveredSet).sort(),
+        resolutionStatus: 'PROPOSED',
+        notes: appendBoundedNote(
+          '',
+          isSplitCombined
+            ? `Linked combined vs. split Floor Charts (${slNums.length} SL sheet(s) ↔ ${appNums.length} Approved sheet(s)).`
+            : 'Matched Floor Chart schedule sheets.'
+        ),
+      });
+    };
+
+    const hasLiftOverlap = (a: string[], b: string[]): boolean => {
+      if (a.length === 0 || b.length === 0) return false;
+      const setB = new Set(b);
+      return a.some((id) => setB.has(id));
+    };
+
+    // Pass A: Cluster lift-scoped Floor Charts strictly by non-empty overlap
+    // so an empty-elevatorIds chart can never bridge disjoint tower clusters.
     for (const slFc of slFloorCharts) {
-      if (usedSl.has(slFc.pageNumber)) continue;
+      if (usedSl.has(slFc.pageNumber) || slFc.elevatorIds.length === 0) continue;
 
       const matchedApps = appFloorCharts.filter(
         (appFc) =>
           !usedApproved.has(appFc.pageNumber) &&
-          shareOrEmptyLifts(slFc.elevatorIds, appFc.elevatorIds).compatible
+          appFc.elevatorIds.length > 0 &&
+          hasLiftOverlap(slFc.elevatorIds, appFc.elevatorIds)
       );
 
       if (matchedApps.length > 0) {
-        const coveredSet = new Set<string>(slFc.elevatorIds);
-        for (const a of matchedApps) {
-          for (const lift of a.elevatorIds) coveredSet.add(lift);
-        }
-
-        // Also pull in additional SL split floor charts covering the same cluster if 1 combined Approved chart exists
         const matchingSls = [slFc];
         for (const otherSl of slFloorCharts) {
-          if (otherSl.pageNumber === slFc.pageNumber || usedSl.has(otherSl.pageNumber)) continue;
-          const overlapsApp = matchedApps.some(
-            (a) => shareOrEmptyLifts(otherSl.elevatorIds, a.elevatorIds).compatible
+          if (
+            otherSl.pageNumber === slFc.pageNumber ||
+            usedSl.has(otherSl.pageNumber) ||
+            otherSl.elevatorIds.length === 0
+          ) {
+            continue;
+          }
+          const overlapsApp = matchedApps.some((a) =>
+            hasLiftOverlap(otherSl.elevatorIds, a.elevatorIds)
           );
           if (overlapsApp) {
             matchingSls.push(otherSl);
-            for (const lift of otherSl.elevatorIds) coveredSet.add(lift);
           }
         }
-
-        for (const s of matchingSls) usedSl.add(s.pageNumber);
-        for (const a of matchedApps) usedApproved.add(a.pageNumber);
-
-        const slNums = matchingSls.map((s) => s.pageNumber).sort((a, b) => a - b);
-        const appNums = matchedApps.map((a) => a.pageNumber).sort((a, b) => a - b);
-        const isSplitCombined = slNums.length !== appNums.length;
-
-        sheetPairs.push({
-          pairId: `pair-${pairSeq++}`,
-          pairKind: 'FLOOR_CHART_LINK',
-          sheetCategory: 'FLOOR_CHART',
-          label: truncateLabel(
-            `Floor Charts${coveredSet.size > 0 ? ` (${Array.from(coveredSet).sort().join(', ')})` : ''}`
-          ),
-          slPageNumbers: slNums,
-          approvedPageNumbers: appNums,
-          coveredElevators: Array.from(coveredSet).sort(),
-          resolutionStatus: 'PROPOSED',
-          notes: appendBoundedNote(
-            '',
-            isSplitCombined
-              ? `Linked combined vs. split Floor Charts (${slNums.length} SL sheet(s) ↔ ${appNums.length} Approved sheet(s)).`
-              : 'Matched Floor Chart schedule sheets.'
-          ),
-        });
+        emitFloorChartPair(matchingSls, matchedApps);
       }
+    }
+
+    // Pass B: Pair remaining empty-lift Floor Charts against remaining unmatched charts
+    // by matching base sheet code first, then 1:1 order, without touching Pass A clusters.
+    const remEmptySl = slFloorCharts.filter(
+      (s) => !usedSl.has(s.pageNumber) && s.elevatorIds.length === 0
+    );
+    const remEmptyApp = appFloorCharts.filter(
+      (a) => !usedApproved.has(a.pageNumber) && a.elevatorIds.length === 0
+    );
+    for (const slFc of remEmptySl) {
+      if (usedSl.has(slFc.pageNumber)) continue;
+      const slCode = normalizeBaseSheetCode(slFc.sheetCode);
+      if (!slCode) continue;
+      const matchApp = appFloorCharts.find(
+        (a) =>
+          !usedApproved.has(a.pageNumber) &&
+          normalizeBaseSheetCode(a.sheetCode) === slCode
+      );
+      if (matchApp) {
+        emitFloorChartPair([slFc], [matchApp]);
+      }
+    }
+    for (const appFc of remEmptyApp) {
+      if (usedApproved.has(appFc.pageNumber)) continue;
+      const appCode = normalizeBaseSheetCode(appFc.sheetCode);
+      if (!appCode) continue;
+      const matchSl = slFloorCharts.find(
+        (s) =>
+          !usedSl.has(s.pageNumber) &&
+          normalizeBaseSheetCode(s.sheetCode) === appCode
+      );
+      if (matchSl) {
+        emitFloorChartPair([matchSl], [appFc]);
+      }
+    }
+    const leftoverEmptySl = slFloorCharts.filter(
+      (s) => !usedSl.has(s.pageNumber) && s.elevatorIds.length === 0
+    );
+    const leftoverUnmatchedApp = appFloorCharts.filter((a) => !usedApproved.has(a.pageNumber));
+    const pairCount = Math.min(leftoverEmptySl.length, leftoverUnmatchedApp.length);
+    for (let i = 0; i < pairCount; i += 1) {
+      emitFloorChartPair([leftoverEmptySl[i]!], [leftoverUnmatchedApp[i]!]);
+    }
+    const leftoverEmptyApp = appFloorCharts.filter(
+      (a) => !usedApproved.has(a.pageNumber) && a.elevatorIds.length === 0
+    );
+    const leftoverUnmatchedSl = slFloorCharts.filter((s) => !usedSl.has(s.pageNumber));
+    const revPairCount = Math.min(leftoverUnmatchedSl.length, leftoverEmptyApp.length);
+    for (let i = 0; i < revPairCount; i += 1) {
+      emitFloorChartPair([leftoverUnmatchedSl[i]!], [leftoverEmptyApp[i]!]);
     }
   }
 
@@ -1020,6 +1090,7 @@ export function proposeProjectMapping(
         );
       });
       if (coHostedSl) {
+        usedSl.add(coHostedSl.pageNumber);
         usedApproved.add(app.pageNumber);
         const covered = Array.from(new Set([...coHostedSl.elevatorIds, ...app.elevatorIds])).sort();
         sheetPairs.push({

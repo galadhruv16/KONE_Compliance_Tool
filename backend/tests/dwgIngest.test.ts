@@ -695,4 +695,63 @@ doc.saveas(out)
       await fs.rm(workDir, { recursive: true, force: true });
     }
   });
+
+  it('preserves existing slot files when a re-upload fails validation', async () => {
+    const workDir = await fs.mkdtemp(path.join(os.tmpdir(), 'kone-dwg-ingest-atomic-'));
+    try {
+      const outFilesDir = path.join(workDir, 'files');
+      const outDxfDir = path.join(workDir, 'dxf');
+      const outThumbsDir = path.join(workDir, 'thumbs');
+      await fs.mkdir(outFilesDir, { recursive: true });
+      await fs.mkdir(outDxfDir, { recursive: true });
+      await fs.mkdir(outThumbsDir, { recursive: true });
+      await fs.writeFile(path.join(outFilesDir, 'sentinel.dwg'), 'KEEP_DWG', 'utf8');
+      await fs.writeFile(path.join(outDxfDir, 'sentinel.dxf'), 'KEEP_DXF', 'utf8');
+      await fs.writeFile(path.join(outThumbsDir, 'sentinel.png'), 'KEEP_PNG', 'utf8');
+
+      const badZip = path.join(workDir, 'corrupt.zip');
+      await fs.writeFile(badZip, 'not a valid zip file', 'utf8');
+
+      let failed = false;
+      try {
+        await runIngestCli(workDir, {
+          slot: 'slDwg',
+          uploadedFiles: [{ tempPath: badZip, originalName: 'bad.zip' }],
+          outFilesDir,
+          outDxfDir,
+          outThumbsDir,
+          renderThumbnails: false,
+        });
+      } catch {
+        failed = true;
+      }
+      assert.equal(failed, true, 'Invalid ZIP upload must fail');
+      assert.equal(await fs.readFile(path.join(outFilesDir, 'sentinel.dwg'), 'utf8'), 'KEEP_DWG');
+      assert.equal(await fs.readFile(path.join(outDxfDir, 'sentinel.dxf'), 'utf8'), 'KEEP_DXF');
+      assert.equal(await fs.readFile(path.join(outThumbsDir, 'sentinel.png'), 'utf8'), 'KEEP_PNG');
+
+      // Also test non-CAD file upload preserves sentinels
+      const txtFile = path.join(workDir, 'readme.txt');
+      await fs.writeFile(txtFile, 'plain text', 'utf8');
+      let nonCadFailed = false;
+      try {
+        await runIngestCli(workDir, {
+          slot: 'slDwg',
+          uploadedFiles: [{ tempPath: txtFile, originalName: 'readme.txt' }],
+          outFilesDir,
+          outDxfDir,
+          outThumbsDir,
+          renderThumbnails: false,
+        });
+      } catch {
+        nonCadFailed = true;
+      }
+      assert.equal(nonCadFailed, true, 'Non-CAD upload must fail');
+      assert.equal(await fs.readFile(path.join(outFilesDir, 'sentinel.dwg'), 'utf8'), 'KEEP_DWG');
+      assert.equal(await fs.readFile(path.join(outDxfDir, 'sentinel.dxf'), 'utf8'), 'KEEP_DXF');
+      assert.equal(await fs.readFile(path.join(outThumbsDir, 'sentinel.png'), 'utf8'), 'KEEP_PNG');
+    } finally {
+      await fs.rm(workDir, { recursive: true, force: true });
+    }
+  });
 });

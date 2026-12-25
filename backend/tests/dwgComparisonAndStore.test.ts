@@ -15,6 +15,7 @@ import {
 import {
   DwgWorkspaceStore,
 } from '../src/services/dwg/dwgWorkspace.store.js';
+import { PdfValidationError } from '../src/services/gads/pdfInventory.service.js';
 import type {
   DwgDiscoveryWorker,
   DwgExtractionWorker,
@@ -1991,5 +1992,153 @@ describe('DWG comparison integrator & isolated DwgWorkspaceStore', () => {
     );
     const ovrFindings = result.findings.filter((f) => f.parameterKey === 'dwg_dimension_override');
     assert.equal(ovrFindings.length, 2);
+  });
+
+  it('OPT-06: increments mapping.version monotonically on DWG discoverAndProposeMapping re-runs', async () => {
+    const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'kone-dwg-opt06-ver-'));
+    const store = new DwgWorkspaceStore(tempRoot);
+    try {
+      const created = await store.createProject({ projectName: 'Version Bump Test' });
+      const ingestWorker: DwgIngestWorker = {
+        async ingestSlot(input) {
+          await fs.mkdir(input.outDxfDir, { recursive: true });
+          await fs.mkdir(input.outThumbsDir, { recursive: true });
+          await fs.writeFile(path.join(input.outDxfDir, 'sheet_0001.dxf'), 'DXF1', 'utf8');
+          await fs.writeFile(path.join(input.outThumbsDir, 'page_0001.png'), 'PNG1', 'utf8');
+          return {
+            uploadKind: 'MULTI_FILE',
+            totalFilesReceived: 1,
+            activeSheetCount: 1,
+            ignoredFiles: [],
+            sheets: [makeSheet(1, 'T1-G-1.dxf')],
+          };
+        },
+      };
+      const discoveryWorker: DwgDiscoveryWorker = {
+        async discover() {
+          return { pages: [makeDiscovery(1, 'G_SHEET', 'G-1', ['PE01'])] };
+        },
+      };
+      const dummySrc = path.join(tempRoot, 'upload.dxf');
+      await fs.writeFile(dummySrc, 'DXF', 'utf8');
+      await store.uploadSlotBundle(
+        created.projectId,
+        'slDwg',
+        [{ tempPath: dummySrc, originalName: 'sl.dxf' }],
+        'MULTI_FILE',
+        'sl.dxf',
+        ingestWorker
+      );
+      await store.uploadSlotBundle(
+        created.projectId,
+        'approvedDwg',
+        [{ tempPath: dummySrc, originalName: 'app.dxf' }],
+        'MULTI_FILE',
+        'app.dxf',
+        ingestWorker
+      );
+
+      const first = await store.discoverAndProposeMapping(created.projectId, discoveryWorker);
+      assert.equal(first.mapping.version, 1);
+
+      const mappingPath = path.join(tempRoot, created.projectId, 'mapping.json');
+      const existing = JSON.parse(await fs.readFile(mappingPath, 'utf8'));
+      await fs.writeFile(mappingPath, JSON.stringify({ ...existing, version: 2 }), 'utf8');
+
+      const second = await store.discoverAndProposeMapping(created.projectId, discoveryWorker);
+      assert.equal(second.mapping.version, 3);
+    } finally {
+      await fs.rm(tempRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('OPT-07: DWG dual-slot upload fails atomically without partial commit or stuck RUNNING progress', async () => {
+    const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'kone-dwg-opt07-atomic-'));
+    const store = new DwgWorkspaceStore(tempRoot);
+    try {
+      const created = await store.createProject({ projectName: 'Atomic DWG Dual Upload' });
+      const goodSrc = path.join(tempRoot, 'sl.dxf');
+      await fs.writeFile(goodSrc, 'DXF', 'utf8');
+
+      let calls = 0;
+      const failOnSecondWorker: DwgIngestWorker = {
+        async ingestSlot(input) {
+          calls += 1;
+          if (calls === 2) {
+            throw new PdfValidationError('INVALID_APPROVED_CAD', 'Approved CAD corrupt', 400);
+          }
+          await fs.mkdir(input.outDxfDir, { recursive: true });
+          await fs.mkdir(input.outThumbsDir, { recursive: true });
+          await fs.writeFile(path.join(input.outDxfDir, 'sheet_0001.dxf'), 'DXF1', 'utf8');
+          await fs.writeFile(path.join(input.outThumbsDir, 'page_0001.png'), 'PNG1', 'utf8');
+          return {
+            uploadKind: 'MULTI_FILE',
+            totalFilesReceived: 1,
+            activeSheetCount: 1,
+            ignoredFiles: [],
+            sheets: [makeSheet(1, 'SL_1.dxf')],
+          };
+        },
+      };
+
+      const okWorker: DwgIngestWorker = {
+        async ingestSlot(input) {
+          await fs.mkdir(input.outDxfDir, { recursive: true });
+          await fs.mkdir(input.outThumbsDir, { recursive: true });
+          await fs.writeFile(path.join(input.outDxfDir, 'sheet_0001.dxf'), 'DXF0', 'utf8');
+          await fs.writeFile(path.join(input.outThumbsDir, 'page_0001.png'), 'PNG0', 'utf8');
+          return {
+            uploadKind: 'MULTI_FILE',
+            totalFilesReceived: 1,
+            activeSheetCount: 1,
+            ignoredFiles: [],
+            sheets: [makeSheet(1, 'ORIGINAL_SL.dxf')],
+          };
+        },
+      };
+
+      await store.uploadSlotBundle(
+        created.projectId,
+        'slDwg',
+        [{ tempPath: goodSrc, originalName: 'orig.dxf' }],
+        'MULTI_FILE',
+        'orig.dxf',
+        okWorker
+      );
+      const before = await store.getProject(created.projectId);
+      const origUploadedAt = before?.files.slDwg?.uploadedAt;
+      assert.ok(origUploadedAt);
+
+      await assert.rejects(
+        () =>
+          store.uploadSlotBundles(
+            created.projectId,
+            [
+              {
+                slot: 'slDwg',
+                uploadedFiles: [{ tempPath: goodSrc, originalName: 'new_sl.dxf' }],
+                uploadKind: 'MULTI_FILE',
+                sourceLabel: 'new_sl.dxf',
+              },
+              {
+                slot: 'approvedDwg',
+                uploadedFiles: [{ tempPath: goodSrc, originalName: 'bad_app.dxf' }],
+                uploadKind: 'MULTI_FILE',
+                sourceLabel: 'bad_app.dxf',
+              },
+            ],
+            failOnSecondWorker
+          ),
+        (err: unknown) => (err as { code?: string }).code === 'INVALID_APPROVED_CAD'
+      );
+
+      const after = await store.getProject(created.projectId);
+      assert.equal(after?.files.slDwg?.uploadedAt, origUploadedAt, 'Prior SL slot must stay intact');
+      assert.equal(after?.files.approvedDwg, null);
+      const progress = store.getProgress(created.projectId);
+      assert.equal(progress.status, 'FAILED', 'Progress must transition to FAILED, never stay RUNNING');
+    } finally {
+      await fs.rm(tempRoot, { recursive: true, force: true });
+    }
   });
 });

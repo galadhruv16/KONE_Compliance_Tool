@@ -31,9 +31,12 @@ export function useDwgLiveProgress(
     }
 
     let disposed = false;
+    let terminalReached = false;
     let pollTimer: number | null = null;
+    let pollAbortController: AbortController | null = null;
     let eventSource: EventSource | null = null;
     let sawRunning = false;
+    let lastUpdatedAtMs = 0;
     const allowedOps = opsKey ? new Set(opsKey.split(',') as GadProgressOperation[]) : null;
     const startMs = Date.now();
     startMsRef.current = startMs;
@@ -41,9 +44,21 @@ export function useDwgLiveProgress(
     setElapsedSeconds(0);
 
     const acceptEvent = (evt: GadProgressEvent): boolean => {
+      const evtMs = Date.parse(evt.updatedAt);
+      if (Number.isFinite(evtMs) && evtMs < lastUpdatedAtMs) {
+        return false;
+      }
       const accepted = shouldAcceptProgressEvent(evt, { allowedOps, sawRunning, startMs });
-      if (accepted && evt.status === 'RUNNING') {
-        sawRunning = true;
+      if (accepted) {
+        if (Number.isFinite(evtMs)) {
+          lastUpdatedAtMs = evtMs;
+        }
+        if (evt.status === 'RUNNING') {
+          sawRunning = true;
+        }
+        if (evt.status === 'COMPLETED' || evt.status === 'FAILED') {
+          terminalReached = true;
+        }
       }
       return accepted;
     };
@@ -55,29 +70,45 @@ export function useDwgLiveProgress(
 
     const stopPolling = () => {
       if (pollTimer !== null) {
-        window.clearInterval(pollTimer);
+        window.clearTimeout(pollTimer);
         pollTimer = null;
+      }
+      if (pollAbortController) {
+        pollAbortController.abort();
+        pollAbortController = null;
       }
     };
 
     const startPolling = () => {
-      if (disposed || pollTimer !== null) return;
+      if (disposed || terminalReached || pollTimer !== null || pollAbortController !== null) return;
       setConnectionMode('POLL');
       const tick = async () => {
-        if (disposed) return;
+        pollTimer = null;
+        if (disposed || terminalReached) return;
+        const controller = new AbortController();
+        pollAbortController = controller;
         try {
-          const snap = await getDwgProgress(projectId);
+          const snap = await getDwgProgress(projectId, controller.signal);
           if (!disposed && acceptEvent(snap)) {
             setProgress(snap);
           }
-        } catch {
+        } catch (err) {
+          if (err instanceof DOMException && err.name === 'AbortError') {
+            return;
+          }
           // Keep polling quietly while server finishes
+        } finally {
+          if (pollAbortController === controller) {
+            pollAbortController = null;
+          }
+          if (!disposed && !terminalReached) {
+            pollTimer = window.setTimeout(() => {
+              void tick();
+            }, 650);
+          }
         }
       };
       void tick();
-      pollTimer = window.setInterval(() => {
-        void tick();
-      }, 650);
     };
 
     if (typeof window.EventSource !== 'undefined') {

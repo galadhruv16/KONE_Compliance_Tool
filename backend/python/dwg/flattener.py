@@ -1630,9 +1630,22 @@ def flatten_dxf_sheet(
                     radius = float(entity.dxf.radius)
                     center_world = matrix.transform(center)
                     cx, cy = float(center_world.x), float(center_world.y)
+                    rx_vec = matrix.transform(Vec3(center.x + radius, center.y, center.z)) - center_world
+                    ry_vec = matrix.transform(Vec3(center.x, center.y + radius, center.z)) - center_world
+                    r_world = max(
+                        math.hypot(float(rx_vec.x), float(rx_vec.y)),
+                        math.hypot(float(ry_vec.x), float(ry_vec.y)),
+                    )
                 except Exception:
                     continue
-                if not in_clip(cx, cy):
+                if not math.isfinite(radius) or radius <= 0.0 or not math.isfinite(r_world) or r_world <= 0.0:
+                    continue
+                if (
+                    cx + r_world < clip[0]
+                    or cx - r_world > clip[2]
+                    or cy + r_world < clip[1]
+                    or cy - r_world > clip[3]
+                ):
                     off_sheet_entity_count += 1
                     continue
                 if entity_type == "CIRCLE":
@@ -1660,10 +1673,14 @@ def flatten_dxf_sheet(
                     except Exception:
                         continue
                     sample_points.append((float(world.x), float(world.y)))
+                any_emitted = False
                 for index in range(len(sample_points) - 1):
                     p0 = sample_points[index]
                     p1 = sample_points[index + 1]
-                    emit_segment(p0[0], p0[1], p1[0], p1[1], layer)
+                    if emit_segment(p0[0], p0[1], p1[0], p1[1], layer):
+                        any_emitted = True
+                if not any_emitted:
+                    off_sheet_entity_count += 1
                 continue
 
             if entity_type in RASTER_ENTITY_TYPES:
@@ -3344,10 +3361,24 @@ def flatten_dxf_doc_layout(
                     center = Vec3(entity.dxf.center)
                     radius = float(entity.dxf.radius)
                     cw = matrix.transform(center)
-                    if not in_frame_clip(float(cw.x), float(cw.y)):
-                        off_sheet_entity_count += 1
-                        continue
+                    cx, cy = float(cw.x), float(cw.y)
+                    rx_vec = matrix.transform(Vec3(center.x + radius, center.y, center.z)) - cw
+                    ry_vec = matrix.transform(Vec3(center.x, center.y + radius, center.z)) - cw
+                    r_world = max(
+                        math.hypot(float(rx_vec.x), float(rx_vec.y)),
+                        math.hypot(float(ry_vec.x), float(ry_vec.y)),
+                    )
                 except Exception:
+                    continue
+                if not math.isfinite(radius) or radius <= 0.0 or not math.isfinite(r_world) or r_world <= 0.0:
+                    continue
+                if (
+                    cx + r_world < frame_clip[0]
+                    or cx - r_world > frame_clip[2]
+                    or cy + r_world < frame_clip[1]
+                    or cy - r_world > frame_clip[3]
+                ):
+                    off_sheet_entity_count += 1
                     continue
                 if entity_type == "CIRCLE":
                     start_angle, sweep, segments = 0.0, 360.0, 12
@@ -3370,14 +3401,18 @@ def flatten_dxf_doc_layout(
                         sample_points.append((float(w.x), float(w.y)))
                     except Exception:
                         continue
+                any_emitted = False
                 for index in range(len(sample_points) - 1):
-                    ps_emit_segment(
+                    if ps_emit_segment(
                         sample_points[index][0],
                         sample_points[index][1],
                         sample_points[index + 1][0],
                         sample_points[index + 1][1],
                         layer,
-                    )
+                    ):
+                        any_emitted = True
+                if not any_emitted:
+                    off_sheet_entity_count += 1
                 continue
 
             if entity_type in RASTER_ENTITY_TYPES:
@@ -3414,7 +3449,7 @@ def flatten_dxf_doc_layout(
     walk_paper(layout, Matrix44(), 0, "0", "", None)
     for later_idx, (wx0, wy0, wx1, wy1) in ps_wipeouts:
         limit = min(later_idx, len(text_atoms))
-        for atom in text_atoms[ps_text_start_idx:limit]:
+        for atom in text_atoms[:limit]:
             if atom.occluded_by_wipeout:
                 continue
             if wx0 < atom.nx < wx1 and wy0 < atom.ny < wy1:

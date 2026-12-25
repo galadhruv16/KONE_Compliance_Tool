@@ -103,7 +103,9 @@ function findLinkedFindingId(
   findings: GadComparisonFinding[],
   liftId: string,
   section: GadTableRowSection,
-  canonKey: string
+  canonKey: string,
+  slPageNumber?: number | null,
+  approvedPageNumber?: number | null
 ): string | null {
   const matches = findings.filter(
     (f) => f.parameterKey === canonKey && f.elevatorIds.includes(liftId)
@@ -118,7 +120,23 @@ function findLinkedFindingId(
         ?.findingId ?? null
     );
   }
-  return matches.find((f) => MSL_CATEGORIES.has(f.sheetCategory))?.findingId ?? null;
+  const mslMatches = matches.filter((f) => MSL_CATEGORIES.has(f.sheetCategory));
+  if (mslMatches.length === 0) return null;
+  if (slPageNumber != null || approvedPageNumber != null) {
+    const exact = mslMatches.find(
+      (f) =>
+        (f.slPageNumber ?? null) === (slPageNumber ?? null) &&
+        (f.approvedPageNumber ?? null) === (approvedPageNumber ?? null)
+    );
+    if (exact) return exact.findingId;
+    const partial = mslMatches.find(
+      (f) =>
+        (slPageNumber != null && f.slPageNumber === slPageNumber) ||
+        (approvedPageNumber != null && f.approvedPageNumber === approvedPageNumber)
+    );
+    if (partial) return partial.findingId;
+  }
+  return mslMatches[0]?.findingId ?? null;
 }
 
 export function recomputeTableCounts(
@@ -234,7 +252,14 @@ export function buildElevatorComparisonTables(params: {
         linkedFindingId:
           status === 'MATCH'
             ? null
-            : findLinkedFindingId(specDiffFindings, liftId, section, parameterKey),
+            : findLinkedFindingId(
+                specDiffFindings,
+                liftId,
+                section,
+                parameterKey,
+                slParam?.sourcePage ?? null,
+                appParam?.sourcePage ?? null
+              ),
         override: null,
       };
     };
@@ -337,6 +362,7 @@ export function buildElevatorComparisonTables(params: {
       }
     };
 
+    const seenMslCategoryCounts = new Map<string, number>();
     for (const pair of mslPairs) {
       const pairLifts =
         pair.coveredElevators.length > 0 ? pair.coveredElevators : hydratedElevators;
@@ -348,7 +374,13 @@ export function buildElevatorComparisonTables(params: {
         .map((n) => appPagesByNo.get(n))
         .filter((p): p is GadPageExtractionResult => Boolean(p));
       if (slPairPages.length === 0 && appPairPages.length === 0) continue;
-      const pairTag = MSL_CATEGORIES.has(pair.sheetCategory) ? pair.sheetCategory : pair.pairId;
+      let pairTag = pair.pairId;
+      if (MSL_CATEGORIES.has(pair.sheetCategory)) {
+        const seenCount = seenMslCategoryCounts.get(pair.sheetCategory) ?? 0;
+        seenMslCategoryCounts.set(pair.sheetCategory, seenCount + 1);
+        pairTag =
+          seenCount === 0 ? pair.sheetCategory : `${pair.sheetCategory}__${pair.pairId}`;
+      }
       collectMslFromPages(slPairPages, appPairPages, pairTag);
     }
 

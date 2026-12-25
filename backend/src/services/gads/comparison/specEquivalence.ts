@@ -142,6 +142,14 @@ export function extractStrictAlphanumericCodes(normalizedProse: string): string[
   return Array.from(codes).sort();
 }
 
+const COP_WIDTH_MM_RE = /^cop_.*_width_mm$/;
+
+function getBareMmBounds(canonKey: string): [number, number] {
+  if (COP_WIDTH_MM_RE.test(canonKey)) return [50, 1000];
+  if (canonKey === 'b_sheet_shaft_height') return [3000, 650000];
+  return [400, 15000];
+}
+
 export function areUnitsCompatible(
   u1: string | null,
   u2: string | null,
@@ -158,7 +166,8 @@ export function areUnitsCompatible(
       const unitPresent = nu1 ?? nu2;
       if (unitPresent !== 'mm') return false;
       if (bareNumericVal === undefined || bareNumericVal === null) return true;
-      return Number.isInteger(bareNumericVal) && bareNumericVal >= 400 && bareNumericVal <= 15000;
+      const [minMm, maxMm] = getBareMmBounds(canonKey);
+      return Number.isInteger(bareNumericVal) && bareNumericVal >= minMm && bareNumericVal <= maxMm;
     }
     return false;
   }

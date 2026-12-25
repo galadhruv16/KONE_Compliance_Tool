@@ -18,6 +18,7 @@ interface GadWorkflowStepperProps {
   isDiscovered?: boolean;
   isMapped: boolean;
   isCompared: boolean;
+  isBusy?: boolean;
   onSelectStep?: (step: GadProjectStep) => void;
 }
 
@@ -29,6 +30,7 @@ export const GadWorkflowStepper: React.FC<GadWorkflowStepperProps> = ({
   isDiscovered = false,
   isMapped,
   isCompared,
+  isBusy = false,
   onSelectStep,
 }) => (
   <nav aria-label="GAD Workflow Steps" style={stepperGridStyle}>
@@ -48,13 +50,16 @@ export const GadWorkflowStepper: React.FC<GadWorkflowStepperProps> = ({
         (item.step === 'mapping' && (isDiscovered || isRosterConfirmed || isMapped)) ||
         (item.step === 'processing' && (isMapped || isCompared)) ||
         (item.step === 'results' && isCompared);
+      const canClick = Boolean(onSelectStep && isReachable && !isBusy);
 
       return (
         <button
           key={item.step}
           type="button"
-          disabled={!onSelectStep || !isReachable}
-          onClick={() => onSelectStep?.(item.step)}
+          disabled={!canClick}
+          onClick={() => {
+            if (canClick) onSelectStep?.(item.step);
+          }}
           style={{
             textAlign: 'left',
             borderRadius: '10px',
@@ -63,8 +68,8 @@ export const GadWorkflowStepper: React.FC<GadWorkflowStepperProps> = ({
             }`,
             backgroundColor: isActive ? '#EFF6FF' : isCompleted ? '#FFFFFF' : '#F8FAFC',
             padding: '10px 12px',
-            cursor: onSelectStep && isReachable ? 'pointer' : 'default',
-            opacity: isReachable || isActive ? 1 : 0.55,
+            cursor: canClick ? 'pointer' : isBusy && !isActive ? 'not-allowed' : 'default',
+            opacity: isBusy && !isActive ? 0.55 : isReachable || isActive ? 1 : 0.55,
             transition: 'border-color 140ms ease, background-color 140ms ease',
           }}
         >

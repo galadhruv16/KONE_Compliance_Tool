@@ -607,4 +607,31 @@ d2.save(sys.argv[2]); d2.close()
       .catch(() => false);
     assert.strictEqual(resurrected, false);
   });
+
+  it('OPT-07: dual-slot PDF upload rejects atomically without overwriting prior SL PDF when Approved file is invalid', async () => {
+    const app = createApp({ gadWorkspaceStore: store });
+    const created = await store.createProject({ projectName: 'Atomic PDF Dual Upload' });
+
+    await request(app)
+      .post(`/api/v1/gads/projects/${created.projectId}/files`)
+      .attach('slPdf', samplePdfPath)
+      .expect(200);
+
+    const beforeProj = await store.getProject(created.projectId);
+    const beforeUploadedAt = beforeProj?.files.slPdf?.uploadedAt;
+    assert.ok(beforeUploadedAt);
+
+    const badApproved = path.join(tempRoot, 'not-a-pdf.pdf');
+    await fs.writeFile(badApproved, 'NOT_A_PDF_HEADER', 'utf8');
+
+    const failRes = await request(app)
+      .post(`/api/v1/gads/projects/${created.projectId}/files`)
+      .attach('slPdf', samplePdfPath)
+      .attach('approvedPdf', badApproved);
+    assert.ok(failRes.status >= 400 && failRes.status < 500);
+
+    const afterProj = await store.getProject(created.projectId);
+    assert.strictEqual(afterProj?.files.slPdf?.uploadedAt, beforeUploadedAt);
+    assert.strictEqual(afterProj?.files.approvedPdf, null);
+  });
 });

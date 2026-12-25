@@ -302,41 +302,25 @@ export function createDwgWorkspacesController(
           return;
         }
 
-        let latestProject = await store.getProject(req.params.projectId);
-        if (!latestProject) {
-          throw new ProjectNotFoundError();
-        }
-
-        const uploadedSlots: DwgSlot[] = [];
-        const uploadingBoth = slFiles.length > 0 && approvedFiles.length > 0;
         const slotEntries = (
           [
             ['slDwg', slFiles],
             ['approvedDwg', approvedFiles],
           ] as const
         ).filter(([, files]) => files.length > 0);
-
-        for (let i = 0; i < slotEntries.length; i += 1) {
-          const [slot, files] = slotEntries[i]!;
-          const progressRange = uploadingBoth
-            ? i === 0
-              ? { startPercent: 5, endPercent: 48, manageStart: true, manageComplete: false }
-              : { startPercent: 50, endPercent: 95, manageStart: false, manageComplete: true }
-            : undefined;
-          const uploadKind = files.some((f) => f.originalname.toLowerCase().endsWith('.zip'))
-            ? 'ZIP'
-            : 'MULTI_FILE';
-          latestProject = await store.uploadSlotBundle(
-            req.params.projectId,
+        const uploadedSlots: DwgSlot[] = slotEntries.map(([slot]) => slot);
+        const latestProject = await store.uploadSlotBundles(
+          req.params.projectId,
+          slotEntries.map(([slot, files]) => ({
             slot,
-            files.map((f) => ({ tempPath: f.path, originalName: f.originalname })),
-            uploadKind,
-            buildSourceLabel(files),
-            ingestWorker,
-            progressRange
-          );
-          uploadedSlots.push(slot);
-        }
+            uploadedFiles: files.map((f) => ({ tempPath: f.path, originalName: f.originalname })),
+            uploadKind: files.some((f) => f.originalname.toLowerCase().endsWith('.zip'))
+              ? 'ZIP'
+              : 'MULTI_FILE',
+            sourceLabel: buildSourceLabel(files),
+          })),
+          ingestWorker
+        );
 
         logger.info('Uploaded and ingested DWG/DXF bundles', {
           event: 'dwg.workspace.files_uploaded',

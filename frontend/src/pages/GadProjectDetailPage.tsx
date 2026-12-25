@@ -84,6 +84,7 @@ export const GadProjectDetailPage: React.FC<GadProjectDetailPageProps> = ({
     handleProposeMapping,
     handleSaveMapping,
     handleAnalyzeProject,
+    clearTransientErrors,
     handleRunComparison,
     handleSignOffFinding,
     handleVerifyTableRow,
@@ -91,9 +92,18 @@ export const GadProjectDetailPage: React.FC<GadProjectDetailPageProps> = ({
     handleRotatePage,
   } = useGadProjectWorkspace(projectId);
 
+  const rerunRequested = new URLSearchParams(search).get('rerun') === '1';
+
   const navigateStep = (nextStep: GadProjectStep, opts?: { replace?: boolean; search?: string }) => {
+    clearTransientErrors();
     onNavigateStep?.(nextStep, opts);
   };
+
+  useEffect(() => {
+    if (step === 'processing' && rerunRequested) {
+      clearTransientErrors();
+    }
+  }, [step, rerunRequested, clearTransientErrors]);
 
   useEffect(() => {
     if (!project || step !== null || !onNavigateStep) return;
@@ -157,7 +167,6 @@ export const GadProjectDetailPage: React.FC<GadProjectDetailPageProps> = ({
   const hasResults = Boolean(results);
   const activeStep: GadProjectStep =
     step ?? resolveDefaultStepForProject(project, hasLockedMapping);
-  const rerunRequested = new URLSearchParams(search).get('rerun') === '1';
 
   const previewTitle = previewModal
     ? `${previewModal.slotKey === 'sl' ? 'Supply-Line' : 'Customer-Approved'} — Page ${previewModal.pageNumber}`

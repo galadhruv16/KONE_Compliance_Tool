@@ -33,6 +33,7 @@ export interface PocVisionApiOptions {
   endpoint?: string;
   model?: string;
   maxCropsPerRun?: number;
+  timeoutMs?: number;
 }
 
 /**
@@ -45,6 +46,7 @@ export class PocVisionApiReader implements VisionReader {
   private readonly endpoint: string;
   private readonly model: string;
   private readonly maxCropsPerRun: number;
+  private readonly timeoutMs: number;
 
   constructor(options: PocVisionApiOptions) {
     this.apiKey = options.apiKey;
@@ -52,6 +54,7 @@ export class PocVisionApiReader implements VisionReader {
       options.endpoint || 'https://api.groq.com/openai/v1/chat/completions';
     this.model = options.model || 'llama-3.2-11b-vision-preview';
     this.maxCropsPerRun = options.maxCropsPerRun ?? 12;
+    this.timeoutMs = options.timeoutMs ?? 30_000;
   }
 
   async enrichCandidates(
@@ -73,33 +76,43 @@ export class PocVisionApiReader implements VisionReader {
         const imgBuf = await fs.readFile(cropPath);
         const b64 = imgBuf.toString('base64');
 
-        const res = await fetch(this.endpoint, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${this.apiKey}`,
-          },
-          body: JSON.stringify({
-            model: this.model,
-            temperature: 0,
-            max_tokens: 180,
-            messages: [
-              {
-                role: 'user',
-                content: [
-                  {
-                    type: 'text',
-                    text: 'Transcribe the handwritten markup, circle, or crossed-out edit visible in this elevator CAD drawing crop. Reply concisely with ONLY the markup note and affected CAD dimension/tag.',
-                  },
-                  {
-                    type: 'image_url',
-                    image_url: { url: `data:image/png;base64,${b64}` },
-                  },
-                ],
-              },
-            ],
-          }),
-        });
+        const controller = new AbortController();
+        const timeoutHandle = setTimeout(() => {
+          controller.abort(new DOMException(`Vision POC request timed out after ${this.timeoutMs}ms`, 'TimeoutError'));
+        }, this.timeoutMs);
+        let res: Response;
+        try {
+          res = await fetch(this.endpoint, {
+            method: 'POST',
+            signal: controller.signal,
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${this.apiKey}`,
+            },
+            body: JSON.stringify({
+              model: this.model,
+              temperature: 0,
+              max_tokens: 180,
+              messages: [
+                {
+                  role: 'user',
+                  content: [
+                    {
+                      type: 'text',
+                      text: 'Transcribe the handwritten markup, circle, or crossed-out edit visible in this elevator CAD drawing crop. Reply concisely with ONLY the markup note and affected CAD dimension/tag.',
+                    },
+                    {
+                      type: 'image_url',
+                      image_url: { url: `data:image/png;base64,${b64}` },
+                    },
+                  ],
+                },
+              ],
+            }),
+          });
+        } finally {
+          clearTimeout(timeoutHandle);
+        }
 
         if (!res.ok) {
           out.push(cand);

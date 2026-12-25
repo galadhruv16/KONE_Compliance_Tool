@@ -78,10 +78,17 @@ export const DwgRosterVerificationPage: React.FC<DwgRosterVerificationPageProps>
     }
     const next: Record<string, LocalRowDraft> = {};
     for (const item of verification.items) {
+      const initialLinked =
+        item.userDecision === 'MANUAL_LINK' &&
+        item.resolvedCanonicalId &&
+        (item.candidateOptions.length === 0 ||
+          item.candidateOptions.includes(item.resolvedCanonicalId))
+          ? item.resolvedCanonicalId
+          : (item.candidateOptions[0] ?? '');
       next[item.itemId] = {
         decision: item.userDecision,
         customName: item.resolvedCanonicalId ?? item.suggestedCanonicalId ?? item.declaredName ?? '',
-        linkedScannedName: item.candidateOptions[0] ?? '',
+        linkedScannedName: initialLinked,
         editingCustom: false,
       };
     }

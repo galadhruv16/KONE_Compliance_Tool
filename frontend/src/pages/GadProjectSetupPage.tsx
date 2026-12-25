@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AppHeader } from '../components/common/AppHeader.js';
 import { GadWizardLayout } from '../components/gads/wizard/GadWizardLayout.js';
 import { createGadProject, updateGadDeclaredRoster } from '../services/gadApi.js';
@@ -49,6 +49,14 @@ export const GadProjectSetupPage: React.FC<GadProjectSetupPageProps> = ({
   const [pasteInput, setPasteInput] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     const nextCount = project?.declaredRoster?.expectedCount ?? 1;
@@ -107,6 +115,7 @@ export const GadProjectSetupPage: React.FC<GadProjectSetupPageProps> = ({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmitting) return;
     const trimmedName = projectName.trim();
     if (mode === 'create' && trimmedName.length < 2) {
       setFormError('Please enter a project name (at least 2 characters).');
@@ -136,20 +145,25 @@ export const GadProjectSetupPage: React.FC<GadProjectSetupPageProps> = ({
             declaredNames: cleanedNames,
           },
         });
+        if (!mountedRef.current) return;
         onCreatedOrSaved(created);
       } else if (project) {
         const updated = await updateGadDeclaredRoster(project.projectId, {
           expectedCount,
           declaredNames: cleanedNames,
         });
+        if (!mountedRef.current) return;
         onCreatedOrSaved(updated);
       }
     } catch (err) {
+      if (!mountedRef.current) return;
       setFormError(
         err instanceof Error ? err.message : 'Unable to save project and elevator roster.'
       );
     } finally {
-      setIsSubmitting(false);
+      if (mountedRef.current) {
+        setIsSubmitting(false);
+      }
     }
   };
 
@@ -190,7 +204,7 @@ export const GadProjectSetupPage: React.FC<GadProjectSetupPageProps> = ({
               type="text"
               maxLength={120}
               value={projectName}
-              disabled={mode === 'edit'}
+              disabled={mode === 'edit' || isSubmitting}
               onChange={(e) => setProjectName(e.target.value)}
               placeholder="e.g., Godrej Reserve - Tower 3"
               style={{
@@ -210,7 +224,7 @@ export const GadProjectSetupPage: React.FC<GadProjectSetupPageProps> = ({
               type="text"
               maxLength={120}
               value={towerOrScope}
-              disabled={mode === 'edit'}
+              disabled={mode === 'edit' || isSubmitting}
               onChange={(e) => setTowerOrScope(e.target.value)}
               placeholder="e.g., Tower B Fire Lift"
               style={{
@@ -229,7 +243,7 @@ export const GadProjectSetupPage: React.FC<GadProjectSetupPageProps> = ({
               type="text"
               maxLength={80}
               value={referenceNo}
-              disabled={mode === 'edit'}
+              disabled={mode === 'edit' || isSubmitting}
               onChange={(e) => setReferenceNo(e.target.value)}
               placeholder="e.g., T-0009440925"
               style={{
@@ -251,6 +265,7 @@ export const GadProjectSetupPage: React.FC<GadProjectSetupPageProps> = ({
           <div style={styles.stepperControls}>
             <button
               type="button"
+              disabled={isSubmitting}
               style={styles.countBtn}
               aria-label="Decrease elevator count"
               onClick={() => resizeRoster(expectedCount - 1)}
@@ -262,6 +277,7 @@ export const GadProjectSetupPage: React.FC<GadProjectSetupPageProps> = ({
               type="number"
               min={1}
               max={50}
+              disabled={isSubmitting}
               value={countInputText}
               onChange={(e) => {
                 const raw = e.target.value;
@@ -286,6 +302,7 @@ export const GadProjectSetupPage: React.FC<GadProjectSetupPageProps> = ({
             />
             <button
               type="button"
+              disabled={isSubmitting}
               style={styles.countBtn}
               aria-label="Increase elevator count"
               onClick={() => resizeRoster(expectedCount + 1)}
@@ -298,6 +315,7 @@ export const GadProjectSetupPage: React.FC<GadProjectSetupPageProps> = ({
         <div style={styles.pasteRow}>
           <input
             type="text"
+            disabled={isSubmitting}
             value={pasteInput}
             onChange={(e) => setPasteInput(e.target.value)}
             placeholder="Quick-fill: paste comma-separated names (e.g. PE01, PE02, PE03)"
@@ -305,6 +323,7 @@ export const GadProjectSetupPage: React.FC<GadProjectSetupPageProps> = ({
           />
           <button
             type="button"
+            disabled={isSubmitting}
             style={styles.pasteBtn}
             onClick={handleApplyPaste}
           >
@@ -319,6 +338,7 @@ export const GadProjectSetupPage: React.FC<GadProjectSetupPageProps> = ({
               <input
                 type="text"
                 maxLength={32}
+                disabled={isSubmitting}
                 value={val}
                 aria-label={`G-Sheet Elevator Name ${idx + 1}`}
                 placeholder="e.g. B-FL01, FL 01, T1-PE01"
@@ -343,7 +363,12 @@ export const GadProjectSetupPage: React.FC<GadProjectSetupPageProps> = ({
       <div style={styles.actions}>
         <button
           type="button"
-          style={styles.cancelBtn}
+          disabled={isSubmitting}
+          style={{
+            ...styles.cancelBtn,
+            opacity: isSubmitting ? 0.55 : 1,
+            cursor: isSubmitting ? 'not-allowed' : 'pointer',
+          }}
           onClick={
             mode === 'edit' && onNavigateStep ? () => onNavigateStep('upload') : onBackToWorkspaces
           }
@@ -376,6 +401,7 @@ export const GadProjectSetupPage: React.FC<GadProjectSetupPageProps> = ({
         activeStep="setup"
         hasLockedMapping={hasLockedMapping}
         hasResults={hasResults}
+        isBusy={isSubmitting}
         onNavigateStep={onNavigateStep}
         onBackToWorkspaces={onBackToWorkspaces}
         onSwitchMode={onSwitchMode}
@@ -392,7 +418,16 @@ export const GadProjectSetupPage: React.FC<GadProjectSetupPageProps> = ({
         subtitle="Step 1: Project Details & Expected Elevator Roster"
         onSwitchMode={onSwitchMode}
         rightContent={
-          <button type="button" style={styles.backBtn} onClick={onBackToWorkspaces}>
+          <button
+            type="button"
+            disabled={isSubmitting}
+            style={{
+              ...styles.backBtn,
+              opacity: isSubmitting ? 0.55 : 1,
+              cursor: isSubmitting ? 'not-allowed' : 'pointer',
+            }}
+            onClick={onBackToWorkspaces}
+          >
             ← All GAD Projects
           </button>
         }

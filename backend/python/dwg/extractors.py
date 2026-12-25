@@ -223,8 +223,25 @@ def _is_title_block_atom(atom: DwgTextAtom) -> bool:
     return atom.nx >= 0.72 and atom.ny >= 0.72
 
 
+def _compute_legend_zones(
+    in_frame: Sequence[DwgTextAtom],
+) -> List[Tuple[float, float, float, float, int]]:
+    zones: List[Tuple[float, float, float, float, int]] = []
+    for hdr in in_frame:
+        htxt = " ".join(hdr.text.split()).strip()
+        if not _LEGEND_HEADER_RE.match(htxt):
+            continue
+        hx0, _, hx1, _ = _atom_rect(hdr)
+        zones.append(
+            (hx0 - 0.03, hdr.ny - 0.015, min(1.0, hx1 + 0.28), hdr.ny + 0.32, id(hdr))
+        )
+    return zones
+
+
 def _is_legend_or_note_atom(
-    atom: DwgTextAtom, in_frame: Sequence[DwgTextAtom]
+    atom: DwgTextAtom,
+    in_frame: Sequence[DwgTextAtom],
+    legend_zones: Optional[Sequence[Tuple[float, float, float, float, int]]] = None,
 ) -> bool:
     text = " ".join(atom.text.split()).strip()
     if not text:
@@ -233,17 +250,12 @@ def _is_legend_or_note_atom(
         return True
     if _LEGEND_HEADER_RE.match(text):
         return True
-    for hdr in in_frame:
-        if hdr is atom:
+    zones = legend_zones if legend_zones is not None else _compute_legend_zones(in_frame)
+    atom_id = id(atom)
+    for zx0, zy0, zx1, zy1, hdr_id in zones:
+        if hdr_id == atom_id:
             continue
-        htxt = " ".join(hdr.text.split()).strip()
-        if not _LEGEND_HEADER_RE.match(htxt):
-            continue
-        hx0, _, hx1, _ = _atom_rect(hdr)
-        if (
-            hdr.ny - 0.015 <= atom.ny <= hdr.ny + 0.32
-            and (hx0 - 0.03) <= atom.nx <= (min(1.0, hx1 + 0.28))
-        ):
+        if zy0 <= atom.ny <= zy1 and zx0 <= atom.nx <= zx1:
             return True
     return False
 
@@ -1367,13 +1379,14 @@ def extract_dwg_dimensions(
     default_list = [str(e) for e in default_elevators if str(e).strip()]
 
     in_frame = [a for a in sheet.text_atoms if a.in_frame and not a.occluded_by_wipeout and a.text.strip()]
+    legend_zones = _compute_legend_zones(in_frame)
     caption_atoms: List[Tuple[DwgTextAtom, str]] = []
     cwt_points: List[Tuple[float, float]] = []
     car_points: List[Tuple[float, float]] = []
     for atom in in_frame:
         if _is_title_block_atom(atom):
             continue
-        if _is_legend_or_note_atom(atom, in_frame):
+        if _is_legend_or_note_atom(atom, in_frame, legend_zones):
             continue
         low = atom.text.lower()
         for pat, tag in _VIEW_CAPTION_TAGS:
@@ -2068,6 +2081,7 @@ def extract_dwg_msl_and_landing(
             )
 
     # 2. Geometric COP Position relative to local car plan center.
+    legend_zones = _compute_legend_zones(in_frame)
     cop_allowed_category = sheet_category in ("CAR_INTERIOR_DRAWING", "COP_DRAWING")
     if (
         cop_allowed_category
@@ -2080,7 +2094,7 @@ def extract_dwg_msl_and_landing(
             a
             for a in in_frame
             if not _is_title_block_atom(a)
-            and not _is_legend_or_note_atom(a, in_frame)
+            and not _is_legend_or_note_atom(a, in_frame, legend_zones)
             and (
                 re.fullmatch(r"cop(?:\s*position)?", a.text.strip(), re.I)
                 or re.search(r"\bcop\s*pos", a.text, re.I)
@@ -2102,7 +2116,7 @@ def extract_dwg_msl_and_landing(
                 for atom in in_frame:
                     if atom is cop or _is_title_block_atom(atom):
                         continue
-                    if _is_legend_or_note_atom(atom, in_frame):
+                    if _is_legend_or_note_atom(atom, in_frame, legend_zones):
                         continue
                     for pat, tag in _VIEW_CAPTION_TAGS:
                         if tag not in ("CAR_SHAFT_PLAN", "CAR_INTERIOR_ITEMS"):
@@ -2183,7 +2197,7 @@ def extract_dwg_msl_and_landing(
             family_codes.setdefault("HLI", set()).add(ins.name)
 
     for atom in in_frame:
-        if _is_title_block_atom(atom) or _is_legend_or_note_atom(atom, in_frame):
+        if _is_title_block_atom(atom) or _is_legend_or_note_atom(atom, in_frame, legend_zones):
             continue
         cleaned = " ".join(atom.text.split()).strip()
         if not cleaned or len(cleaned) > 48:

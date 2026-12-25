@@ -85,7 +85,15 @@ export const HighResProofViewerModal: React.FC<HighResProofViewerModalProps> = (
   const [errorLeft, setErrorLeft] = useState<string | null>(null);
   const [errorRight, setErrorRight] = useState<string | null>(null);
   const [errorOverlay, setErrorOverlay] = useState<string | null>(null);
-  const [retryNonce, setRetryNonce] = useState<number>(0);
+  const [retryNonces, setRetryNonces] = useState<{ left: number; right: number; overlay: number }>({
+    left: 0,
+    right: 0,
+    overlay: 0,
+  });
+
+  useEffect(() => {
+    setRetryNonces({ left: 0, right: 0, overlay: 0 });
+  }, [leftPane?.src, rightPane?.src, overlayPane?.src]);
 
   const activeLeftBaseSrc =
     useAltSource && leftPane?.altSrc ? leftPane.altSrc : leftPane?.src ?? null;
@@ -101,17 +109,17 @@ export const HighResProofViewerModal: React.FC<HighResProofViewerModalProps> = (
   useEffect(() => {
     setLoadingLeft(Boolean(activeLeftBaseSrc));
     setErrorLeft(null);
-  }, [activeLeftBaseSrc, retryNonce]);
+  }, [activeLeftBaseSrc, retryNonces.left]);
 
   useEffect(() => {
     setLoadingRight(Boolean(activeRightBaseSrc));
     setErrorRight(null);
-  }, [activeRightBaseSrc, retryNonce]);
+  }, [activeRightBaseSrc, retryNonces.right]);
 
   useEffect(() => {
     setLoadingOverlay(Boolean(overlayPane?.src));
     setErrorOverlay(null);
-  }, [overlayPane?.src, retryNonce]);
+  }, [overlayPane?.src, retryNonces.overlay]);
 
   const modalCardRef = useRef<HTMLDivElement | null>(null);
   const leftScrollRef = useRef<HTMLDivElement | null>(null);
@@ -317,13 +325,13 @@ export const HighResProofViewerModal: React.FC<HighResProofViewerModalProps> = (
   }, [applyZoomKeepingCenter, viewMode]);
 
   const activeLeftSrc = activeLeftBaseSrc
-    ? appendRetryParam(activeLeftBaseSrc, retryNonce)
+    ? appendRetryParam(activeLeftBaseSrc, retryNonces.left)
     : null;
   const activeRightSrc = activeRightBaseSrc
-    ? appendRetryParam(activeRightBaseSrc, retryNonce)
+    ? appendRetryParam(activeRightBaseSrc, retryNonces.right)
     : null;
   const activeOverlaySrc = overlayPane?.src
-    ? appendRetryParam(overlayPane.src, retryNonce)
+    ? appendRetryParam(overlayPane.src, retryNonces.overlay)
     : null;
 
   const handleToggleAltSource = () => {
@@ -358,7 +366,7 @@ export const HighResProofViewerModal: React.FC<HighResProofViewerModalProps> = (
       setErrorOverlay(null);
       setLoadingOverlay(true);
     }
-    setRetryNonce((prev) => prev + 1);
+    setRetryNonces((prev) => ({ ...prev, [paneKey]: prev[paneKey] + 1 }));
   };
 
   const renderPane = (
@@ -683,7 +691,9 @@ export const HighResProofViewerModal: React.FC<HighResProofViewerModalProps> = (
                     ...styles.viewport,
                     cursor: zoomPct > 100 ? 'grab' : 'zoom-in',
                   }}
-                  onMouseDown={(e) => handleMouseDown('overlay', e)}
+                  onMouseDown={(e) => {
+                    if (!errorOverlay) handleMouseDown('overlay', e);
+                  }}
                   onMouseMove={handleMouseMove}
                   onMouseUp={stopDragging}
                   onMouseLeave={stopDragging}
