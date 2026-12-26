@@ -82,11 +82,15 @@ def _produced_dxf_by_stem(out_dir: Path) -> Dict[str, Path]:
     return produced
 
 
+ODA_BATCH_SIZE = 20
+
+
 def convert_dwg_dir_to_dxf(
     in_dir: Path,
     out_dir: Path,
     audit: bool = False,
     timeout_sec: int = 150,
+    on_batch_progress=None,
 ) -> Dict[str, Path]:
     input_dir = Path(in_dir)
     output_dir = Path(out_dir)
@@ -112,6 +116,34 @@ def convert_dwg_dir_to_dxf(
     if not input_files:
         return {}
 
+    # Chunk large DWG uploads into manageable batches to avoid fixed-timeout failures.
+    if len(input_files) > ODA_BATCH_SIZE:
+        combined: Dict[str, Path] = {}
+        total_batches = (len(input_files) + ODA_BATCH_SIZE - 1) // ODA_BATCH_SIZE
+        for b_idx in range(total_batches):
+            chunk = input_files[b_idx * ODA_BATCH_SIZE : (b_idx + 1) * ODA_BATCH_SIZE]
+            batch_in = Path(tempfile.mkdtemp(prefix=f"dwg_oda_b{b_idx}_", dir=str(output_dir.parent)))
+            try:
+                for dwg in chunk:
+                    shutil.copy2(dwg, batch_in / dwg.name)
+                if callable(on_batch_progress):
+                    try:
+                        on_batch_progress(b_idx + 1, total_batches, len(chunk))
+                    except Exception:
+                        pass
+                batch_timeout = max(timeout_sec, 15 * len(chunk))
+                batch_res = convert_dwg_dir_to_dxf(
+                    batch_in,
+                    output_dir,
+                    audit=audit,
+                    timeout_sec=batch_timeout,
+                )
+                combined.update(batch_res)
+            finally:
+                shutil.rmtree(batch_in, ignore_errors=True)
+        return {item.name: combined[item.name] for item in input_files if item.name in combined}
+
+    effective_timeout = max(timeout_sec, 15 * len(input_files)) if not audit else max(90, 12 * len(input_files))
     command = [
         oda_exe,
         str(input_dir),
@@ -126,7 +158,7 @@ def convert_dwg_dir_to_dxf(
     try:
         subprocess.run(
             command,
-            timeout=timeout_sec,
+            timeout=effective_timeout,
             capture_output=True,
             text=True,
             creationflags=creationflags,
@@ -134,7 +166,7 @@ def convert_dwg_dir_to_dxf(
     except subprocess.TimeoutExpired:
         raise OdaConverterError(
             "ODA_CONVERSION_TIMEOUT",
-            f"ODA File Converter timed out after {timeout_sec}s.",
+            f"ODA File Converter timed out after {effective_timeout}s.",
         )
     except OSError as exc:
         raise OdaConverterError(

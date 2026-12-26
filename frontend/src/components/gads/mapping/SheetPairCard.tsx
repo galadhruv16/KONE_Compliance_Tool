@@ -67,6 +67,7 @@ export interface SheetPairCardProps {
   approvedDiscoveryMap: Map<number, GadPageDiscovery>;
   slPageCount: number;
   approvedPageCount: number;
+  availableElevators?: string[];
   onUpdatePair: (pairId: string, updater: (pair: GadSheetPairMapping) => GadSheetPairMapping) => void;
   onDeletePair: (pairId: string) => void;
   onLinkPage: (pairId: string, side: 'sl' | 'approved', pageNumber: number) => void;
@@ -90,6 +91,7 @@ export const SheetPairCard: React.FC<SheetPairCardProps> = ({
   approvedDiscoveryMap,
   slPageCount,
   approvedPageCount,
+  availableElevators = [],
   onUpdatePair,
   onDeletePair,
   onLinkPage,
@@ -194,9 +196,54 @@ export const SheetPairCard: React.FC<SheetPairCardProps> = ({
           style={styles.textInput}
         />
 
+        {availableElevators.length > 0 && (
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px', alignItems: 'center' }}>
+            <span style={{ fontSize: '11px', fontWeight: 600, color: '#64748B', marginRight: '4px' }}>
+              Elevators:
+            </span>
+            {availableElevators.map((elevId) => {
+              const checked = pair.coveredElevators.includes(elevId);
+              return (
+                <button
+                  key={elevId}
+                  type="button"
+                  disabled={locked}
+                  aria-pressed={checked}
+                  onClick={() =>
+                    onUpdatePair(pair.pairId, (p) => ({
+                      ...p,
+                      coveredElevators: checked
+                        ? p.coveredElevators.filter((id) => id !== elevId)
+                        : Array.from(new Set([...p.coveredElevators, elevId])).sort(),
+                    }))
+                  }
+                  style={{
+                    fontSize: '11px',
+                    fontWeight: 600,
+                    padding: '2px 7px',
+                    borderRadius: '999px',
+                    border: checked ? '1px solid #0055D4' : '1px solid #CBD5E1',
+                    backgroundColor: checked ? '#EFF6FF' : '#F8FAFC',
+                    color: checked ? '#1D4ED8' : '#475569',
+                    cursor: locked ? 'not-allowed' : 'pointer',
+                  }}
+                >
+                  {elevId}
+                </button>
+              );
+            })}
+          </div>
+        )}
+
         {isFlaggedMissing && (
           <div style={styles.missingWarningBox}>
-            <span>No Customer-Approved sheet linked. Link an Approved page or mark Omitted.</span>
+            <span>
+              {pair.slPageNumbers.length === 0 && pair.approvedPageNumbers.length > 0
+                ? 'No Supply-Line sheet linked. Link an SL page or mark Omitted.'
+                : pair.approvedPageNumbers.length === 0 && pair.slPageNumbers.length > 0
+                  ? 'No Customer-Approved sheet linked. Link an Approved page or mark Omitted.'
+                  : 'Missing sheet coverage flagged. Link the missing page or mark Omitted.'}
+            </span>
             {!locked && (
               <button
                 type="button"

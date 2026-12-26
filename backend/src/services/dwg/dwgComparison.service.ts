@@ -385,8 +385,7 @@ export function runDwgDeterministicComparison(input: {
         (appOvr) =>
           !matchedBaselineOvrIds.has(appOvr.signalId) &&
           (appOvr.dimCode ?? '').trim().toUpperCase() === slCode &&
-          Math.abs(appOvr.displayedValue - slOvr.displayedValue) <= 1 &&
-          Math.abs(appOvr.measuredValue - slOvr.measuredValue) <= 2
+          Math.abs(appOvr.displayedValue - slOvr.displayedValue) <= 1
       );
       if (matchApp) {
         matchedBaselineOvrIds.add(slOvr.signalId);
@@ -397,6 +396,52 @@ export function runDwgDeterministicComparison(input: {
   const activeDimensionOverrides = dimensionOverrides.filter(
     (ovr) => !matchedBaselineOvrIds.has(ovr.signalId)
   );
+
+  // Suppress unchanged baseline REVCLOUDs that appear on both SL and Approved for the same active mapped pair.
+  const matchedBaselineRcIds = new Set<string>();
+  const slRcByPage = new Map<number, DwgRevCloudSignal[]>();
+  const appRcByPage = new Map<number, DwgRevCloudSignal[]>();
+  for (const rc of revClouds) {
+    const bucketMap = rc.slot === 'sl' ? slRcByPage : appRcByPage;
+    const list = bucketMap.get(rc.pageNumber) ?? [];
+    list.push(rc);
+    bucketMap.set(rc.pageNumber, list);
+  }
+  const normRcTexts = (rc: DwgRevCloudSignal) =>
+    rc.enclosedTexts.map((t) => t.trim().toLowerCase().replace(/\s+/g, ' ')).filter(Boolean).sort().join('|');
+  const rcCenterDist = (a: DwgRevCloudSignal, b: DwgRevCloudSignal) => {
+    const ax = (a.rectNorm[0] + a.rectNorm[2]) * 0.5;
+    const ay = (a.rectNorm[1] + a.rectNorm[3]) * 0.5;
+    const bx = (b.rectNorm[0] + b.rectNorm[2]) * 0.5;
+    const by = (b.rectNorm[1] + b.rectNorm[3]) * 0.5;
+    return Math.hypot(ax - bx, ay - by);
+  };
+  for (const pair of mapping.sheetPairs) {
+    if (pair.resolutionStatus === 'INTENTIONALLY_OMITTED') continue;
+    if (pair.slPageNumbers.length === 0 || pair.approvedPageNumbers.length === 0) continue;
+    const pairSlRcs = pair.slPageNumbers
+      .flatMap((pn) => slRcByPage.get(pn) ?? [])
+      .filter((r) => !matchedBaselineRcIds.has(r.signalId));
+    const pairAppRcs = pair.approvedPageNumbers
+      .flatMap((pn) => appRcByPage.get(pn) ?? [])
+      .filter((r) => !matchedBaselineRcIds.has(r.signalId));
+    for (const slRc of pairSlRcs) {
+      const slLayer = slRc.layer.trim().toLowerCase();
+      const slTexts = normRcTexts(slRc);
+      const matchApp = pairAppRcs.find((appRc) => {
+        if (matchedBaselineRcIds.has(appRc.signalId)) return false;
+        if (appRc.layer.trim().toLowerCase() !== slLayer) return false;
+        const appTexts = normRcTexts(appRc);
+        if (slTexts && appTexts && slTexts === appTexts) return true;
+        return rcCenterDist(slRc, appRc) <= 0.06;
+      });
+      if (matchApp) {
+        matchedBaselineRcIds.add(slRc.signalId);
+        matchedBaselineRcIds.add(matchApp.signalId);
+      }
+    }
+  }
+  const activeRevClouds = revClouds.filter((rc) => !matchedBaselineRcIds.has(rc.signalId));
 
   // Free-text CAD note diffs are intentionally excluded from MS2 comparison and review.
   const extraFindings: GadComparisonFinding[] = [];
@@ -428,7 +473,7 @@ export function runDwgDeterministicComparison(input: {
     });
   }
 
-  for (const rc of revClouds) {
+  for (const rc of activeRevClouds) {
     const discList = rc.slot === 'sl' ? slDiscovery : approvedDiscovery;
     const disc = findSheetDiscovery(discList, rc.pageNumber);
     const summaryText =
@@ -485,7 +530,7 @@ export function runDwgDeterministicComparison(input: {
 
   const cadSignals: DwgCadSignalsPayload = {
     dimensionOverrides: activeDimensionOverrides,
-    revClouds,
+    revClouds: activeRevClouds,
     noteDiffs,
     healthAlerts,
   };

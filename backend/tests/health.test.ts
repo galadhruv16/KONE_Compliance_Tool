@@ -15,10 +15,11 @@ describe('Health Check API', () => {
 
     assert.strictEqual(res.status, 200);
     assert.strictEqual(res.body.success, true);
-    assert.deepStrictEqual(res.body.data, {
-      status: 'UP',
-      service: 'kone-compliance-checker',
-    });
+    assert.strictEqual(res.body.data.status, 'UP');
+    assert.strictEqual(res.body.data.service, 'kone-compliance-checker');
+    assert.strictEqual(typeof res.body.data.checks?.pythonReady, 'boolean');
+    assert.strictEqual(typeof res.body.data.checks?.rapidOcrReady, 'boolean');
+    assert.strictEqual(typeof res.body.data.checks?.odaReady, 'boolean');
     assert.ok(res.headers['x-correlation-id'], 'Response should include x-correlation-id header');
   });
 

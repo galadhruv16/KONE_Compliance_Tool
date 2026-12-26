@@ -610,12 +610,12 @@ def extract_dimension_and_hardware_callouts(
 
     dim_pat = re.compile(
         r"(?<![A-Za-z0-9.])(?:"
-        r"(\d{3,6})[\s,]*(SH|PH|CH|BB|B8|8B|DD|0D|D0|OD|WW|WD|LL|HH|HR|LR|DBG|D8G)\b"
-        r"|(SH|PH|CH|BB|B8|8B|DD|0D|D0|OD|WW|WD|LL|HH|HR|LR|DBG|D8G|HT)\s+(\d{3,6})\b"
-        r"|(\d{4,5})\s+(E|HT)(?![A-Za-z0-9.\-])"
-        r"|(\d{2,5})\s*=\s*(SS|CH|BB|DD|0D|D0|OD|WW|WD|LL|HH|HR|LR|SH|PH|HT|E|H)\b"
-        r"|(SH|PH|CH|BB|B8|8B|DD|0D|D0|OD|WW|WD|LL|HH|HR|LR|DBG|D8G|HT|E)\s*=\s*(\d{2,5})\b"
-        r"|TRAVEL(?:\s+HEIGHT)?\s*[:=]?\s*(\d{4,6})\b"
+        r"((?:\d{1,3}(?:,\d{3})+|\d{3,6}))[\s,]*(?:mm\s*)?(SH|PH|CH|BB|B8|8B|DD|0D|D0|OD|WW|WD|LL|HH|HR|LR|DBG|D8G)\b"
+        r"|(SH|PH|CH|BB|B8|8B|DD|0D|D0|OD|WW|WD|LL|HH|HR|LR|DBG|D8G|HT)\s+((?:\d{1,3}(?:,\d{3})+|\d{3,6}))(?:\s*mm)?\b"
+        r"|((?:\d{1,3}(?:,\d{3})+|\d{4,5}))\s+(?:mm\s*)?(E|HT|TH)(?![A-Za-z0-9.\-])"
+        r"|((?:\d{1,3}(?:,\d{3})+|\d{2,5}))\s*=\s*(SS|CH|BB|DD|0D|D0|OD|WW|WD|LL|HH|HR|LR|SH|PH|HT|E|H|TH)\b"
+        r"|(SH|PH|CH|BB|B8|8B|DD|0D|D0|OD|WW|WD|LL|HH|HR|LR|DBG|D8G|HT|E|TH)\s*=\s*((?:\d{1,3}(?:,\d{3})+|\d{2,5}))(?:\s*mm)?\b"
+        r"|TRAVEL(?:\s+HEIGHT)?\s*[:=]?\s*((?:\d{1,3}(?:,\d{3})+|\d{4,6}))(?:\s*mm)?\b"
         r")",
         re.IGNORECASE,
     )
@@ -656,12 +656,15 @@ def extract_dimension_and_hardware_callouts(
                 code, num_str = "TRAVEL", m.group(11)
 
             raw_code = code
+            num_str = num_str.replace(",", "")
             if code in {"B8", "8B"}:
                 code = "BB"
             elif code in {"0D", "D0", "OD"}:
                 code = "DD"
             elif code == "D8G":
                 code = "DBG"
+            elif code == "TH":
+                code = "TRAVEL"
             if code == "H":
                 continue
             if code in {"E", "HT"}:
@@ -1086,32 +1089,47 @@ def verify_and_recover_page_dimensions(
                     )
                     break
 
-    # Per-candidate relational sanity checks: drop invalid spurious outliers whenever a valid peer exists
+    # Per-elevator-scope relational sanity checks: never prune a larger lift's valid dims against another lift
     def _prune_pair(smaller_key: str, larger_key: str, strict: bool, label_s: str, label_l: str) -> None:
-        smalls = [c for c in callouts if c["canonicalKey"] == smaller_key and c["numericValue"] is not None]
-        larges = [c for c in callouts if c["canonicalKey"] == larger_key and c["numericValue"] is not None]
-        if not smalls or not larges:
+        all_smalls = [c for c in callouts if c["canonicalKey"] == smaller_key and c["numericValue"] is not None]
+        all_larges = [c for c in callouts if c["canonicalKey"] == larger_key and c["numericValue"] is not None]
+        if not all_smalls or not all_larges:
             return
-        valid_pairs = [
-            (s, l)
-            for s in smalls
-            for l in larges
-            if (float(l["numericValue"]) > float(s["numericValue"]) if strict else float(l["numericValue"]) >= float(s["numericValue"]))
-        ]
-        if valid_pairs:
-            valid_small_ids = {id(s) for s, _ in valid_pairs}
-            valid_large_ids = {id(l) for _, l in valid_pairs}
-            callouts[:] = [
-                c
-                for c in callouts
-                if (c["canonicalKey"] != smaller_key or id(c) in valid_small_ids)
-                and (c["canonicalKey"] != larger_key or id(c) in valid_large_ids)
+        scope_groups: List[Tuple[Tuple[str, ...], List[Dict[str, Any]], List[Dict[str, Any]]]] = []
+        unique_scopes = sorted(
+            {tuple(sorted(c.get("elevatorScope") or [])) for c in all_smalls + all_larges}
+        )
+        for sk in unique_scopes:
+            s_sub = [c for c in all_smalls if tuple(sorted(c.get("elevatorScope") or [])) == sk]
+            l_sub = [c for c in all_larges if tuple(sorted(c.get("elevatorScope") or [])) == sk]
+            if s_sub and l_sub:
+                scope_groups.append((sk, s_sub, l_sub))
+        if not scope_groups and len(unique_scopes) == 1:
+            scope_groups.append((unique_scopes[0], all_smalls, all_larges))
+        drop_ids: Set[int] = set()
+        for _, smalls, larges in scope_groups:
+            valid_pairs = [
+                (s, l)
+                for s in smalls
+                for l in larges
+                if (float(l["numericValue"]) > float(s["numericValue"]) if strict else float(l["numericValue"]) >= float(s["numericValue"]))
             ]
-        else:
-            note = f"Relational check failed: {label_l} <= {label_s}"
-            for item in smalls + larges:
-                item["verificationStatus"] = "NEEDS_VERIFICATION"
-                item["verificationNote"] = note
+            if valid_pairs:
+                valid_small_ids = {id(s) for s, _ in valid_pairs}
+                valid_large_ids = {id(l) for _, l in valid_pairs}
+                for s in smalls:
+                    if id(s) not in valid_small_ids:
+                        drop_ids.add(id(s))
+                for l in larges:
+                    if id(l) not in valid_large_ids:
+                        drop_ids.add(id(l))
+            else:
+                note = f"Relational check failed: {label_l} <= {label_s}"
+                for item in smalls + larges:
+                    item["verificationStatus"] = "NEEDS_VERIFICATION"
+                    item["verificationNote"] = note
+        if drop_ids:
+            callouts[:] = [c for c in callouts if id(c) not in drop_ids]
 
     _prune_pair("door_clear_height_hh", "door_raw_height_hr", False, "HH", "HR")
     _prune_pair("door_clear_width_ll", "door_raw_width_lr", False, "LL", "LR")
@@ -1162,7 +1180,7 @@ def parse_description_of_items_table(
         max(0.02, hdr.x0 - 0.12),
         max(0.01, hdr.y0 - 0.01),
         min(0.985, max(hdr.x1 + 0.44, 0.78)),
-        min(0.955, hdr.y1 + 0.19),
+        min(0.955, hdr.y1 + 0.35),
     )
     bgr = render_crop_bgr(page, crop_box, rotation_deg, skew_deg, scale=4.0, max_side=2400)
     crop_toks = ocr_bgr_to_tokens(ocr_engine, bgr, region_box=crop_box)

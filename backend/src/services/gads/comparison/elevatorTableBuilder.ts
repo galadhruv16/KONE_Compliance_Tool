@@ -15,6 +15,7 @@ import {
   collectHierarchicalStructuralDimsForLift,
   collectSpecMapForLift,
   G_SHEET_CORE_KEYS,
+  GSHEET_TO_DIM_ANCHOR,
   hasGCoreSpecTable,
   isMslSheetPair,
   isOutOfScopeKey,
@@ -23,7 +24,12 @@ import {
   normalizeDimKey,
   STRUCTURAL_DIM_KEYS,
 } from './specDiff.js';
-import { areSpecValuesEquivalent, hasUnverifiedSide } from './specEquivalence.js';
+import { computeTravelSumMm, selectFloorChartForLift } from './floorChartDiff.js';
+import {
+  areSpecValuesEquivalent,
+  areUnitsCompatible,
+  normalizeUnitString,
+} from './specEquivalence.js';
 
 const G_SHEET_CORE_ORDER: Array<{ key: string; label: string; component: string }> = [
   { key: 'safety_code', label: 'Safety Code', component: 'Regulation' },
@@ -61,6 +67,7 @@ const STRUCTURAL_DIM_ORDER: Array<{ key: string; label: string; component: strin
   { key: 'door_clear_height_hh', label: 'Door Clear Height (HH)', component: 'Landing Door' },
   { key: 'door_raw_width_lr', label: 'Door Rough Width (LR)', component: 'Landing Door' },
   { key: 'door_raw_height_hr', label: 'Door Rough Height (HR)', component: 'Landing Door' },
+  { key: 'b_sheet_shaft_height', label: 'Shaft Height (B-Sheet)', component: 'Shaft' },
 ];
 
 function inferMslComponent(key: string, param?: GadSpecParamEntry): string {
@@ -87,14 +94,27 @@ function computeRowStatus(
   appParam: GadSpecParamEntry | undefined
 ): GadTableRowStatus {
   if (slParam && appParam) {
-    if (hasUnverifiedSide(slParam, appParam)) {
-      return 'VERIFY';
+    if (areSpecValuesEquivalent(canonKey, slParam, appParam)) {
+      // Genuine same-tier conflicting values on the same drawing must never silently clear as MATCH.
+      if (
+        (slParam.alternateValues && slParam.alternateValues.length > 0) ||
+        (appParam.alternateValues && appParam.alternateValues.length > 0)
+      ) {
+        return 'VERIFY';
+      }
+      return 'MATCH';
     }
-    return areSpecValuesEquivalent(canonKey, slParam, appParam) ? 'MATCH' : 'MISMATCH';
-  }
-  const present = slParam ?? appParam;
-  if (hasUnverifiedSide(present, undefined)) {
-    return 'VERIFY';
+    if (slParam.numericValue !== null && appParam.numericValue !== null) {
+      const bareVal = !normalizeUnitString(slParam.unit)
+        ? slParam.numericValue
+        : !normalizeUnitString(appParam.unit)
+          ? appParam.numericValue
+          : null;
+      if (!areUnitsCompatible(slParam.unit, appParam.unit, canonKey, bareVal)) {
+        return 'VERIFY';
+      }
+    }
+    return 'MISMATCH';
   }
   return 'MISSING';
 }
@@ -105,7 +125,8 @@ function findLinkedFindingId(
   section: GadTableRowSection,
   canonKey: string,
   slPageNumber?: number | null,
-  approvedPageNumber?: number | null
+  approvedPageNumber?: number | null,
+  fallbackSource?: GadSpecParamEntry['fallbackSource']
 ): string | null {
   const matches = findings.filter(
     (f) => f.parameterKey === canonKey && f.elevatorIds.includes(liftId)
@@ -115,9 +136,14 @@ function findLinkedFindingId(
     return matches.find((f) => f.sheetCategory === 'G_SHEET')?.findingId ?? null;
   }
   if (section === 'STRUCTURAL_DIM') {
+    const nonMsl = matches.filter((f) => !MSL_CATEGORIES.has(f.sheetCategory));
+    if (fallbackSource === 'G_SHEET') {
+      return (
+        nonMsl.find((f) => f.sheetCategory === 'G_SHEET')?.findingId ?? null
+      );
+    }
     return (
-      matches.find((f) => f.sheetCategory !== 'G_SHEET' && !MSL_CATEGORIES.has(f.sheetCategory))
-        ?.findingId ?? null
+      nonMsl.find((f) => f.sheetCategory !== 'G_SHEET')?.findingId ?? null
     );
   }
   const mslMatches = matches.filter((f) => MSL_CATEGORIES.has(f.sheetCategory));
@@ -259,7 +285,8 @@ export function buildElevatorComparisonTables(params: {
                 section,
                 parameterKey,
                 slParam?.sourcePage ?? null,
-                appParam?.sourcePage ?? null
+                appParam?.sourcePage ?? null,
+                slParam?.fallbackSource ?? appParam?.fallbackSource ?? null
               ),
         override: null,
       };
@@ -268,6 +295,29 @@ export function buildElevatorComparisonTables(params: {
     // Section 1: Strictly the 15 G-Sheet Technical Specification fields (from G_SHEET or SPEC_TABLE pages)
     const slGSpecs = collectGCoreSpecMapForLift(slGSheetPages, liftId, inheritedFrom);
     const appGSpecs = collectGCoreSpecMapForLift(appGSheetPages, liftId, inheritedFrom);
+    // Section 2: Hierarchical Structural & Shaft Dimensions (with Car vs CWT DBG split)
+    const slFcTbl = selectFloorChartForLift(extraction.slPages, liftId, inheritedFrom);
+    const appFcTbl = selectFloorChartForLift(extraction.approvedPages, liftId, inheritedFrom);
+    const slDims = collectHierarchicalStructuralDimsForLift(
+      extraction.slPages,
+      liftId,
+      inheritedFrom,
+      { floorChartTravelMm: computeTravelSumMm(slFcTbl), floorChartSourcePage: slFcTbl?.sourcePage ?? null }
+    );
+    const appDims = collectHierarchicalStructuralDimsForLift(
+      extraction.approvedPages,
+      liftId,
+      inheritedFrom,
+      { floorChartTravelMm: computeTravelSumMm(appFcTbl), floorChartSourcePage: appFcTbl?.sourcePage ?? null }
+    );
+    for (const [gKey, dimKey] of Object.entries(GSHEET_TO_DIM_ANCHOR)) {
+      if (!slGSpecs.has(gKey) && slDims.has(dimKey)) {
+        slGSpecs.set(gKey, { ...slDims.get(dimKey)!, canonicalKey: gKey });
+      }
+      if (!appGSpecs.has(gKey) && appDims.has(dimKey)) {
+        appGSpecs.set(gKey, { ...appDims.get(dimKey)!, canonicalKey: gKey });
+      }
+    }
     for (const specDef of G_SHEET_CORE_ORDER) {
       const slParam = slGSpecs.get(specDef.key);
       const appParam = appGSpecs.get(specDef.key);
@@ -285,17 +335,8 @@ export function buildElevatorComparisonTables(params: {
       );
     }
 
-    // Section 2: Hierarchical Structural & Shaft Dimensions (with Car vs CWT DBG split)
-    const slDims = collectHierarchicalStructuralDimsForLift(
-      extraction.slPages,
-      liftId,
-      inheritedFrom
-    );
-    const appDims = collectHierarchicalStructuralDimsForLift(
-      extraction.approvedPages,
-      liftId,
-      inheritedFrom
-    );
+    const slAllSpecs = collectSpecMapForLift(extraction.slPages, liftId, inheritedFrom);
+    const appAllSpecs = collectSpecMapForLift(extraction.approvedPages, liftId, inheritedFrom);
     const hasSplitDbg =
       slDims.has('car_dbg') ||
       slDims.has('cwt_dbg') ||
@@ -304,8 +345,14 @@ export function buildElevatorComparisonTables(params: {
 
     for (const dimDef of STRUCTURAL_DIM_ORDER) {
       if (dimDef.key === 'guide_rail_dbg' && hasSplitDbg) continue;
-      const slParam = slDims.get(dimDef.key);
-      const appParam = appDims.get(dimDef.key);
+      const slParam =
+        dimDef.key === 'b_sheet_shaft_height'
+          ? slAllSpecs.get('b_sheet_shaft_height')
+          : slDims.get(dimDef.key);
+      const appParam =
+        dimDef.key === 'b_sheet_shaft_height'
+          ? appAllSpecs.get('b_sheet_shaft_height')
+          : appDims.get(dimDef.key);
       if (!slParam && !appParam) continue;
       rows.push(
         buildRow({

@@ -2444,6 +2444,8 @@ def build_world_model_cache(
                     radius = float(entity.dxf.radius)
                 except Exception:
                     continue
+                if not math.isfinite(radius) or radius <= 0.0:
+                    continue
                 if entity_type == "CIRCLE":
                     start_angle, sweep, segments = 0.0, 360.0, 12
                 else:

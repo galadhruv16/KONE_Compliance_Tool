@@ -11,6 +11,9 @@ export function resolveDefaultWorkspacesDir(): string {
   if (process.env.GAD_WORKSPACES_DIR) {
     return path.resolve(process.env.GAD_WORKSPACES_DIR);
   }
+  if (process.env.KONE_APP_DATA_DIR) {
+    return path.resolve(process.env.KONE_APP_DATA_DIR, 'workspaces');
+  }
   return path.resolve(__dirname, '../../../../workspaces');
 }
 
@@ -80,7 +83,7 @@ export class WorkspaceFilesystem {
   }
 
   async renameWithRetry(src: string, dest: string): Promise<void> {
-    const maxAttempts = 3;
+    const maxAttempts = 5;
     for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
       try {
         await fs.rename(src, dest);
@@ -88,7 +91,7 @@ export class WorkspaceFilesystem {
       } catch (err) {
         const code = (err as NodeJS.ErrnoException)?.code;
         if ((code === 'EPERM' || code === 'EBUSY') && attempt < maxAttempts) {
-          await new Promise((resolve) => setTimeout(resolve, 40 * attempt));
+          await new Promise((resolve) => setTimeout(resolve, 60 * attempt));
           continue;
         }
         throw err;
@@ -125,12 +128,14 @@ export class WorkspaceFilesystem {
     opts?: { createCropsDir?: boolean }
   ): Promise<void> {
     const createCropsDir = opts?.createCropsDir !== false;
+    const rmOpts = { force: true, maxRetries: 5, retryDelay: 100 };
+    const rmDirOpts = { recursive: true, force: true, maxRetries: 5, retryDelay: 100 };
     await Promise.all([
-      fs.rm(this.getExtractionPath(projectDir), { force: true }),
-      fs.rm(this.getRedlinesPath(projectDir), { force: true }),
-      fs.rm(this.getResultsPath(projectDir), { force: true }),
-      fs.rm(path.join(projectDir, 'crops'), { recursive: true, force: true }),
-      fs.rm(path.join(projectDir, 'reports'), { recursive: true, force: true }),
+      fs.rm(this.getExtractionPath(projectDir), rmOpts),
+      fs.rm(this.getRedlinesPath(projectDir), rmOpts),
+      fs.rm(this.getResultsPath(projectDir), rmOpts),
+      fs.rm(path.join(projectDir, 'crops'), rmDirOpts),
+      fs.rm(path.join(projectDir, 'reports'), rmDirOpts),
     ]);
     await Promise.all([
       ...(createCropsDir ? [fs.mkdir(path.join(projectDir, 'crops'), { recursive: true })] : []),

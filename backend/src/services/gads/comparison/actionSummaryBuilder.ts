@@ -160,12 +160,17 @@ function buildTableRowActionItem(
       bucket = 'SL_CHANGE';
       const noteSuffix = combinedComment ? ` (Note: ${combinedComment})` : '';
       sentence = `${row.parameterLabel}${tag}: Update SL from ${slVal ?? 'Not detected'} to ${appVal ?? 'Not detected'} as per Approved drawing.${noteSuffix}`;
+    } else if (signOffEff === 'REQUIRES_ENGINEERING_REVIEW') {
+      bucket = 'NEEDS_VERIFICATION';
+      const note = combinedComment ?? cleanVal(row.verificationNote);
+      const notePart = note ? ` (${note})` : '';
+      sentence = `${row.parameterLabel}${tag}: Requires engineer verification — SL shows ${slVal ?? 'Not detected'}, Approved shows ${appVal ?? 'Not detected'}${notePart}.`;
     } else {
       bucket = 'MISSING_VALUE';
       if (slVal && !appVal) {
         sentence = `${row.parameterLabel}${tag}: Not detected in Approved drawing (SL shows ${slVal}). Please verify and confirm.`;
       } else if (!slVal && appVal) {
-        sentence = `${row.parameterLabel}${tag}: Not detected in SL drawing (Approved shows ${appVal}). Update SL drawing accordingly.`;
+        sentence = `${row.parameterLabel}${tag}: Not detected in SL drawing (Approved shows ${appVal}). Please verify and update SL if needed.`;
       } else {
         sentence = `${row.parameterLabel}${tag}: Not detected in either SL or Approved drawing. Please check drawings manually.`;
       }

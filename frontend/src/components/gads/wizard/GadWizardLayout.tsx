@@ -57,6 +57,7 @@ export const GadWizardLayout: React.FC<GadWizardLayoutProps> = ({
           [project.towerOrScope, project.referenceNo].filter(Boolean).join(' • ') ||
           'Isolated GAD Project Workspace'
         }
+        disabled={isBusy}
         onSwitchMode={onSwitchMode}
         rightContent={headerRight}
       />

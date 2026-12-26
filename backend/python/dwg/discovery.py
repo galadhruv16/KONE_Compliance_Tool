@@ -1323,6 +1323,14 @@ def _discover_single_flattened_sheet(
         tag = m_tower.group(0).strip()
         if tag not in tower_tags:
             tower_tags.append(tag)
+    # Include parent folder / tower subfolder name from relativePath when present (multi-tower uploads).
+    rel_path = str(cfg.get("relativePath") or "").replace("\\", "/").strip("/")
+    if "/" in rel_path:
+        parent_parts = [p.strip() for p in rel_path.split("/")[:-1] if p.strip()]
+        for part in parent_parts:
+            tag_norm = re.sub(r"\s+", " ", part).upper()
+            if tag_norm and tag_norm not in tower_tags and len(tag_norm) <= 40:
+                tower_tags.append(tag_norm)
     for lid in elevator_ids + contract_elevator_ids:
         if "-" in lid:
             prefix = lid.split("-", 1)[0]

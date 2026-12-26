@@ -3,11 +3,11 @@ import { parseLiftCanonicalParts } from '../../services/gads/rosterReconciliatio
 
 export const DeclaredRosterSchema = z
   .object({
-    expectedCount: z.number().int().min(1).max(50),
+    expectedCount: z.number().int().min(1).max(150),
     declaredNames: z
       .array(z.string().trim().min(1, 'Elevator name cannot be empty.').max(32))
       .min(1)
-      .max(50),
+      .max(150),
   })
   .refine((d) => d.declaredNames.length === d.expectedCount, {
     message: 'Number of entered elevator names must match the selected elevator count.',
@@ -110,9 +110,9 @@ export const SheetPairMappingSchema = z.object({
     'UNKNOWN_NEEDS_REVIEW',
   ]),
   label: z.string().trim().max(160),
-  slPageNumbers: z.array(z.number().int().min(1).max(5000)).max(200),
-  approvedPageNumbers: z.array(z.number().int().min(1).max(5000)).max(200),
-  coveredElevators: z.array(z.string().trim().min(1).max(32)).max(64),
+  slPageNumbers: z.array(z.number().int().min(1).max(5000)).max(500),
+  approvedPageNumbers: z.array(z.number().int().min(1).max(5000)).max(500),
+  coveredElevators: z.array(z.string().trim().min(1).max(32)).max(150),
   resolutionStatus: z.enum([
     'PROPOSED',
     'CONFIRMED',
@@ -123,8 +123,8 @@ export const SheetPairMappingSchema = z.object({
 });
 
 export const SaveMappingSchema = z.object({
-  elevators: z.array(ElevatorMappingEntrySchema).max(100),
-  sheetPairs: z.array(SheetPairMappingSchema).max(500),
+  elevators: z.array(ElevatorMappingEntrySchema).max(200),
+  sheetPairs: z.array(SheetPairMappingSchema).max(1500),
   lock: z.boolean().optional().default(false),
 });
 

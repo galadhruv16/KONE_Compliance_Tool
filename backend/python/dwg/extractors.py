@@ -81,13 +81,13 @@ _NUM_UNIT_RE = re.compile(
 )
 
 _DIM_NUMBER_PATTERN = r"(?:\d{1,3}(?:,\d{3})+|\d{2,6})(?:\.\d+)?"
-_DIM_CODES_NO_E = r"TRAVEL(?:\s+HEIGHT)?|SH|PH|CH|HT|BB|DD|WW|WD|LL|HH|LR|HR|DBG"
+_DIM_CODES_NO_E = r"TRAVEL(?:\s+HEIGHT)?|TH|SH|PH|CH|HT|BB|DD|WW|WD|LL|HH|LR|HR|DBG"
 _DIM_VAL_CODE_RE = re.compile(
-    rf"(?<![A-Za-z0-9/])({_DIM_NUMBER_PATTERN})\s*(?:mm\s*)?({_DIM_CODES_NO_E})(?![A-Za-z0-9])",
+    rf"(?<![A-Za-z0-9/])({_DIM_NUMBER_PATTERN})\s*(?:mm\s*|=\s*)?({_DIM_CODES_NO_E})(?![A-Za-z0-9])",
     re.IGNORECASE,
 )
 _DIM_E_VAL_CODE_RE = re.compile(
-    rf"(?<![A-Za-z0-9/])({_DIM_NUMBER_PATTERN})(?:\s+|\s*mm\s*)(E)(?![A-Za-z0-9])",
+    rf"(?<![A-Za-z0-9/])({_DIM_NUMBER_PATTERN})(?:\s+|\s*mm\s*|\s*=\s*)(E)(?![A-Za-z0-9])",
     re.IGNORECASE,
 )
 _DIM_CODE_VAL_RE = re.compile(
@@ -99,9 +99,12 @@ _DIM_E_CODE_VAL_RE = re.compile(
     re.IGNORECASE,
 )
 
-_FLOOR_NO_RE = re.compile(r"\bfl[o0]{2}r\s*n[o0]\b", re.IGNORECASE)
+_FLOOR_NO_RE = re.compile(r"\b(?:fl[o0]{2}r|stop|level|fl\.?)\s*n[o0]\b", re.IGNORECASE)
 _FLOOR_MARK_RE = re.compile(r"fl[o0]{2}r\s*m[ao]rk", re.IGNORECASE)
-_FLOOR_DIST_RE = re.compile(r"fl[o0]{2}r\s*d[il]st|interfloor|floor\s*height", re.IGNORECASE)
+_FLOOR_DIST_RE = re.compile(
+    r"fl[o0]{2}r\s*d[il]st|interfloor|floor\s*height|floor\s*to\s*floor|f\.?f\.?h\.?|f-f|level\s*diff",
+    re.IGNORECASE,
+)
 _FC_SKIP_ROW_RE = re.compile(
     r"(?:main\s*floor|served\s*floor|non[- ]?served|emergency\s*floor|abbreviations|"
     r"floor\s*n[o0]\b|floor\s*m[ao]rk|floor\s*d[il]st|service\s*floor|landing\s*n[o0]\b|"
@@ -291,7 +294,7 @@ def _match_g_spec_key(label: str, rules: List[Tuple[str, List[str]]]) -> Optiona
         return None
     for key, patterns in rules:
         if key == "travel":
-            if len(low) > 25 or "point of" in low:
+            if len(low) > 38 or "point of" in low:
                 continue
         for pat in patterns:
             if pat in low:
@@ -1144,7 +1147,7 @@ def extract_dwg_floor_charts(
         ]
         strip_elevators: List[str] = []
         for a in sorted(above_tokens, key=lambda t: (t.ny, t.nx)):
-            for eid in expand_dwg_lift_ranges(a.text):
+            for eid in expand_dwg_lift_ranges(a.text, trusted_slot=True):
                 if eid not in strip_elevators:
                     strip_elevators.append(eid)
         if not strip_elevators:
@@ -1182,6 +1185,8 @@ def extract_dwg_floor_charts(
                 row_clusters[-1].append(atom)
 
         stops: List[Dict[str, Any]] = []
+        stop_ys: List[float] = []
+        mid_row_dists: List[Tuple[float, int]] = []
         for cluster in row_clusters:
             # Skip legend-style rows carrying prose phrases.
             row_joined = " ".join(a.text for a in cluster)
@@ -1196,6 +1201,20 @@ def extract_dwg_floor_charts(
                     continue
                 assigned.setdefault(col_key, []).append(atom)
 
+            def _parse_fc_dist_atoms(dist_atoms: List[DwgTextAtom]) -> Optional[int]:
+                raw_d = sorted(dist_atoms, key=lambda a: a.nx)[0].text.strip().replace(",", "")
+                m_d = re.fullmatch(r"(\d{3,5})(?:\.0+)?(?:\s*mm)?", raw_d, re.IGNORECASE)
+                if m_d:
+                    parsed_d = int(m_d.group(1))
+                    if 500 <= parsed_d <= 60000:
+                        return parsed_d
+                m_m = re.fullmatch(r"(\d{1,2}(?:\.\d{1,3})?)\s*m", raw_d, re.IGNORECASE)
+                if m_m:
+                    parsed_m = round(float(m_m.group(1)) * 1000)
+                    if 500 <= parsed_m <= 60000:
+                        return parsed_m
+                return None
+
             floor_no_val: Optional[int] = None
             if "floor_no" in assigned:
                 raw_fn = sorted(assigned["floor_no"], key=lambda a: a.nx)[0].text.strip()
@@ -1205,7 +1224,12 @@ def extract_dwg_floor_charts(
                         floor_no_val = parsed_fn
 
             if floor_no_val is None:
-                # Exclude footer/total rows and malformed non-floor rows from stops/travel.
+                # Retain mid-row interfloor distances positioned between consecutive floor rows.
+                if "floor_dist" in assigned and "floor_mark" not in assigned:
+                    mid_d = _parse_fc_dist_atoms(assigned["floor_dist"])
+                    if mid_d is not None:
+                        mid_y = sum(a.ny for a in assigned["floor_dist"]) / len(assigned["floor_dist"])
+                        mid_row_dists.append((mid_y, mid_d))
                 continue
 
             floor_mark_val = ""
@@ -1226,17 +1250,13 @@ def extract_dwg_floor_charts(
 
             floor_dist_val: Optional[int] = None
             if "floor_dist" in assigned:
-                raw_d = sorted(assigned["floor_dist"], key=lambda a: a.nx)[0].text.strip().replace(",", "")
-                m_d = re.fullmatch(r"(\d{3,5})(?:\.0+)?(?:\s*mm)?", raw_d, re.IGNORECASE)
-                if m_d:
-                    parsed_d = int(m_d.group(1))
-                    if 500 <= parsed_d <= 30000:
-                        floor_dist_val = parsed_d
+                floor_dist_val = _parse_fc_dist_atoms(assigned["floor_dist"])
 
             # Ensure we have a valid mark if floor_no exists.
             if not floor_mark_val:
                 floor_mark_val = str(floor_no_val)
 
+            stop_ys.append(cluster[0].ny)
             stops.append(
                 {
                     "floorNo": floor_no_val,
@@ -1251,6 +1271,18 @@ def extract_dwg_floor_charts(
 
         if len(stops) < 2:
             continue
+
+        # Attach mid-row interfloor distances positioned between consecutive floor rows.
+        if mid_row_dists and len(stops) >= 2:
+            is_desc_mid = stops[0]["floorNo"] > stops[-1]["floorNo"]
+            for mid_y, mid_d in mid_row_dists:
+                for i in range(len(stop_ys) - 1):
+                    y_hi, y_lo = stop_ys[i], stop_ys[i + 1]
+                    if (y_hi + 0.10 * median_dy) <= mid_y <= (y_lo - 0.10 * median_dy):
+                        target_idx = (i + 1) if is_desc_mid else i
+                        if stops[target_idx].get("floorDistanceMm") is None:
+                            stops[target_idx]["floorDistanceMm"] = mid_d
+                        break
 
         # Compute cumulative levels bottom-up regardless of ascending vs descending order.
         numbered = [s["floorNo"] for s in stops if s["floorNo"] is not None]
@@ -1322,7 +1354,7 @@ def _infer_source_view(
 
 def _normalize_dim_code(code: str) -> str:
     norm = re.sub(r"\s+", " ", (code or "").upper().strip())
-    if norm == "TRAVEL HEIGHT":
+    if norm in ("TRAVEL HEIGHT", "TH"):
         return "TRAVEL"
     return norm
 
@@ -1478,7 +1510,67 @@ def extract_dwg_dimensions(
         for code, val in pairs:
             _record_hit(code, val, atom.text, atom.nx, atom.ny, atom.block_path, rect)
 
-    # Disambiguate DBG -> car_dbg vs cwt_dbg using proximity and physical invariant car_dbg > cwt_dbg.
+    # Adjacent (number, code) pairing fallback for split CAD atoms (e.g. "1600" next to "BB").
+    _standalone_codes = {
+        "BB", "DD", "CH", "WW", "WD", "SH", "PH", "LL", "HH", "LR", "HR", "DBG", "E", "HT", "TH"
+    }
+    code_atoms = [
+        a for a in in_frame
+        if a.source not in ("DIM_TEXT", "DIM_MTEXT")
+        and not _is_dimension_noise(a.text, a.nx, a.ny)
+        and a.text.strip().upper().rstrip(":=") in _standalone_codes
+    ]
+    if code_atoms:
+        num_atoms: List[Tuple[float, float, float, str, str, Tuple[float, float, float, float]]] = []
+        for dim in sheet.dimensions:
+            t = (dim.display_text or "").strip().replace(",", "")
+            if _is_dimension_noise(t, dim.nx, dim.ny):
+                continue
+            m = re.fullmatch(r"(\d{3,6})(?:\.0+)?(?:\s*mm)?", t, re.IGNORECASE)
+            if m:
+                val = float(m.group(1))
+                if 400 <= val <= 600000:
+                    pad = 0.015
+                    rect = (
+                        round(_clamp01(dim.nx - pad), 4),
+                        round(_clamp01(dim.ny - pad), 4),
+                        round(_clamp01(dim.nx + pad), 4),
+                        round(_clamp01(dim.ny + pad), 4),
+                    )
+                    num_atoms.append((dim.nx, dim.ny, val, t, dim.block_path, rect))
+        for a in in_frame:
+            if a.source in ("DIM_TEXT", "DIM_MTEXT") or _is_dimension_noise(a.text, a.nx, a.ny):
+                continue
+            t = a.text.strip().replace(",", "")
+            m = re.fullmatch(r"(\d{3,6})(?:\.0+)?(?:\s*mm)?", t, re.IGNORECASE)
+            if m:
+                val = float(m.group(1))
+                if 400 <= val <= 600000:
+                    num_atoms.append((a.nx, a.ny, val, t, a.block_path, _atom_rect(a)))
+        used_num_idxs: Set[int] = set()
+        for ca in code_atoms:
+            code_u = _normalize_dim_code(ca.text.strip().upper().rstrip(":="))
+            best_idx: Optional[int] = None
+            best_dist = 99.0
+            for idx, (nx, ny, val, _, _, _) in enumerate(num_atoms):
+                if idx in used_num_idxs:
+                    continue
+                if abs(nx - ca.nx) > 0.055 or abs(ny - ca.ny) > 0.025:
+                    continue
+                if not _within_bounds(code_u, val):
+                    continue
+                d = math.hypot(nx - ca.nx, ny - ca.ny)
+                if d < best_dist:
+                    best_dist = d
+                    best_idx = idx
+            if best_idx is not None:
+                used_num_idxs.add(best_idx)
+                nx, ny, val, raw_t, bpath, rect = num_atoms[best_idx]
+                _record_hit(code_u, val, f"{raw_t} {code_u}", nx, ny, bpath, rect)
+
+    # Disambiguate DBG -> car_dbg vs cwt_dbg using proximity, BB reference, and physical invariant car_dbg > cwt_dbg.
+    bb_vals = [h["value"] for h in raw_hits if h["code"] == "BB"]
+    max_bb = max(bb_vals) if bb_vals else None
     dbg_hits = [h for h in raw_hits if h["code"] == "DBG"]
     distinct_dbg_vals = sorted({h["value"] for h in dbg_hits})
     for hit in dbg_hits:
@@ -1502,6 +1594,9 @@ def extract_dwg_dimensions(
                 )
             else:
                 hit["needsVerif"] = False
+        elif max_bb is not None:
+            hit["canonKey"] = "car_dbg" if hit["value"] >= max_bb * 0.92 else "cwt_dbg"
+            hit["needsVerif"] = False
         else:
             hit["canonKey"] = "guide_rail_dbg"
             hit["needsVerif"] = True

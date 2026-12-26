@@ -165,10 +165,18 @@ export const GadMappingWorkbench: React.FC<GadMappingWorkbenchProps> = ({
         }
       }
 
+      const linkedDisc =
+        side === 'sl' ? slDiscoveryMap.get(pageNumber) : approvedDiscoveryMap.get(pageNumber);
+      const nextCovered =
+        linkedDisc && linkedDisc.elevatorIds.length > 0
+          ? Array.from(new Set([...pair.coveredElevators, ...linkedDisc.elevatorIds])).sort()
+          : pair.coveredElevators;
+
       return {
         ...pair,
         slPageNumbers: nextSl,
         approvedPageNumbers: nextApp,
+        coveredElevators: nextCovered,
         pairKind: nextKind,
         resolutionStatus: nextResolution,
       };
@@ -195,10 +203,18 @@ export const GadMappingWorkbench: React.FC<GadMappingWorkbenchProps> = ({
         nextKind = 'UNMATCHED_APPROVED_SHEET';
       }
 
+      const linkedDisc =
+        side === 'sl' ? slDiscoveryMap.get(pageNumber) : approvedDiscoveryMap.get(pageNumber);
+      const nextCovered =
+        linkedDisc && linkedDisc.elevatorIds.length > 0
+          ? Array.from(new Set([...pair.coveredElevators, ...linkedDisc.elevatorIds])).sort()
+          : pair.coveredElevators;
+
       return {
         ...pair,
         slPageNumbers: nextSl,
         approvedPageNumbers: nextApp,
+        coveredElevators: nextCovered,
         pairKind: nextKind,
         resolutionStatus: nextResolution,
       };
@@ -252,7 +268,15 @@ export const GadMappingWorkbench: React.FC<GadMappingWorkbenchProps> = ({
           <button
             type="button"
             disabled={isSaving || isProposing}
-            onClick={onPropose}
+            onClick={() => {
+              if (dirty && typeof window !== 'undefined') {
+                const confirmed = window.confirm(
+                  'Re-proposing mapping will discard your unsaved edits. Continue?'
+                );
+                if (!confirmed) return;
+              }
+              onPropose();
+            }}
             style={{
               ...styles.secondaryBtn,
               ...(isSaving || isProposing ? { opacity: 0.55, cursor: 'not-allowed' } : {}),
@@ -394,6 +418,7 @@ export const GadMappingWorkbench: React.FC<GadMappingWorkbenchProps> = ({
                   project.files.approvedDwg?.sheets?.length ??
                   0
                 }
+                availableElevators={draftElevators.map((e) => e.elevatorId)}
                 onUpdatePair={updatePair}
                 onDeletePair={handleDeletePair}
                 onLinkPage={handleLinkPage}

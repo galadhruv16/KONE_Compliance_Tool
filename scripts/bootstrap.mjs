@@ -566,6 +566,59 @@ async function main() {
   const backendPort = readBackendPort();
   const frontendPort = 3030;
 
+  if (!DEV_MODE) {
+    const backendBusy = await isPortInUse(backendPort);
+    if (backendBusy) {
+      throw new Error(
+        `Cannot start because port ${backendPort} is already in use. Stop existing server processes before running npm start.`
+      );
+    }
+
+    buildBackend();
+    buildFrontend();
+
+    logStep(`Starting single-port production server on http://127.0.0.1:${backendPort}...`);
+    const serverChild = spawn(process.execPath, [path.join(BACKEND_DIR, 'dist', 'server.js')], {
+      cwd: BACKEND_DIR,
+      stdio: 'inherit',
+      env: {
+        ...process.env,
+        HOST: '127.0.0.1',
+        PORT: String(backendPort),
+        KONE_SERVE_FRONTEND: 'true',
+      },
+    });
+
+    const shutdownProd = (exitCode = 0, reason = null) => {
+      if (reason) {
+        if (exitCode !== 0) logError(reason);
+        else logWarn(reason);
+      }
+      killChildTree(serverChild);
+      process.exit(exitCode);
+    };
+
+    process.on('SIGINT', () => shutdownProd(0, 'Received SIGINT, stopping server...'));
+    process.on('SIGTERM', () => shutdownProd(0, 'Received SIGTERM, stopping server...'));
+    serverChild.on('exit', (code) => {
+      process.exit(code ?? 0);
+    });
+
+    const appUrl = `http://127.0.0.1:${backendPort}`;
+    const healthUrl = `${appUrl}/api/v1/health`;
+    await waitForReady([healthUrl], [{ name: 'server', child: serverChild }], 45000);
+
+    console.log('');
+    console.log('\x1b[32m================================================================\x1b[0m');
+    console.log('\x1b[32m  KONE Compliance Tool is READY (Single-Port Local Mode)\x1b[0m');
+    console.log(`  Open App    : \x1b[1m${appUrl}\x1b[0m`);
+    console.log(`  Health API  : \x1b[1m${healthUrl}\x1b[0m`);
+    console.log('  Press Ctrl+C to stop cleanly.');
+    console.log('\x1b[32m================================================================\x1b[0m');
+    console.log('');
+    return;
+  }
+
   const [backendBusy, frontendBusy] = await Promise.all([
     isPortInUse(backendPort),
     isPortInUse(frontendPort),
@@ -576,21 +629,12 @@ async function main() {
     if (backendBusy) busyList.push(`backend port ${backendPort}`);
     if (frontendBusy) busyList.push(`frontend port ${frontendPort}`);
     throw new Error(
-      `Cannot start because ${busyList.join(' and ')} already in use. Stop existing server processes before running npm start.`
+      `Cannot start because ${busyList.join(' and ')} already in use. Stop existing server processes before running npm run dev.`
     );
   }
 
-  if (!DEV_MODE) {
-    buildBackend();
-  }
-
-  logStep(`Starting backend (${DEV_MODE ? 'dev watch' : 'compiled'}) and frontend (Vite)...`);
-  const backendChild = spawnPrefixedService(
-    'backend',
-    '34',
-    DEV_MODE ? ['run', 'dev'] : ['start'],
-    BACKEND_DIR
-  );
+  logStep('Starting backend (dev watch) and frontend (Vite dev)...');
+  const backendChild = spawnPrefixedService('backend', '34', ['run', 'dev'], BACKEND_DIR);
   const frontendChild = spawnPrefixedService('frontend', '35', ['run', 'dev'], FRONTEND_DIR);
 
   const managed = [

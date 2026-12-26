@@ -91,6 +91,9 @@ export function resolveDefaultDwgWorkspacesDir(): string {
   if (process.env.DWG_WORKSPACES_DIR) {
     return path.resolve(process.env.DWG_WORKSPACES_DIR);
   }
+  if (process.env.KONE_APP_DATA_DIR) {
+    return path.resolve(process.env.KONE_APP_DATA_DIR, 'dwg_workspaces');
+  }
   return path.resolve(__dirname, '../../../dwg_workspaces');
 }
 
@@ -158,6 +161,7 @@ function buildActiveDiscoveryInputs(
     .map((sheet) => ({
       pageNumber: sheet.pageNumber,
       originalFilename: sheet.originalFilename,
+      relativePath: sheet.relativePath ?? sheet.originalFilename,
       dxfPath: path.join(dxfDir, sheet.storedDxfFilename!),
       layoutName: sheet.layoutName ?? null,
     }));
@@ -416,20 +420,25 @@ export class DwgWorkspaceStore {
         throw new PdfValidationError('EMPTY_CAD_UPLOAD', 'No CAD files were uploaded.', 400);
       }
       // Pre-validate every slot entry before touching disk or starting progress.
+      // For MULTI_FILE folder uploads, auto-ignore non-CAD files (.bak, .dwl, .pdf, etc.) matching ZIP behavior.
+      const normalizedEntries = entries.map((entry) => {
+        if (entry.uploadKind === 'ZIP') {
+          return entry;
+        }
+        const filtered = entry.uploadedFiles.filter((f) => {
+          const ext = path.extname(f.originalName || f.tempPath).toLowerCase();
+          return ext === '.dwg' || ext === '.dxf' || ext === '.zip';
+        });
+        return { ...entry, uploadedFiles: filtered };
+      });
       try {
-        for (const entry of entries) {
+        for (const entry of normalizedEntries) {
           if (entry.uploadedFiles.length === 0) {
-            throw new PdfValidationError('EMPTY_CAD_UPLOAD', 'No CAD files were uploaded.', 400);
-          }
-          for (const f of entry.uploadedFiles) {
-            const ext = path.extname(f.originalName || f.tempPath).toLowerCase();
-            if (ext !== '.dwg' && ext !== '.dxf' && ext !== '.zip') {
-              throw new PdfValidationError(
-                'UNSUPPORTED_CAD_FORMAT',
-                `Unsupported CAD upload extension: ${ext || '(none)'}. Expected .dwg, .dxf, or .zip.`,
-                400
-              );
-            }
+            throw new PdfValidationError(
+              'UNSUPPORTED_CAD_FORMAT',
+              'No valid .dwg, .dxf, or .zip CAD files were found in the upload.',
+              400
+            );
           }
         }
       } catch (err) {
@@ -440,6 +449,8 @@ export class DwgWorkspaceStore {
         );
         throw err;
       }
+
+      const effectiveEntries = normalizedEntries;
 
       await this.ensureProjectSubdirs(projectDir);
       const nonce = crypto.randomBytes(6).toString('hex');
@@ -452,7 +463,7 @@ export class DwgWorkspaceStore {
         restored: boolean;
       }> = [];
 
-      const stagedSlots = entries.map((entry) => {
+      const stagedSlots = effectiveEntries.map((entry) => {
         const { rawDir, dxfDir, thumbsDir, hiresDir } = buildDwgSlotDirs(projectDir, entry.slot);
         const swapPairs = [
           {
@@ -493,14 +504,14 @@ export class DwgWorkspaceStore {
       const endPercent = progressRange?.endPercent ?? 92;
       const manageStart = progressRange?.manageStart !== false;
       const manageComplete = progressRange?.manageComplete !== false;
-      const totalFiles = entries.reduce((sum, e) => sum + e.uploadedFiles.length, 0);
+      const totalFiles = effectiveEntries.reduce((sum, e) => sum + e.uploadedFiles.length, 0);
 
       if (manageStart) {
         this.progressTracker.start(
           projectId,
           'UPLOAD_INSPECT',
           Math.max(1, totalFiles),
-          `Ingesting ${entries.map((e) => (e.slot === 'slDwg' ? 'Supply-Line' : 'Customer-Approved')).join(' & ')} CAD files...`,
+          `Ingesting ${effectiveEntries.map((e) => (e.slot === 'slDwg' ? 'Supply-Line' : 'Customer-Approved')).join(' & ')} CAD files...`,
           'UNPACK'
         );
       }
@@ -569,11 +580,6 @@ export class DwgWorkspaceStore {
           await this.fsOps.renameWithRetry(pair.staged, pair.target);
         }
 
-        for (const item of stagedSlots) {
-          await fs.rm(item.hiresDir, { recursive: true, force: true });
-          await fs.mkdir(item.hiresDir, { recursive: true });
-        }
-
         const now = new Date().toISOString();
         const uploadedSlotSet = new Set(stagedSlots.map((s) => s.slot));
         for (const item of stagedSlots) {
@@ -596,14 +602,20 @@ export class DwgWorkspaceStore {
           delete workspace.files.slDwg.discovery;
         }
 
-        await this.clearDownstreamDiscoveryMappingResults(projectDir);
         this.resetDerivedWorkspaceState(workspace, false);
         workspace.stage =
           workspace.files.slDwg && workspace.files.approvedDwg ? 'TRIAGED' : 'FILES_UPLOADED';
         workspace.updatedAt = now;
 
+        // Commit workspace.json BEFORE deleting downstream artifacts so a write failure keeps prior state intact.
         await this.fsOps.writeJsonAtomic(this.fsOps.getMetadataPath(projectDir), workspace);
         committed = true;
+
+        for (const item of stagedSlots) {
+          await fs.rm(item.hiresDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+          await fs.mkdir(item.hiresDir, { recursive: true });
+        }
+        await this.clearDownstreamDiscoveryMappingResults(projectDir);
         if (manageComplete) {
           const summary = stagedSlots
             .map(

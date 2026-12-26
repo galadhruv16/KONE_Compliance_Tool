@@ -69,13 +69,19 @@ export function uploadDwgSlotFilesWithProgress(
   projectId: string,
   slot: DwgSlot,
   files: File[],
-  onUploadPercent?: (percent: number) => void
+  onUploadPercent?: (percent: number) => void,
+  relativePaths?: string[]
 ): Promise<DwgProjectWorkspace> {
   const fieldName = slot === 'slDwg' ? 'slFiles' : 'approvedFiles';
+  const pathsFieldName = slot === 'slDwg' ? 'slRelativePaths' : 'approvedRelativePaths';
   const formData = new FormData();
-  for (const file of files) {
+  const relPaths: string[] = [];
+  files.forEach((file, idx) => {
     formData.append(fieldName, file, file.name);
-  }
+    const webkitRel = (file as File & { webkitRelativePath?: string }).webkitRelativePath;
+    relPaths.push(relativePaths?.[idx] || webkitRel || file.name);
+  });
+  formData.append(pathsFieldName, JSON.stringify(relPaths));
 
   return new Promise<DwgProjectWorkspace>((resolve, reject) => {
     const xhr = new XMLHttpRequest();

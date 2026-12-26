@@ -18,7 +18,14 @@ import {
 import { DwgWorkspaceStore } from '../services/dwg/dwgWorkspace.store.js';
 
 const MAX_DWG_UPLOAD_BYTES = 250 * 1024 * 1024; // 250MB per CAD file or ZIP archive
-const MAX_DWG_UPLOAD_FILES = 200;
+const parsedMaxFilesPerSlot = process.env.DWG_MAX_FILES_PER_SLOT
+  ? parseInt(process.env.DWG_MAX_FILES_PER_SLOT, 10)
+  : 500;
+const MAX_DWG_UPLOAD_FILES_PER_SLOT =
+  Number.isFinite(parsedMaxFilesPerSlot) && parsedMaxFilesPerSlot > 0
+    ? parsedMaxFilesPerSlot
+    : 500;
+const MAX_DWG_UPLOAD_FILES = MAX_DWG_UPLOAD_FILES_PER_SLOT * 2;
 
 const dwgUpload = multer({
   storage: multer.diskStorage({
@@ -57,8 +64,8 @@ export function createDwgWorkspacesRouter(
   router.post(
     '/projects/:projectId/files',
     dwgUpload.fields([
-      { name: 'slFiles', maxCount: 100 },
-      { name: 'approvedFiles', maxCount: 100 },
+      { name: 'slFiles', maxCount: MAX_DWG_UPLOAD_FILES_PER_SLOT },
+      { name: 'approvedFiles', maxCount: MAX_DWG_UPLOAD_FILES_PER_SLOT },
     ]),
     handleMulterUploadError,
     controller.uploadProjectFiles

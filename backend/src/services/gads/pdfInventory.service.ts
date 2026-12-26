@@ -102,8 +102,9 @@ export class PythonPdfInventoryInspector implements PdfInventoryInspector {
       parsed = await runPythonWorkerJson<WorkerRawOutput>(
         this.scriptPath,
         [pdfPath, thumbsDir],
-        120_000,
-        onProgress
+        300_000,
+        onProgress,
+        120_000
       );
     } catch (err) {
       if (err instanceof PythonWorkerError) {

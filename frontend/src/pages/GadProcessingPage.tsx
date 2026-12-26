@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   GadLiveProgressPanel,
   GadProgressPhaseItem,
@@ -40,6 +40,7 @@ export const GadProcessingPage: React.FC<GadProcessingPageProps> = ({
   const mountedRef = useRef(true);
   const redirectTimerRef = useRef<number | null>(null);
   const onNavigateStepRef = useRef(onNavigateStep);
+  const [runAttemptedNoResult, setRunAttemptedNoResult] = useState(false);
   const { progress, elapsedSeconds } = useGadLiveProgress(
     project.projectId,
     isAnalyzing,
@@ -95,10 +96,13 @@ export const GadProcessingPage: React.FC<GadProcessingPageProps> = ({
     if (activeAnalyzeRequests.has(key)) return;
     activeAnalyzeRequests.add(key);
     try {
+      setRunAttemptedNoResult(false);
       const res = await onRunAnalyze();
       if (res && mountedRef.current) {
         sawAnalyzingRef.current = false;
         scheduleResultsRedirect();
+      } else if (!res && mountedRef.current) {
+        setRunAttemptedNoResult(true);
       }
     } finally {
       activeAnalyzeRequests.delete(key);
@@ -188,7 +192,7 @@ export const GadProcessingPage: React.FC<GadProcessingPageProps> = ({
               </button>
             </div>
           </div>
-        ) : !isAnalyzing && hasResults && !rerunRequested ? (
+        ) : !isAnalyzing && hasResults && (!rerunRequested || runAttemptedNoResult) ? (
           <div style={styles.card}>
             <h2 style={styles.title}>Analysis Already Complete</h2>
             <p style={styles.text}>

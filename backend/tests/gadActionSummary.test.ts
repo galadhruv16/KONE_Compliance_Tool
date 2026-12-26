@@ -389,7 +389,7 @@ describe('Per-Elevator Action Summary Builder & Live Reactivity', () => {
     assert.equal(missSl.bucket, 'MISSING_VALUE');
     assert.equal(
       missSl.sentence,
-      'Pit Depth (PH) [Sheet I-1, Approved p. 4 vs SL p. 3]: Not detected in SL drawing (Approved shows 1850 mm). Update SL drawing accordingly.'
+      'Pit Depth (PH) [Sheet I-1, Approved p. 4 vs SL p. 3]: Not detected in SL drawing (Approved shows 1850 mm). Please verify and update SL if needed.'
     );
 
     const missBoth = fe01.items.find((i) => i.parameterKey === 'top_height_ht')!;
@@ -1122,15 +1122,14 @@ describe('Per-Elevator Action Summary Builder & Live Reactivity', () => {
     });
     assert.equal(
       draftDefault.subject,
-      'GAD Discrepancy Summary – Manora Phase 2 (Tower A) – SL Drawing Updates Required'
+      'SL Drawing Changes – Manora Phase 2 (Tower A)'
     );
-    assert.ok(draftDefault.body.includes('Customer-Approved.pdf'));
-    assert.ok(draftDefault.body.includes('SL-VariPDM.pdf'));
+    assert.ok(draftDefault.body.includes('Hi Supply Line Team,'));
     assert.ok(draftDefault.body.includes('(Ref: REF-88)'));
     assert.ok(draftDefault.body.includes('T1-PE01, T1-PE02'));
-    assert.ok(draftDefault.body.includes('Changes Required in SL Drawings:'));
-    assert.ok(!draftDefault.body.includes('Items Requiring Engineer Verification:'));
-    assert.ok(draftDefault.body.includes('Elevators with no changes required: T1-PE03'));
+    assert.ok(draftDefault.body.includes('Change Travel from 157800 mm to 162450 mm'));
+    assert.ok(!draftDefault.body.includes('Items to verify:'));
+    assert.ok(draftDefault.body.includes('No changes required: T1-PE03'));
 
     const draftWithVerify = buildSupplyLineEmailDraft(frontendProj, summary, {
       includeMissing: true,
@@ -1138,8 +1137,8 @@ describe('Per-Elevator Action Summary Builder & Live Reactivity', () => {
       includeLocalNotes: false,
       groupIdenticalLifts: true,
     });
-    assert.ok(draftWithVerify.body.includes('Items Requiring Engineer Verification:'));
-    assert.ok(draftWithVerify.body.includes('Car Internal Width (BB)'));
+    assert.ok(draftWithVerify.body.includes('Items to verify:'));
+    assert.ok(draftWithVerify.body.includes('Verify Car Width (BB)'));
   });
 
   it('keeps one-sided MISSING rows in MISSING_VALUE without duplicating NEEDS_VERIFICATION and clears verdict after PATCH verify', async () => {

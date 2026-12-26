@@ -21,14 +21,16 @@ interface DwgProjectDetailPageProps {
   onSwitchMode: () => void;
 }
 
-export function resolveDefaultDwgStepForProject(project: DwgProjectWorkspace): DwgProjectStep {
+export function resolveDefaultDwgStepForProject(
+  project: DwgProjectWorkspace,
+  hasLockedMapping = false
+): DwgProjectStep {
   if (project.stage === 'COMPARED') return 'results';
-  if (
-    project.stage === 'MAPPED' ||
-    project.stage === 'EXTRACTED' ||
-    project.stage === 'REDLINES_HUNTED'
-  ) {
+  if (project.stage === 'EXTRACTED' || project.stage === 'REDLINES_HUNTED') {
     return 'processing';
+  }
+  if (project.stage === 'MAPPED') {
+    return hasLockedMapping ? 'processing' : 'mapping';
   }
   if (project.stage === 'DISCOVERED' || project.stage === 'ROSTER_CONFIRMED') return 'mapping';
   if (project.stage === 'ROSTER_PENDING') return 'roster';
@@ -98,9 +100,9 @@ export const DwgProjectDetailPage: React.FC<DwgProjectDetailPageProps> = ({
 
   useEffect(() => {
     if (!project || step !== null || !onNavigateStep) return;
-    const defaultStep = resolveDefaultDwgStepForProject(project);
+    const defaultStep = resolveDefaultDwgStepForProject(project, Boolean(mapping?.locked));
     onNavigateStep(defaultStep, { replace: true });
-  }, [project, step, onNavigateStep]);
+  }, [project, step, mapping?.locked, onNavigateStep]);
 
   const headerRight = (
     <button type="button" onClick={onBackToWorkspaces} style={styles.backBtn}>

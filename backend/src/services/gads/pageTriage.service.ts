@@ -55,8 +55,9 @@ export class PythonPageTriageWorker implements PageTriageWorker {
       parsed = await runPythonWorkerJson<TriageRawOutput>(
         this.scriptPath,
         [pdfPath, normThumbsDir],
-        180_000,
-        onProgress
+        600_000,
+        onProgress,
+        180_000
       );
     } catch (err) {
       if (err instanceof PythonWorkerError) {

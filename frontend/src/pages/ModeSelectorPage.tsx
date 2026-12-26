@@ -1,5 +1,6 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { AppHeader } from '../components/common/AppHeader.js';
+import { API_BASE_URL } from '../services/apiClient.js';
 
 interface ModeSelectorPageProps {
   onSelectCompareGads: () => void;
@@ -7,19 +8,72 @@ interface ModeSelectorPageProps {
   onSelectCompareDwgGads: () => void;
 }
 
+const SHOW_FROZEN_KTOC_TDS = import.meta.env.VITE_ENABLE_KTOC_TDS === 'true';
+
+type HealthState =
+  | { status: 'checking' }
+  | { status: 'up'; pythonReady?: boolean; rapidOcrReady?: boolean; odaReady?: boolean }
+  | { status: 'down' };
+
 export const ModeSelectorPage: React.FC<ModeSelectorPageProps> = ({
   onSelectCompareGads,
   onSelectCompareKtocTds,
   onSelectCompareDwgGads,
 }) => {
   const [hoveredCard, setHoveredCard] = useState<'GADS' | 'KTOC_TDS' | 'DWG' | null>(null);
+  const [health, setHealth] = useState<HealthState>({ status: 'checking' });
+
+  useEffect(() => {
+    let active = true;
+    const controller = new AbortController();
+    fetch(`${API_BASE_URL}/health`, { signal: controller.signal })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((payload) => {
+        if (!active) return;
+        if (payload?.success && payload?.data?.status === 'UP') {
+          setHealth({
+            status: 'up',
+            pythonReady: payload.data.checks?.pythonReady,
+            rapidOcrReady: payload.data.checks?.rapidOcrReady,
+            odaReady: payload.data.checks?.odaReady,
+          });
+        } else {
+          setHealth({ status: 'down' });
+        }
+      })
+      .catch(() => {
+        if (active) setHealth({ status: 'down' });
+      });
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, []);
+
+  const statusBadgeStyle: React.CSSProperties =
+    health.status === 'down'
+      ? { ...styles.statusBadge, color: '#B91C1C', backgroundColor: '#FEF2F2', borderColor: '#FECACA' }
+      : health.status === 'up' && health.pythonReady === false
+        ? { ...styles.statusBadge, color: '#B45309', backgroundColor: '#FFFBEB', borderColor: '#FDE68A' }
+        : styles.statusBadge;
+
+  const statusText =
+    health.status === 'checking'
+      ? 'Checking Engine...'
+      : health.status === 'down'
+        ? 'Backend Offline'
+        : health.pythonReady === false
+          ? 'Python Worker Missing'
+          : health.odaReady === false
+            ? 'Ready (PDF Mode • ODA Missing)'
+            : 'Ready — Offline Engine';
 
   return (
     <div style={styles.container}>
       <AppHeader
         title="KONE Compliance Tool"
         subtitle="Engineering Document Verification"
-        rightContent={<span style={styles.statusBadge}>Ready</span>}
+        rightContent={<span style={statusBadgeStyle}>{statusText}</span>}
       />
 
       <main style={styles.main}>
@@ -93,7 +147,8 @@ export const ModeSelectorPage: React.FC<ModeSelectorPageProps> = ({
               </div>
             </button>
 
-            {/* Option 2: Compare KTOC Document with TDS */}
+            {/* Option 2: Compare KTOC Document with TDS (Hidden while frozen per DEC-021 unless VITE_ENABLE_KTOC_TDS=true) */}
+            {SHOW_FROZEN_KTOC_TDS && (
             <button
               type="button"
               onClick={onSelectCompareKtocTds}
@@ -154,6 +209,7 @@ export const ModeSelectorPage: React.FC<ModeSelectorPageProps> = ({
                 </span>
               </div>
             </button>
+            )}
 
             {/* Option 3: Compare CAD GADs (DWG) */}
             <button

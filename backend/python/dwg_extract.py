@@ -94,6 +94,10 @@ _DIMENSIONAL_SUBVIEWS = frozenset(
         "CAR_SHAFT_SECTION",
         "MACHINE_ROOM_PLAN",
         "SHAFT_OVERVIEW",
+        "LANDING_OPENING_VIEW",
+        "AUTHORITY_CLEARANCE_TABLE",
+        "BUILDER_PIT_FORCES",
+        "BUILDER_GUIDE_RAILS",
     }
 )
 

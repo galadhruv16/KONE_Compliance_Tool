@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import express, { Express } from 'express';
 import cors from 'cors';
 import { requestContext } from './middleware/requestContext.js';
@@ -62,9 +64,13 @@ export interface CreateAppOptions {
   dwgOverlayWorker?: DwgOverlayWorker;
   dwgRenderWorker?: DwgRenderWorker;
   corsOrigin?: string;
+  frontendDistDir?: string;
 }
 
-function buildCorsOriginHandler(rawCorsOrigin?: string) {
+function buildCorsConfig(rawCorsOrigin?: string): {
+  origin: boolean | string | ((origin: string | undefined, callback: (err: Error | null, allow?: boolean) => void) => void);
+  credentials: boolean;
+} {
   const candidate = (rawCorsOrigin ?? process.env.CORS_ORIGIN)?.trim();
   const configured = (candidate || 'http://localhost:3030,http://127.0.0.1:3030')
     .split(',')
@@ -72,21 +78,25 @@ function buildCorsOriginHandler(rawCorsOrigin?: string) {
     .filter(Boolean);
 
   if (configured.includes('*')) {
-    return true;
+    return { origin: '*', credentials: false };
   }
 
   const allowedOrigins = new Set(configured);
-  return (origin: string | undefined, callback: (err: Error | null, allow?: boolean) => void) => {
-    if (!origin || allowedOrigins.has(origin)) {
-      callback(null, true);
-      return;
-    }
-    callback(null, false);
+  return {
+    origin: (origin: string | undefined, callback: (err: Error | null, allow?: boolean) => void) => {
+      if (!origin || allowedOrigins.has(origin)) {
+        callback(null, true);
+        return;
+      }
+      callback(null, false);
+    },
+    credentials: true,
   };
 }
 
 export function createApp(options: CreateAppOptions = {}): Express {
   const app = express();
+  app.disable('x-powered-by');
   const complianceStore = options.complianceWorkspaceStore ?? new ComplianceWorkspaceStore();
   const gadStore = options.gadWorkspaceStore ?? new GadWorkspaceStore();
   const gadInspector = options.gadPdfInspector ?? new PythonPdfInventoryInspector();
@@ -102,12 +112,7 @@ export function createApp(options: CreateAppOptions = {}): Express {
   const dwgOverlayWorker = options.dwgOverlayWorker ?? new PythonDwgOverlayWorker();
   const dwgRenderWorker = options.dwgRenderWorker ?? new PythonDwgRenderWorker();
 
-  app.use(
-    cors({
-      origin: buildCorsOriginHandler(options.corsOrigin),
-      credentials: true,
-    })
-  );
+  app.use(cors(buildCorsConfig(options.corsOrigin)));
   app.use(requestContext);
   app.use(express.json({ limit: '5mb' }));
 
@@ -137,6 +142,28 @@ export function createApp(options: CreateAppOptions = {}): Express {
       dwgRenderWorker
     )
   );
+
+  // Optional single-port SPA hosting (enabled in production npm start & Windows desktop .exe)
+  const resolvedFrontendDist =
+    options.frontendDistDir ??
+    (process.env.KONE_SERVE_FRONTEND === 'true'
+      ? path.resolve(__dirname, '../../frontend/dist')
+      : undefined);
+  if (resolvedFrontendDist && fs.existsSync(resolvedFrontendDist)) {
+    const indexHtml = path.join(resolvedFrontendDist, 'index.html');
+    app.use(express.static(resolvedFrontendDist));
+    app.get('*', (req, res, next) => {
+      if (req.path.startsWith('/api/')) {
+        next();
+        return;
+      }
+      if (!fs.existsSync(indexHtml)) {
+        next();
+        return;
+      }
+      res.sendFile(indexHtml);
+    });
+  }
 
   // Error handling middleware
   app.use(errorHandler);

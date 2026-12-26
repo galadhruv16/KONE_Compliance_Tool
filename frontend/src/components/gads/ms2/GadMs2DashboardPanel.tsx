@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { downloadGadChecklist, getGadThumbnailUrl } from '../../../services/gadApi.js';
 import type { DwgCadSignalsPayload } from '../../../types/dwg.js';
 import type {
@@ -108,16 +108,38 @@ export const GadMs2DashboardPanel: React.FC<GadMs2DashboardPanelProps> = ({
 
   const floorDiffMatrices = results.floorDiffMatrices;
 
+  const prevProjectIdRef = useRef<string>(project.projectId);
   useEffect(() => {
-    setDraftDecisions({});
-    setDraftComments({});
-    setSignOffError(null);
-    setExportError(null);
-    setProofViewer(null);
-    setEmailModalOptions(null);
-    setExpandedFindingGroups({});
-    setExpandedRevCloudSheets({});
-  }, [project.projectId, results.version]);
+    const projectChanged = prevProjectIdRef.current !== project.projectId;
+    prevProjectIdRef.current = project.projectId;
+    if (projectChanged) {
+      setDraftDecisions({});
+      setDraftComments({});
+      setSignOffError(null);
+      setExportError(null);
+      setProofViewer(null);
+      setEmailModalOptions(null);
+      setExpandedFindingGroups({});
+      setExpandedRevCloudSheets({});
+      return;
+    }
+    // Preserve unsaved draft decisions/comments for other findings when one finding is saved.
+    const validIds = new Set(results.findings.map((f) => f.findingId));
+    setDraftDecisions((prev) => {
+      const next: Record<string, GadEngineerSignOff['decision']> = {};
+      for (const [k, v] of Object.entries(prev)) {
+        if (validIds.has(k)) next[k] = v;
+      }
+      return next;
+    });
+    setDraftComments((prev) => {
+      const next: Record<string, string> = {};
+      for (const [k, v] of Object.entries(prev)) {
+        if (validIds.has(k)) next[k] = v;
+      }
+      return next;
+    });
+  }, [project.projectId, results.version, results.findings]);
 
   useEffect(() => {
     setSelectedMatrixElevator((prev) => {
@@ -535,6 +557,9 @@ export const GadMs2DashboardPanel: React.FC<GadMs2DashboardPanelProps> = ({
             cacheVersion={cacheVersion}
             onOpenProofViewer={setProofViewer}
             onVerifyRow={onVerifyTableRow}
+            onSignOffFinding={async (findingId, input) => {
+              await onSignOff(findingId, input.decision, input.comment ?? '');
+            }}
             onOpenEmailModal={(initialOptions) => setEmailModalOptions(initialOptions)}
             getThumbnailUrl={getThumbnailUrl}
             getOverlayUrl={getOverlayUrl}
@@ -1073,6 +1098,7 @@ export const GadMs2DashboardPanel: React.FC<GadMs2DashboardPanelProps> = ({
           project={project}
           actionSummary={actionSummary}
           initialOptions={emailModalOptions}
+          initialElevatorFilter={emailModalOptions.selectedElevatorId}
           onClose={() => setEmailModalOptions(null)}
         />
       )}

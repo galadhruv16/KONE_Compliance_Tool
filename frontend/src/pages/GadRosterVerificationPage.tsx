@@ -510,23 +510,29 @@ export const GadRosterVerificationPage: React.FC<GadRosterVerificationPageProps>
                                 value={dec === 'MANUAL_LINK' ? draft.linkedScannedName : ''}
                                 onChange={(e) => {
                                   const val = e.target.value;
-                                  if (!val) return;
                                   setDrafts((prev) => {
+                                    const prevLinked = prev[item.itemId]?.linkedScannedName ?? '';
                                     const next: Record<string, LocalRowDraft> = {
                                       ...prev,
                                       [item.itemId]: {
-                                        decision: 'MANUAL_LINK',
+                                        decision: val ? 'MANUAL_LINK' : 'KEEP_DECLARED',
                                         customName: prev[item.itemId]?.customName ?? '',
                                         linkedScannedName: val,
                                         editingCustom: false,
                                       },
                                     };
                                     for (const other of verification.items) {
-                                      if (
-                                        other.matchStatus === 'EXTRA_IN_GSHEET' &&
-                                        other.suggestedCanonicalId?.toUpperCase() ===
-                                          val.toUpperCase()
-                                      ) {
+                                      if (other.matchStatus !== 'EXTRA_IN_GSHEET') continue;
+                                      const otherId = other.suggestedCanonicalId?.toUpperCase() ?? '';
+                                      if (prevLinked && otherId === prevLinked.toUpperCase() && (!val || otherId !== val.toUpperCase())) {
+                                        next[other.itemId] = {
+                                          decision: 'APPROVED_SCANNED',
+                                          customName: prev[other.itemId]?.customName ?? other.suggestedCanonicalId ?? '',
+                                          linkedScannedName: prev[other.itemId]?.linkedScannedName ?? '',
+                                          editingCustom: false,
+                                        };
+                                      }
+                                      if (val && otherId === val.toUpperCase()) {
                                         next[other.itemId] = {
                                           decision: 'EXCLUDED',
                                           customName:

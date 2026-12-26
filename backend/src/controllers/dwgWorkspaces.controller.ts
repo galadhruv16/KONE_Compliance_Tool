@@ -155,6 +155,19 @@ async function cleanupMulterFiles(files: Express.Multer.File[]): Promise<void> {
   );
 }
 
+const MAX_TOTAL_UPLOAD_BYTES = 2 * 1024 * 1024 * 1024; // 2 GB total request ceiling
+
+function parseRelativePathsBody(raw: unknown): string[] {
+  if (typeof raw !== 'string' || !raw.trim()) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.map((v) => (typeof v === 'string' ? v.replace(/\\/g, '/').replace(/^\/+/, '') : ''));
+  } catch {
+    return [];
+  }
+}
+
 export function createDwgWorkspacesController(
   store: DwgWorkspaceStore,
   ingestWorker: DwgIngestWorker,
@@ -302,18 +315,37 @@ export function createDwgWorkspacesController(
           return;
         }
 
+        const totalBytes = allTempFiles.reduce((sum, f) => sum + (f.size || 0), 0);
+        if (totalBytes > MAX_TOTAL_UPLOAD_BYTES) {
+          await cleanupOnce();
+          res.status(413).json({
+            success: false,
+            error: {
+              code: 'UPLOAD_TOTAL_SIZE_EXCEEDED',
+              message: 'Total CAD upload exceeds the 2 GB per-request limit.',
+              correlationId: req.correlationId,
+            },
+          });
+          return;
+        }
+
+        const slRelPaths = parseRelativePathsBody(req.body?.slRelativePaths);
+        const approvedRelPaths = parseRelativePathsBody(req.body?.approvedRelativePaths);
         const slotEntries = (
           [
-            ['slDwg', slFiles],
-            ['approvedDwg', approvedFiles],
+            ['slDwg', slFiles, slRelPaths],
+            ['approvedDwg', approvedFiles, approvedRelPaths],
           ] as const
         ).filter(([, files]) => files.length > 0);
         const uploadedSlots: DwgSlot[] = slotEntries.map(([slot]) => slot);
         const latestProject = await store.uploadSlotBundles(
           req.params.projectId,
-          slotEntries.map(([slot, files]) => ({
+          slotEntries.map(([slot, files, relPaths]) => ({
             slot,
-            uploadedFiles: files.map((f) => ({ tempPath: f.path, originalName: f.originalname })),
+            uploadedFiles: files.map((f, idx) => ({
+              tempPath: f.path,
+              originalName: relPaths[idx] || f.originalname,
+            })),
             uploadKind: files.some((f) => f.originalname.toLowerCase().endsWith('.zip'))
               ? 'ZIP'
               : 'MULTI_FILE',
@@ -917,7 +949,11 @@ export function createDwgWorkspacesController(
           return;
         }
 
-        const xlsxBuffer = await buildGadChecklistWorkbookBuffer(adaptedWorkspace, results);
+        const xlsxBuffer = await buildGadChecklistWorkbookBuffer(
+          adaptedWorkspace,
+          results,
+          results.cadSignals
+        );
         res.setHeader(
           'Content-Type',
           'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'

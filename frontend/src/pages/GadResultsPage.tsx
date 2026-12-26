@@ -71,7 +71,12 @@ export const GadResultsPage: React.FC<GadResultsPageProps> = ({
       <div style={styles.topActionBar}>
         <button
           type="button"
-          style={styles.secondaryBtn}
+          disabled={isComparing}
+          style={{
+            ...styles.secondaryBtn,
+            opacity: isComparing ? 0.55 : 1,
+            cursor: isComparing ? 'not-allowed' : 'pointer',
+          }}
           onClick={() => onNavigateStep('mapping')}
         >
           ← Review Mapping
@@ -80,7 +85,12 @@ export const GadResultsPage: React.FC<GadResultsPageProps> = ({
           {extraction && (
             <button
               type="button"
-              style={styles.secondaryBtn}
+              disabled={isComparing}
+              style={{
+                ...styles.secondaryBtn,
+                opacity: isComparing ? 0.55 : 1,
+                cursor: isComparing ? 'not-allowed' : 'pointer',
+              }}
               onClick={() => setShowTelemetry((prev) => !prev)}
             >
               {showTelemetry ? 'Hide Extraction Telemetry' : 'View Extraction Telemetry'}

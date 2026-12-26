@@ -152,32 +152,46 @@ export function useDwgProjectWorkspace(projectId: string) {
 
   const uploadSlotBundle = async (
     slot: DwgSlot,
-    files: File[]
+    files: File[],
+    relativePaths?: string[]
   ): Promise<DwgProjectWorkspace | null> => {
     if (isAnyActionRunning) return null;
-    const selectedFiles = files.filter(Boolean);
-    if (selectedFiles.length === 0) {
+    const rawSelected = files.filter(Boolean);
+    if (rawSelected.length === 0) {
       setSlotErrors((prev) => ({
         ...prev,
         [slot]: 'Select a .zip archive, a CAD folder, or one or more .dwg/.dxf files.',
       }));
       return null;
     }
-    if (selectedFiles.length > 100) {
+
+    // Automatically filter out non-CAD files (.bak, .dwl, .pdf, Thumbs.db, etc.) so real engineering folders upload cleanly.
+    const selectedFiles: File[] = [];
+    const selectedRelPaths: string[] = [];
+    let ignoredCount = 0;
+    rawSelected.forEach((file, idx) => {
+      if (/\.(dwg|dxf|zip)$/i.test(file.name)) {
+        selectedFiles.push(file);
+        const webkitRel = (file as File & { webkitRelativePath?: string }).webkitRelativePath;
+        selectedRelPaths.push(relativePaths?.[idx] || webkitRel || file.name);
+      } else {
+        ignoredCount += 1;
+      }
+    });
+
+    if (selectedFiles.length === 0) {
       setSlotErrors((prev) => ({
         ...prev,
         [slot]:
-          'Too many files selected for one upload (maximum 100). Use a .zip archive or split the upload into smaller batches.',
+          'No .dwg, .dxf, or .zip files were found in the selection. Choose a CAD folder, .zip archive, or .dwg/.dxf files.',
       }));
       return null;
     }
-    const hasZip = selectedFiles.some((file) => file.name.toLowerCase().endsWith('.zip'));
-    const hasCad = selectedFiles.some((file) => /\.(dwg|dxf)$/i.test(file.name));
-    if (!hasZip && !hasCad) {
+    if (selectedFiles.length > 500) {
       setSlotErrors((prev) => ({
         ...prev,
         [slot]:
-          'No .dwg or .dxf files were selected. Choose a .zip archive, a CAD folder, or one or more .dwg/.dxf files.',
+          `Too many CAD files selected (${selectedFiles.length}; maximum 500 per slot). Archive them into a single .zip file instead.`,
       }));
       return null;
     }
@@ -186,7 +200,13 @@ export function useDwgProjectWorkspace(projectId: string) {
     const uploadStartedAt = Date.now();
     setUploadingSlot(slot);
     setUploadPercent(0);
-    setSlotErrors((prev) => ({ ...prev, [slot]: null }));
+    setSlotErrors((prev) => ({
+      ...prev,
+      [slot]:
+        ignoredCount > 0
+          ? `Uploading ${selectedFiles.length} CAD/ZIP file(s); automatically skipped ${ignoredCount} non-drawing file(s).`
+          : null,
+    }));
     setActionError(null);
     setAnalyzeError(null);
 
@@ -197,9 +217,11 @@ export function useDwgProjectWorkspace(projectId: string) {
         selectedFiles,
         (pct) => {
           if (isCurrent(targetId)) setUploadPercent(pct);
-        }
+        },
+        selectedRelPaths
       );
       if (!isCurrent(targetId)) return null;
+      setSlotErrors((prev) => ({ ...prev, [slot]: null }));
       setProject(updated);
       setMapping(null);
       setExtraction(null);

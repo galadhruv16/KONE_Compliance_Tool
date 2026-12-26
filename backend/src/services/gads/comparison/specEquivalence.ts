@@ -93,13 +93,15 @@ const STRUCTURAL_MM_DIMENSION_KEYS = new Set<string>([
   'cop_ext_width_mm',
   'cop_lower_plate_width_mm',
   'cop_ext_display_width_mm',
-]);
-
-const LENGTH_CONVERSION_KEYS = new Set<string>([
-  ...STRUCTURAL_MM_DIMENSION_KEYS,
   'travel',
   'b_sheet_travel',
   'travel_height',
+]);
+
+const TRAVEL_KEYS = new Set<string>(['travel', 'b_sheet_travel', 'travel_height']);
+
+const LENGTH_CONVERSION_KEYS = new Set<string>([
+  ...STRUCTURAL_MM_DIMENSION_KEYS,
 ]);
 
 const PURE_UNIT_CODES = new Set<string>([
@@ -147,6 +149,7 @@ const COP_WIDTH_MM_RE = /^cop_.*_width_mm$/;
 function getBareMmBounds(canonKey: string): [number, number] {
   if (COP_WIDTH_MM_RE.test(canonKey)) return [50, 1000];
   if (canonKey === 'b_sheet_shaft_height') return [3000, 650000];
+  if (TRAVEL_KEYS.has(canonKey)) return [1500, 650000];
   return [400, 15000];
 }
 
@@ -164,8 +167,15 @@ export function areUnitsCompatible(
     if (UNITLESS_SPEC_KEYS.has(canonKey)) return true;
     if (STRUCTURAL_MM_DIMENSION_KEYS.has(canonKey)) {
       const unitPresent = nu1 ?? nu2;
+      if (unitPresent === 'm' && TRAVEL_KEYS.has(canonKey)) {
+        if (bareNumericVal === undefined || bareNumericVal === null) return true;
+        return bareNumericVal > 0 && bareNumericVal < 500;
+      }
       if (unitPresent !== 'mm') return false;
       if (bareNumericVal === undefined || bareNumericVal === null) return true;
+      if (TRAVEL_KEYS.has(canonKey) && bareNumericVal > 0 && bareNumericVal < 500) {
+        return true;
+      }
       const [minMm, maxMm] = getBareMmBounds(canonKey);
       return Number.isInteger(bareNumericVal) && bareNumericVal >= minMm && bareNumericVal <= maxMm;
     }
@@ -241,15 +251,29 @@ export function areSpecValuesEquivalent(
     if (!areUnitsCompatible(slParam.unit, appParam.unit, canonKey, bareVal)) {
       return false;
     }
-    const c1 = toCanonicalMetricValue(slParam.numericValue, slParam.unit, canonKey);
-    const c2 = toCanonicalMetricValue(appParam.numericValue, appParam.unit, canonKey);
     const nu1 = normalizeUnitString(slParam.unit);
     const nu2 = normalizeUnitString(appParam.unit);
+    // For bare travel numbers < 500 compared against mm values >= 1500, treat bare number as meters.
+    let effSlUnit = slParam.unit;
+    let effAppUnit = appParam.unit;
+    if (TRAVEL_KEYS.has(canonKey)) {
+      if (!nu1 && nu2 === 'mm' && slParam.numericValue > 0 && slParam.numericValue < 500 && appParam.numericValue >= 1500) {
+        effSlUnit = 'm';
+      } else if (!nu2 && nu1 === 'mm' && appParam.numericValue > 0 && appParam.numericValue < 500 && slParam.numericValue >= 1500) {
+        effAppUnit = 'm';
+      } else if (!nu1 && nu2 === 'm' && slParam.numericValue > 0 && slParam.numericValue < 500) {
+        effSlUnit = 'm';
+      } else if (!nu2 && nu1 === 'm' && appParam.numericValue > 0 && appParam.numericValue < 500) {
+        effAppUnit = 'm';
+      }
+    }
+    const c1 = toCanonicalMetricValue(slParam.numericValue, effSlUnit, canonKey);
+    const c2 = toCanonicalMetricValue(appParam.numericValue, effAppUnit, canonKey);
     const tol =
       nu1 === 'm/min' || nu2 === 'm/min'
         ? 0.005
-        : nu1 === 'm' || nu2 === 'm'
-          ? 1e-3
+        : nu1 === 'm' || nu2 === 'm' || effSlUnit === 'm' || effAppUnit === 'm'
+          ? 1
           : 1e-6;
     return Math.abs(c1.value - c2.value) <= tol;
   }

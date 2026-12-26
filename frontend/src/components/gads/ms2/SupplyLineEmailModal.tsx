@@ -10,6 +10,7 @@ export interface SupplyLineEmailModalProps {
   project: GadMs2ProjectLike;
   actionSummary: GadProjectActionSummary;
   initialOptions?: Partial<ActionSummaryFilterOptions>;
+  initialElevatorFilter?: string;
   onClose: () => void;
 }
 
@@ -66,10 +67,14 @@ export const SupplyLineEmailModal: React.FC<SupplyLineEmailModalProps> = ({
   project,
   actionSummary,
   initialOptions,
+  initialElevatorFilter,
   onClose,
 }) => {
+  const hasScopedElevator = Boolean(
+    initialElevatorFilter && initialElevatorFilter !== 'ALL'
+  );
   const [includeMissing, setIncludeMissing] = useState<boolean>(
-    initialOptions?.includeMissing ?? true
+    initialOptions?.includeMissing ?? false
   );
   const [includeVerification, setIncludeVerification] = useState<boolean>(
     initialOptions?.includeVerification ?? false
@@ -80,6 +85,12 @@ export const SupplyLineEmailModal: React.FC<SupplyLineEmailModalProps> = ({
   const [groupIdenticalLifts, setGroupIdenticalLifts] = useState<boolean>(
     initialOptions?.groupIdenticalLifts ?? true
   );
+  const [includeSheetRefs, setIncludeSheetRefs] = useState<boolean>(
+    initialOptions?.includeSheetRefs ?? false
+  );
+  const [selectedElevatorOnly, setSelectedElevatorOnly] = useState<boolean>(
+    hasScopedElevator
+  );
 
   const options: ActionSummaryFilterOptions = useMemo(
     () => ({
@@ -87,8 +98,20 @@ export const SupplyLineEmailModal: React.FC<SupplyLineEmailModalProps> = ({
       includeVerification,
       includeLocalNotes,
       groupIdenticalLifts,
+      includeSheetRefs,
+      selectedElevatorId:
+        hasScopedElevator && selectedElevatorOnly ? initialElevatorFilter : 'ALL',
     }),
-    [includeMissing, includeVerification, includeLocalNotes, groupIdenticalLifts]
+    [
+      includeMissing,
+      includeVerification,
+      includeLocalNotes,
+      groupIdenticalLifts,
+      includeSheetRefs,
+      hasScopedElevator,
+      selectedElevatorOnly,
+      initialElevatorFilter,
+    ]
   );
 
   const generatedDraft = useMemo(
@@ -235,6 +258,37 @@ export const SupplyLineEmailModal: React.FC<SupplyLineEmailModalProps> = ({
     }
   };
 
+  const handleDownloadEml = () => {
+    const safeSubject = subject.replace(/[\r\n]+/g, ' ').trim();
+    const crlfBody = body.replace(/\r?\n/g, '\r\n');
+    const eml = [
+      'X-Unsent: 1',
+      `Subject: ${safeSubject}`,
+      'MIME-Version: 1.0',
+      'Content-Type: text/plain; charset=UTF-8',
+      'Content-Transfer-Encoding: 8bit',
+      '',
+      crlfBody,
+      '',
+    ].join('\r\n');
+    const blob = new Blob([eml], { type: 'message/rfc822;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${toProjectSlug(project.projectName)}-supply-line-changes.eml`;
+    document.body.appendChild(a);
+    try {
+      a.click();
+    } finally {
+      if (a.parentNode) {
+        a.parentNode.removeChild(a);
+      }
+      window.setTimeout(() => {
+        URL.revokeObjectURL(url);
+      }, 1000);
+    }
+  };
+
   return (
     <div
       style={styles.backdrop}
@@ -298,6 +352,26 @@ export const SupplyLineEmailModal: React.FC<SupplyLineEmailModalProps> = ({
             />
             <span>Group identical lifts</span>
           </label>
+
+          <label style={styles.toggleLabel}>
+            <input
+              type="checkbox"
+              checked={includeSheetRefs}
+              onChange={(e) => setIncludeSheetRefs(e.target.checked)}
+            />
+            <span>Include sheet/page refs</span>
+          </label>
+
+          {hasScopedElevator && (
+            <label style={styles.toggleLabel}>
+              <input
+                type="checkbox"
+                checked={selectedElevatorOnly}
+                onChange={(e) => setSelectedElevatorOnly(e.target.checked)}
+              />
+              <span>Selected lift only ({initialElevatorFilter})</span>
+            </label>
+          )}
         </div>
 
         {hasManualEdits && (
@@ -385,6 +459,9 @@ export const SupplyLineEmailModal: React.FC<SupplyLineEmailModalProps> = ({
             </button>
             <button type="button" onClick={handleDownloadTxt} style={styles.secondaryBtn}>
               Download .txt
+            </button>
+            <button type="button" onClick={handleDownloadEml} style={styles.secondaryBtn}>
+              Download .eml (Outlook)
             </button>
           </div>
           <button type="button" onClick={onClose} style={styles.closeFooterBtn}>

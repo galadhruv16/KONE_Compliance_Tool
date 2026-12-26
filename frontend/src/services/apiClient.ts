@@ -1,5 +1,6 @@
 export const API_BASE_URL = (
-  import.meta.env.VITE_API_BASE_URL || 'http://localhost:5050/api/v1'
+  import.meta.env.VITE_API_BASE_URL ||
+  (import.meta.env.PROD ? '/api/v1' : 'http://localhost:5050/api/v1')
 ).replace(/\/+$/, '');
 
 export async function parseApiJson<T>(response: Response): Promise<T> {

@@ -90,7 +90,6 @@ export const DwgWizardLayout: React.FC<DwgWizardLayoutProps> = ({
   const isMapped = Boolean(
     hasLockedMapping ||
       project.mappingSummary?.locked ||
-      project.stage === 'MAPPED' ||
       project.stage === 'EXTRACTED' ||
       project.stage === 'COMPARED'
   );

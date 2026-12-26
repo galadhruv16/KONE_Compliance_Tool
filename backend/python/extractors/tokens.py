@@ -89,10 +89,11 @@ def parse_numeric_and_unit(raw: str) -> Tuple[Optional[float], Optional[str]]:
     if not raw:
         return (None, None)
     cleaned = raw.strip().replace(",", "")
+    cleaned = re.sub(r"^(?:approx\.?|min\.?|max\.?|~|≈)\s*", "", cleaned, flags=re.IGNORECASE)
     cleaned = re.sub(r"^B(?=\d+\s*°)", "8", cleaned)
-    cleaned = re.sub(r"(?<=\d)O(?=\s*(?:°|mm|kg|kW|A|rpm|Hz)\b)", "0", cleaned)
+    cleaned = re.sub(r"(?<=\d)O(?=\s*(?:°|mm|m/min|m/s|m|kg|kW|A|rpm|Hz)\b)", "0", cleaned)
     m = re.match(
-        r"^([+-]?\d+(?:\.\d+)?)\s*(°|deg|mm|m/s2|m/s²|m/s|m2|m²|kg|kW|kA|KA|kN|rpm|Hz|V|A|%)?",
+        r"^([+-]?\d+(?:\.\d+)?)\s*(°|deg|mm|m/min|m/s2|m/s²|m/s|m2|m²|kg|kW|kA|KA|kN|rpm|Hz|V|A|%|m(?![A-Za-z/]))?",
         cleaned,
         re.IGNORECASE,
     )
@@ -104,7 +105,7 @@ def parse_numeric_and_unit(raw: str) -> Tuple[Optional[float], Optional[str]]:
         return (None, None)
     unit = m.group(2)
     if unit:
-        unit = unit.lower() if unit.lower() in {"mm", "kg", "rpm"} else unit
+        unit = unit.lower() if unit.lower() in {"mm", "m", "m/min", "kg", "rpm"} else unit
     return (val, unit)
 
 

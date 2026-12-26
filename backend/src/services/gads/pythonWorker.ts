@@ -1,11 +1,68 @@
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { logger } from '../../logging/logger.js';
 
 const PROGRESS_PREFIX = '__PROGRESS__';
-const MAX_STDOUT_BYTES = 25 * 1024 * 1024;
+const MAX_STDOUT_BYTES = 100 * 1024 * 1024;
 const MAX_STDERR_TAIL_CHARS = 4096;
+
+const parsedMaxWorkers = process.env.GAD_MAX_CONCURRENT_WORKERS
+  ? parseInt(process.env.GAD_MAX_CONCURRENT_WORKERS, 10)
+  : 2;
+const MAX_CONCURRENT_WORKERS =
+  Number.isFinite(parsedMaxWorkers) && parsedMaxWorkers >= 1 ? parsedMaxWorkers : 2;
+
+let activeWorkerCount = 0;
+const workerWaitQueue: Array<() => void> = [];
+const activeChildPids = new Set<number>();
+
+async function acquireWorkerSlot(): Promise<() => void> {
+  if (activeWorkerCount < MAX_CONCURRENT_WORKERS) {
+    activeWorkerCount += 1;
+  } else {
+    await new Promise<void>((resolve) => {
+      workerWaitQueue.push(resolve);
+    });
+    activeWorkerCount += 1;
+  }
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    activeWorkerCount = Math.max(0, activeWorkerCount - 1);
+    const next = workerWaitQueue.shift();
+    if (next) next();
+  };
+}
+
+function killProcessTree(pid: number): void {
+  if (!Number.isInteger(pid) || pid <= 0) return;
+  if (process.platform === 'win32') {
+    try {
+      spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], {
+        windowsHide: true,
+        stdio: 'ignore',
+        timeout: 5000,
+      });
+    } catch {
+      // Best-effort cleanup
+    }
+    return;
+  }
+  try {
+    process.kill(pid, 'SIGKILL');
+  } catch {
+    // Ignore if already exited
+  }
+}
+
+export function terminateAllActiveWorkers(): void {
+  for (const pid of Array.from(activeChildPids)) {
+    killProcessTree(pid);
+    activeChildPids.delete(pid);
+  }
+}
 
 export interface PythonWorkerProgressEvent {
   phase: string;
@@ -105,13 +162,18 @@ export async function runPythonWorkerJson<T extends { ok: boolean; code?: string
   }
 
   const scriptName = path.basename(scriptPath);
-
-  const stdout = await new Promise<string>((resolve, reject) => {
-    const child = spawn(pythonExe, [scriptPath, ...args], {
-      windowsHide: true,
-      env: { ...process.env, PYTHONUNBUFFERED: '1' },
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
+  const releaseSlot = await acquireWorkerSlot();
+  let stdout: string;
+  try {
+    stdout = await new Promise<string>((resolve, reject) => {
+      const child = spawn(pythonExe, [scriptPath, ...args], {
+        windowsHide: true,
+        env: { ...process.env, PYTHONUNBUFFERED: '1' },
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      if (child.pid) {
+        activeChildPids.add(child.pid);
+      }
 
     const stdoutChunks: Buffer[] = [];
     let stdoutBytes = 0;
@@ -139,6 +201,10 @@ export async function runPythonWorkerJson<T extends { ok: boolean; code?: string
     };
 
     const terminateChild = () => {
+      if (process.platform === 'win32' && child.pid) {
+        killProcessTree(child.pid);
+        return;
+      }
       try {
         child.kill('SIGTERM');
       } catch {
@@ -257,6 +323,9 @@ export async function runPythonWorkerJson<T extends { ok: boolean; code?: string
     });
 
     child.on('close', (code, signal) => {
+      if (child.pid) {
+        activeChildPids.delete(child.pid);
+      }
       if (stderrLineBuffer) {
         processStderrLine(stderrLineBuffer);
         stderrLineBuffer = '';
@@ -267,7 +336,7 @@ export async function runPythonWorkerJson<T extends { ok: boolean; code?: string
         fail(
           new PythonWorkerError(
             'PDF_WORKER_OUTPUT_TOO_LARGE',
-            `Local Python worker (${scriptName}) output exceeded 25 MB limit.`,
+            `Local Python worker (${scriptName}) output exceeded 100 MB limit.`,
             500
           )
         );
@@ -336,6 +405,9 @@ export async function runPythonWorkerJson<T extends { ok: boolean; code?: string
       resolve(Buffer.concat(stdoutChunks).toString('utf8'));
     });
   });
+  } finally {
+    releaseSlot();
+  }
 
   let parsed: unknown;
   try {

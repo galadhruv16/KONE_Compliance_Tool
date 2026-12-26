@@ -83,7 +83,9 @@ reports/
 *.ppt
 *.zip
 
-# Local scratch / verification reports
+# Local scratch / verification reports & desktop release artifacts
 Dwg_implementation_report.MD
 VERIFICATION_REPORT.md
 FULL_GAD_REVIEW_IMPLEMENTATION_REPORT.md
+release/
+*.exe

@@ -35,7 +35,8 @@ From the root landing selector (`/` — *"What do you want to do?"*), active eng
    - Dynamic 4x OCR `"DESCRIPTION OF ITEMS"` tables (`item_<num>_<slug>`), geometric `COP Position` (`Center` / `Left` / `Right`), border-stripped OpenCV H×V dynamic 4-field `FloorChartMatrix` schedules (`Floor NO`, `Floor Mark`, `Opening Side A/C`, `Interfloor Height`, `travelSumMm`, outlier re-crop), and native Adobe PDF markup extraction (`FreeText`, `Ink`, `Highlight`, `StrikeOut`, etc.).
 6. **View-Ranked Comparison, Per-Elevator Action Summary, Inline Verification & MS2 Export (`actionSummaryBuilder.ts`, `comparisonEngine.service.ts`, `checklistExport.service.ts`):**
    - Hydrates `"Similar To"` fleets with 1–2 lift specificity precedence, collects `G_SHEET_CORE` specs from any `SPEC_TABLE` page (`hasGCoreSpecTable`), supports cross-layout `M`/`S`/`L` pairs via `CAR_INTERIOR_ITEMS`/`COP_PANEL_VIEW` (`isMslSheetPair`), ranks structural dimensions by `sourceView` first and `sheetCategory` second across Tiers 1–5 (forcing `NEEDS_VERIFICATION` on unclassified Tier 4 `UNKNOWN_NEEDS_REVIEW` dims per `DEC-011`), disables scanned ink/redline hunting by default (`redlines: null` while preserving native digital PDF annotations and unmatched sheet coverage alerts), classifies findings strictly into `SUPPLY_LINE_IMPACT` (blocks MS2), `LOCAL_CONSTRUCTION_ONLY`, or `REQUIRES_ENGINEERING_REVIEW`, and builds a 100% offline deterministic `actionSummary` per elevator + project-wide alerts.
-   - Frontend Stage 4 dashboard opens by default on **Action Summary** (`ActionSummaryView.tsx`, defaulting to SL Changes + Missing Values with count-badged toggles for Needs Verification, Local Construction Notes, and `"Group identical lifts"`, collapsed clean-lift strip, inline `View Proof`, inline `Verify / Edit`, and `<SupplyLineEmailModal />` with editable Subject/Body, 1-click Copy, and `.txt` export), while keeping **Elevator Parameter & Dimension Table** (`ElevatorComparisonTableView.tsx`), **Floor-Chart Diff Matrix**, optional `Native PDF Annotations`, and `Coverage & Sheet Alerts` tabs one click away. Supports 1-click **100%–500% 2600px Hi-Res Proof Viewer** (`?variant=hires`), inline OCR correction (`PATCH /api/v1/gads/projects/:id/table-rows/:rowId/verify` with multi-lift finding split safety), and **6-sheet Excel (`.xlsx`)** / **CSV** exports (`Action Summary` + `Elevator Dimension Matrix` included; 4-sheet compatibility preserved on legacy fixtures).
+   - Frontend Stage 4 dashboard opens by default on **Action Summary** (`ActionSummaryView.tsx`, defaulting to SL Changes + Missing Values with count-badged toggles for compact collapsible **Drawing Alerts**, Local Construction Notes, and `"Group identical lifts"` enabled by default, collapsed clean-lift strip, inline `View Proof`, inline `Verify / Edit`, and `<SupplyLineEmailModal />` with direct imperative lines `Change <ShortLabel> from <SL> to <Approved>`, optional `"Include sheet/page refs"` and `"Selected lift only"` toggles, 1-click Copy, `.txt`, and Outlook `.eml` draft download), while keeping **Elevator Parameter & Dimension Table** (`ElevatorComparisonTableView.tsx`), **Floor-Chart Diff Matrix**, optional `Native PDF Annotations`, and `Coverage & Sheet Alerts` tabs one click away. Under **Policy A (`DEC-022`)**, clean matches from fallbacks/re-crops resolve straight to `MATCH` (keeping provenance), genuine mismatches classify straight to `SUPPLY_LINE_IMPACT` / `LOCAL_CONSTRUCTION_ONLY`, and only incompatible units, genuine same-tier conflicting values, unparseable `floors_stops`, unmatched sheets, and unreadable/failed drawings stay under **Drawing Alerts**. Supports 1-click **100%–500% 2600px Hi-Res Proof Viewer** (`?variant=hires`), inline OCR correction (`PATCH /api/v1/gads/projects/:id/table-rows/:rowId/verify` with multi-lift finding split safety), and formula-sanitized **6-sheet Excel (`.xlsx`)** / **CSV** exports (`Action Summary` + `Elevator Dimension Matrix` + optional DWG `CAD Signals` sheet, and Floor-Chart diff matrix in CSV).
+7. **Multi-Folder CAD Uploads & Multi-Tower Scaling (`/dwg-gads`):** Recursive folder drag-and-drop (`webkitGetAsEntry()`), automatic non-CAD file filtering, folder badges (`relativePaths`), `500` CAD files/slot (`2 GB` request ceiling), chunked ODA conversion (`ODA_BATCH_SIZE = 20`), folder-scoped duplicate detection/sorting, and cross-tower isolation in both roster reconciliation and mapping proposal.
 
 ---
 
@@ -142,14 +143,13 @@ GAD_EXTRACTION_TIMEOUT_CEILING_MS=1800000
 Run all commands from the repository root (`KONE_Compliance_Tool/`):
 
 ```bash
-# 1. One-command setup, build & start (recommended)
+# 1. One-command setup, build & single-port production start (recommended)
 # Creates backend/.env, installs npm deps, provisions backend/python/.venv,
-# compiles backend (tsc) + frontend (Vite), and starts both servers:
-#   - Backend API: http://localhost:5050
-#   - Frontend UI: http://localhost:3030
+# compiles backend (tsc) + frontend (Vite), and serves API + UI on one port:
+#   - App & API: http://127.0.0.1:5050
 npm start
 
-# 2. Hot-reload development mode (tsx watch backend + Vite dev frontend)
+# 2. Hot-reload development mode (tsx watch backend :5050 + Vite dev frontend :3030)
 npm run dev
 
 # 3. Provision environment, npm packages, and Python .venv without starting servers
@@ -163,7 +163,38 @@ npm test
 
 # 6. Run offline accuracy benchmarking against an optional local eval corpus directory
 npm run eval:corpus
+
+# 7. Package standalone offline Windows desktop installer (release/KONE_Compliance_Tool_Setup.exe)
+npm run package:exe
+# Optional flags: --dry-run, --skip-build, --skip-iexpress, --skip-python
 ```
+
+---
+
+## Windows Desktop `.exe` Packaging & IT Admin Allowlist Guide
+
+For teams without a shared server or VM (`DEC-022`), build a self-contained offline installer on a Windows build machine and distribute it to individual laptops:
+
+```bash
+# Check prerequisites without copying files
+node scripts/build-windows-exe.mjs --dry-run
+
+# Build release/KONE_Compliance_Tool_Setup.exe (bundles Node, Python, PP-OCRv5 models, backend & UI)
+npm run package:exe
+```
+
+### Runtime Layout on Each User Laptop
+- **Application install folder:** `%LOCALAPPDATA%\KONE_Compliance_Tool\` (user-writable — **no admin rights required** once allowlisted)
+- **User workspace data folder:** `%LOCALAPPDATA%\KONE_Compliance_Tool_Data\` (`workspaces/` and `dwg_workspaces/`, kept separate from binaries)
+- **Local network binding:** `http://127.0.0.1:5050` (auto-picks the first free port in `5050..5099`; **strictly loopback-only, zero outbound network calls**, `OFFLINE_STRICT=true`)
+
+### Binaries / Paths for IT Admin Allowlisting
+Submit these items to IT security / endpoint control (AppLocker, Defender Application Control, etc.):
+1. **Installer:** `KONE_Compliance_Tool_Setup.exe` (built using Windows built-in `iexpress.exe`)
+2. **Launcher script:** `%LOCALAPPDATA%\KONE_Compliance_Tool\Start_KONE_Compliance_Tool.cmd`
+3. **Bundled Node runtime:** `%LOCALAPPDATA%\KONE_Compliance_Tool\runtime\node.exe`
+4. **Bundled Python OCR runtime:** `%LOCALAPPDATA%\KONE_Compliance_Tool\runtime\python\python.exe` (includes offline `PyMuPDF`, `OpenCV`, `ezdxf`, `RapidOCR`, and cached English PP-OCRv5 ONNX models)
+5. **Optional (only for `.dwg` mode; `.dxf` & `.pdf` work without it):** Locally installed `ODAFileConverter.exe` (e.g., `C:\Program Files\ODA\ODAFileConverter 27.11.0\ODAFileConverter.exe`, or placed in `%LOCALAPPDATA%\KONE_Compliance_Tool\runtime\oda\ODAFileConverter.exe`)
 
 ---
 
@@ -212,7 +243,8 @@ npm run eval:corpus
 
 ## Verification Status
 
-- **`npm run build`:** Backend TypeScript (`tsc`) and Frontend (`tsc -b && vite build`, `87` modules) pass cleanly.
-- **`npm test`:** **`199 / 199` tests passing across `29 / 29` suites** in `24` test files (`fail 0`, `cancelled 0`, `skipped 0`, `todo 0`), covering **GAD comparison and shared health checks only** (`15` `gad*.test.ts`, `8` `dwg*.test.ts`, `1` `health.test.ts` — legacy Branch A test files were removed).
+- **`npm run build`:** Backend TypeScript (`tsc`) and Frontend (`tsc -b && vite build`, `87` modules, `dist/assets/index-rwk5mGFw.js 527.90 kB | gzip: 139.93 kB`) pass cleanly.
+- **`npm test`:** **`232 / 232` tests passing across `31 / 31` suites** in `26` test files (`fail 0`, `cancelled 0`, `skipped 0`, `todo 0`), covering **GAD comparison and shared health checks only** (`17` `gad*.test.ts`, `8` `dwg*.test.ts`, `1` `health.test.ts` — legacy Branch A test files were removed).
+- **`node scripts/build-windows-exe.mjs --dry-run`:** Passes on Windows (`Node`, base `Python`, and `iexpress.exe` detected; target `release/KONE_Compliance_Tool_Setup.exe`).
 - **`npm run eval:corpus`:** Local corpus evaluation harness (`backend/scripts/evalCorpus.ts`) computes `FMR`, `Discrepancy Recall`, `Missing Rate`, `Verification Burden`, `Sheet Class Accuracy`, and runtime (exits `0` gracefully when no local `eval_corpus/` folder is present).
 - **Development Log:** See [`CHANGELOG.md`](CHANGELOG.md) for the complete chronological change history.

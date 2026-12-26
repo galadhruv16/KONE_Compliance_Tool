@@ -792,8 +792,10 @@ doc.close()
     const rows = res.elevatorTables?.[0]?.rows ?? [];
     const ddRow = rows.find((r) => r.parameterKey === 'car_depth_dd');
     const shRow = rows.find((r) => r.parameterKey === 'shaft_headroom_sh');
+    // Policy A (DEC-022): clean G-sheet fallback keeps fallbackSource='G_SHEET' provenance and
+    // resolves equal values to MATCH without verification noise; genuine same-tier SH conflicts stay VERIFY / REQUIRES_REVIEW.
     assert.strictEqual(ddRow?.fallbackSource, 'G_SHEET');
-    assert.strictEqual(ddRow?.status, 'VERIFY');
+    assert.strictEqual(ddRow?.status, 'MATCH');
     assert.strictEqual(shRow?.status, 'VERIFY');
     assert.strictEqual(res.ms2Verdict, 'REQUIRES_REVIEW');
   });

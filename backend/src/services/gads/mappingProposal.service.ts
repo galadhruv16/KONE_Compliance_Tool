@@ -65,11 +65,30 @@ function normalizeBaseSheetCode(sheetCode: string | null): string {
 
 function shareOrEmptyLifts(a: string[], b: string[]): { compatible: boolean; overlap: string[] } {
   if (a.length === 0 || b.length === 0) {
-    return { compatible: true, overlap: Array.from(new Set([...a, ...b])) };
+    // Never award fake overlap bonuses when one side has no detected elevator IDs.
+    return { compatible: true, overlap: [] };
   }
   const setB = new Set(b);
   const overlap = a.filter((id) => setB.has(id));
   return { compatible: overlap.length > 0, overlap };
+}
+
+function normalizeTowerTag(tag: string): string {
+  return tag.trim().toUpperCase().replace(/[^A-Z0-9]+/g, '');
+}
+
+function evaluateTowerCompatibility(
+  sl: GadPageDiscovery,
+  app: GadPageDiscovery
+): { compatible: boolean; bonus: number } {
+  const slTags = (sl.towerOrGroupTags ?? []).map(normalizeTowerTag).filter(Boolean);
+  const appTags = (app.towerOrGroupTags ?? []).map(normalizeTowerTag).filter(Boolean);
+  if (slTags.length === 0 || appTags.length === 0) {
+    return { compatible: true, bonus: 0 };
+  }
+  const appSet = new Set(appTags);
+  const hasOverlap = slTags.some((t) => appSet.has(t));
+  return hasOverlap ? { compatible: true, bonus: 40 } : { compatible: false, bonus: -200 };
 }
 
 function buildSimilarTargetMap(
@@ -936,6 +955,7 @@ export function proposeProjectMapping(
       }
 
       const liftCheck = shareOrEmptyLifts(sl.elevatorIds, app.elevatorIds);
+      const towerCheck = evaluateTowerCompatibility(sl, app);
       const appRuleLifts = app.similarToRules.flatMap((r) => r.coveredLiftIds);
       const slRuleLifts = sl.similarToRules.flatMap((r) => r.coveredLiftIds);
       const hasSimilarCoverage =
@@ -945,8 +965,11 @@ export function proposeProjectMapping(
       if (!liftCheck.compatible && !hasSimilarCoverage) {
         continue;
       }
+      if (!towerCheck.compatible && liftCheck.overlap.length === 0 && !hasSimilarCoverage) {
+        continue;
+      }
 
-      let score = 50 + subViewCheck.bonusScore; // same sheetCategory + subView affinity
+      let score = 50 + subViewCheck.bonusScore + towerCheck.bonus; // same sheetCategory + subView + tower affinity
       if (
         sl.drawingNumber &&
         app.drawingNumber &&
@@ -1032,6 +1055,9 @@ export function proposeProjectMapping(
       return pair.approvedPageNumbers.some((appPg) => {
         const appSheet = approvedSheets.find((a) => a.pageNumber === appPg);
         if (!appSheet) return false;
+        if (!evaluateTowerCompatibility(sl, appSheet).compatible && sl.elevatorIds.length === 0) {
+          return false;
+        }
         const subViewCheck = evaluateSubViewMatch(
           sl,
           appSheet,
@@ -1045,6 +1071,7 @@ export function proposeProjectMapping(
         ]);
         const isSplitG =
           sl.sheetCategory === 'G_SHEET' &&
+          evaluateTowerCompatibility(sl, appSheet).compatible &&
           shareOrEmptyLifts(sl.contractElevatorIds ?? sl.elevatorIds, appSheet.contractElevatorIds ?? appSheet.elevatorIds)
             .compatible;
         return (
@@ -1081,7 +1108,9 @@ export function proposeProjectMapping(
     if (app.sheetCategory === 'LAYOUT_B_SHEET' && appHasLanding) {
       const appCode = normalizeBaseSheetCode(app.sheetCode);
       const coHostedSl = slSheets.find((sl) => {
+        if (usedSl.has(sl.pageNumber)) return false;
         if (!(sl.subViews ?? []).includes('LANDING_OPENING_VIEW')) return false;
+        if (!evaluateTowerCompatibility(sl, app).compatible) return false;
         const slCode = normalizeBaseSheetCode(sl.sheetCode);
         if (appCode && slCode && appCode === slCode) return true;
         return (

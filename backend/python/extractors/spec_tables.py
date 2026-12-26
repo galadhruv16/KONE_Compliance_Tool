@@ -71,11 +71,22 @@ def _is_valid_g_spec_value(
     return True
 
 
+def _infer_unit_from_label(canon_key: str, raw_label: str, unit: Optional[str]) -> Optional[str]:
+    if unit:
+        return unit
+    low_lbl = raw_label.lower()
+    if canon_key == "travel" and re.search(r"\(\s*m\s*\)|\bin\s+m\b|\bmeters?\b", low_lbl):
+        return "m"
+    if canon_key == "rated_speed" and re.search(r"\(\s*m/min\s*\)|\bm/min\b", low_lbl):
+        return "m/min"
+    return unit
+
+
 def match_spec_canonical_key(label: str) -> Optional[str]:
     low = re.sub(r"\s+", " ", label.strip().lower())
     for key, patterns in SPEC_ROW_RULES:
         if key == "travel":
-            if len(low) > 22 or "point of" in low:
+            if len(low) > 38 or "point of" in low:
                 continue
         for pat in patterns:
             if pat in low:
@@ -521,6 +532,7 @@ def parse_spec_table_from_tokens(
                 if canon_key == "rated_speed":
                     raw_val = re.sub(r"\bm/s[A-Za-z]\b", "m/s", raw_val, flags=re.IGNORECASE)
                 num_val, unit = parse_numeric_and_unit(raw_val)
+                unit = _infer_unit_from_label(canon_key, raw_label, unit)
                 if not _is_valid_g_spec_value(canon_key, raw_label, raw_val, num_val, unit):
                     continue
                 col_valid_tokens.setdefault(col_idx, []).append(
@@ -579,7 +591,11 @@ def parse_spec_table_from_tokens(
             primary_raw, primary_num, primary_unit, _, _, _ = primary_item
             distinct_raws = [it[0] for it in ordered_cands]
 
-            dedupe_key = (canon_key, tuple(scope))
+            dedupe_key = (
+                (canon_key, tuple(scope), col_idx)
+                if not col_elevators[col_idx]
+                else (canon_key, tuple(scope), -1)
+            )
             if dedupe_key in seen_entries:
                 continue
             seen_entries.add(dedupe_key)
@@ -672,18 +688,23 @@ def parse_spec_table_from_tokens(
                     if canon_key == "rated_speed":
                         rec_val = re.sub(r"\bm/s[A-Za-z]\b", "m/s", rec_val, flags=re.IGNORECASE)
                     num_val, unit = parse_numeric_and_unit(rec_val)
+                    unit = _infer_unit_from_label(canon_key, raw_label, unit)
                     if not _is_valid_g_spec_value(
                         canon_key, raw_label, rec_val, num_val, unit
                     ):
                         continue
                     scope = col_elevators[col_idx] or list(default_elevators)
-                    dedupe_key = (canon_key, tuple(scope))
+                    dedupe_key = (
+                        (canon_key, tuple(scope), col_idx)
+                        if not col_elevators[col_idx]
+                        else (canon_key, tuple(scope), -1)
+                    )
                     if dedupe_key in seen_entries:
                         continue
                     seen_entries.add(dedupe_key)
                     rec_score = float(scores[0])
                     is_single_digit = len(re.sub(r"\D", "", rec_val)) <= 1
-                    needs_verify = is_single_digit or rec_score < 0.92 or stripped_any
+                    needs_verify = is_single_digit or rec_score < 0.92
                     extracted.append(
                         {
                             "parameterName": raw_label,

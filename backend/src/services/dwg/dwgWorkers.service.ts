@@ -170,10 +170,12 @@ export class PythonDwgIngestWorker implements DwgIngestWorker {
     input: DwgIngestInput,
     onProgress?: (event: PythonWorkerProgressEvent) => void
   ): Promise<DwgIngestResult> {
+    const fileCount = Math.max(1, input.uploadedFiles.length);
+    const ingestTimeoutMs = Math.min(1_800_000, Math.max(INGEST_TIMEOUT_MS, fileCount * 25_000));
     return withTempJsonConfig('dwg-ingest', input, async (configPath) => {
       const res = await runPythonWorkerJson<
         { ok: boolean; code?: string; message?: string } & Partial<DwgIngestResult>
-      >(this.scriptPath, ['--input', configPath], INGEST_TIMEOUT_MS, onProgress, undefined, {
+      >(this.scriptPath, ['--input', configPath], ingestTimeoutMs, onProgress, 240_000, {
         acceptJsonOnNonZeroExit: true,
       });
 
@@ -302,8 +304,8 @@ export class PythonDwgOverlayWorker implements DwgOverlayWorker {
       input.slDxfPath,
       '--approved-dxf',
       input.approvedDxfPath,
-      ...(input.slLayoutName ? ['--sl-layout', input.slLayoutName] : []),
-      ...(input.approvedLayoutName ? ['--approved-layout', input.approvedLayoutName] : []),
+      ...(input.slLayoutName ? [`--sl-layout=${input.slLayoutName}`] : []),
+      ...(input.approvedLayoutName ? [`--approved-layout=${input.approvedLayoutName}`] : []),
       '--out',
       input.outPngPath,
       '--max-width',
@@ -341,7 +343,7 @@ export class PythonDwgRenderWorker implements DwgRenderWorker {
     const args = [
       '--dxf',
       input.dxfPath,
-      ...(input.layoutName ? ['--layout', input.layoutName] : []),
+      ...(input.layoutName ? [`--layout=${input.layoutName}`] : []),
       '--out',
       input.outPngPath,
       '--max-width',

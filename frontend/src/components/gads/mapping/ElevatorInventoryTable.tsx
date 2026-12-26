@@ -102,11 +102,24 @@ export const ElevatorInventoryTable: React.FC<ElevatorInventoryTableProps> = ({
                       style={styles.selectInput}
                     >
                       <option value="">Independent / Own Sheet</option>
-                      {otherLifts.map((other) => (
-                        <option key={other.elevatorId} value={other.elevatorId}>
-                          Similar to {other.elevatorId}
-                        </option>
-                      ))}
+                      {otherLifts
+                        .filter((other) => {
+                          // Prevent circular Similar-To chains (e.g. L1 -> L2 -> L1).
+                          const seen = new Set<string>([elev.elevatorId]);
+                          let curr: string | null = other.elevatorId;
+                          while (curr) {
+                            if (seen.has(curr)) return false;
+                            seen.add(curr);
+                            const node = elevators.find((e) => e.elevatorId === curr);
+                            curr = node?.similarToElevatorId ?? null;
+                          }
+                          return true;
+                        })
+                        .map((other) => (
+                          <option key={other.elevatorId} value={other.elevatorId}>
+                            Similar to {other.elevatorId}
+                          </option>
+                        ))}
                     </select>
                   </td>
                   <td style={styles.td}>

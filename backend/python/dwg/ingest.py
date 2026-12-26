@@ -28,8 +28,8 @@ from dwg.flattener import (  # noqa: E402
 from dwg.renderer import render_flattened_sheet_png  # noqa: E402
 
 
-MAX_ZIP_ENTRIES = 500
-MAX_UNZIPPED_BYTES = 512 * 1024 * 1024
+MAX_ZIP_ENTRIES = 1000
+MAX_UNZIPPED_BYTES = 1024 * 1024 * 1024  # 1 GB CAD payload ceiling
 IGNORED_EXTENSIONS = {
     ".bak",
     ".dwl",
@@ -125,17 +125,25 @@ def safe_extract_zip(
                 "INVALID_ZIP_ARCHIVE",
                 "Uploaded ZIP archive is corrupt, encrypted, or uses an unsupported compression method.",
             )
-        if len(infos) > MAX_ZIP_ENTRIES:
+        cad_infos = [
+            info
+            for info in infos
+            if not info.is_dir()
+            and not info.filename.endswith(("/", "\\"))
+            and os.path.splitext(info.filename.replace("\\", "/").split("/")[-1])[1].lower()
+            in VALID_CAD_EXTENSIONS
+        ]
+        if len(cad_infos) > MAX_ZIP_ENTRIES:
             raise IngestError(
                 "ZIP_LIMIT_EXCEEDED",
-                f"ZIP archive contains {len(infos)} entries, exceeding the limit of {MAX_ZIP_ENTRIES}.",
+                f"ZIP archive contains {len(cad_infos)} CAD entries, exceeding the limit of {MAX_ZIP_ENTRIES}.",
             )
 
-        declared_bytes = sum(max(0, int(info.file_size or 0)) for info in infos)
+        declared_bytes = sum(max(0, int(info.file_size or 0)) for info in cad_infos)
         if declared_bytes > MAX_UNZIPPED_BYTES:
             raise IngestError(
                 "ZIP_SIZE_EXCEEDED",
-                "ZIP archive exceeds the maximum uncompressed size limit.",
+                "ZIP archive CAD files exceed the maximum uncompressed size limit (1 GB).",
             )
 
         extracted: List[Tuple[Path, str]] = []
@@ -239,35 +247,48 @@ def _entry_filename(entry: Dict[str, Any]) -> str:
     return ""
 
 
+def _entry_parent_dir(entry: Dict[str, Any]) -> str:
+    rel = entry.get("relativePath")
+    if isinstance(rel, str) and rel.strip():
+        norm = rel.replace("\\", "/").strip("/")
+        if "/" in norm:
+            return norm.rsplit("/", 1)[0].lower()
+    return ""
+
+
 def flag_suspected_duplicates(entries: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     # Group sibling layouts originating from the same stored DXF file so they
-    # do not flag each other as duplicates while distinct files still do.
+    # do not flag each other as duplicates, and scope duplicate checks by folder
+    # (relativePath parent dir) so TowerA/G-1.dwg and TowerB/G-1.dwg do not collide.
     seen_file_keys: set = set()
-    file_entries: List[Tuple[str, Dict[str, Any]]] = []
+    file_entries: List[Tuple[str, str, Dict[str, Any]]] = []
     for entry in entries:
         stored_dxf = entry.get("storedDxfFilename")
         layout_name = entry.get("layoutName")
+        parent_dir = _entry_parent_dir(entry)
         if stored_dxf and layout_name:
             key = f"dxf:{stored_dxf}"
             if key in seen_file_keys:
                 continue
             seen_file_keys.add(key)
-            # Use base filename before " • <layout>" suffix when counting file stems/codes
             base_name = _entry_filename(entry).split(" • ", 1)[0]
-            file_entries.append((base_name, entry))
+            file_entries.append((parent_dir, base_name, entry))
         else:
-            file_entries.append((_entry_filename(entry), entry))
+            file_entries.append((parent_dir, _entry_filename(entry), entry))
 
-    canonical_counts = Counter(canonical_dedupe_stem(name) for name, _ in file_entries)
+    canonical_counts = Counter(
+        (parent_dir, canonical_dedupe_stem(name)) for parent_dir, name, _ in file_entries
+    )
     code_counts = Counter(
-        code
-        for name, _ in file_entries
+        (parent_dir, code)
+        for parent_dir, name, _ in file_entries
         for code in [extract_sheet_code_key(name)]
         if code is not None
     )
 
     for entry in entries:
         raw_filename = _entry_filename(entry)
+        parent_dir = _entry_parent_dir(entry)
         is_expanded_layout = bool(entry.get("storedDxfFilename") and entry.get("layoutName"))
         filename = raw_filename.split(" • ", 1)[0] if is_expanded_layout else raw_filename
         base = filename.replace("\\", "/").split("/")[-1]
@@ -278,14 +299,14 @@ def flag_suspected_duplicates(entries: List[Dict[str, Any]]) -> List[Dict[str, A
             reasons.append("Filename indicates a duplicate copy (- Copy / copy of / (n))")
 
         canonical = canonical_dedupe_stem(filename)
-        if canonical_counts[canonical] > 1:
+        if canonical_counts[(parent_dir, canonical)] > 1:
             reasons.append(
-                f"Shares canonical filename stem '{canonical}' with another file in this slot"
+                f"Shares canonical filename stem '{canonical}' with another file in this folder"
             )
 
         sheet_code = extract_sheet_code_key(filename)
-        if sheet_code is not None and code_counts[sheet_code] > 1:
-            reasons.append(f"Duplicate sheet code {sheet_code} detected in multiple files")
+        if sheet_code is not None and code_counts[(parent_dir, sheet_code)] > 1:
+            reasons.append(f"Duplicate sheet code {sheet_code} detected in multiple files in this folder")
 
         if reasons:
             entry["suspectedDuplicate"] = True
@@ -470,8 +491,9 @@ def _natural_lower_name(filename: str) -> str:
     return re.sub(r"\d+", lambda match: match.group(0).zfill(8), filename.lower())
 
 
-def _sheet_sort_key(entry: Dict[str, Any]) -> Tuple[int, int, str, str]:
+def _sheet_sort_key(entry: Dict[str, Any]) -> Tuple[str, int, int, str, str]:
     filename = entry["originalFilename"]
+    parent_dir = _natural_lower_name(_entry_parent_dir(entry))
     code = extract_sheet_code_key(filename)
     if code is not None:
         category, digits = code.split("-", 1)
@@ -481,6 +503,7 @@ def _sheet_sort_key(entry: Dict[str, Any]) -> Tuple[int, int, str, str]:
         category_rank = 9
         numeric_part = 10**9
     return (
+        parent_dir,
         category_rank,
         numeric_part,
         _natural_lower_name(filename),
@@ -498,7 +521,8 @@ def ingest_cad_slot(config: Dict[str, Any]) -> Dict[str, Any]:
     candidates: List[Dict[str, Any]] = []
     any_zip = False
     total_files_received = 0
-    staging_dir = Path(tempfile.mkdtemp(prefix="dwg_ingest_stage_"))
+    out_files_dir.parent.mkdir(parents=True, exist_ok=True)
+    staging_dir = Path(tempfile.mkdtemp(prefix="dwg_ingest_stage_", dir=str(out_files_dir.parent)))
     staged_files_dir = staging_dir / "out_files"
     staged_dxf_dir = staging_dir / "out_dxf"
     staged_thumbs_dir = staging_dir / "out_thumbs"
@@ -618,7 +642,21 @@ def ingest_cad_slot(config: Dict[str, Any]) -> Dict[str, Any]:
                 1,
                 f"Converting {len(dwg_records)} DWG sheet(s) to DXF with ODA File Converter...",
             )
-            converted = convert_dwg_dir_to_dxf(oda_in_dir, oda_out_dir)
+            def _on_oda_batch(b_cur: int, b_tot: int, b_count: int) -> None:
+                emit_progress(
+                    "CONVERT",
+                    b_cur,
+                    b_tot,
+                    f"Converting DWG batch {b_cur}/{b_tot} ({b_count} sheet(s)) with ODA File Converter...",
+                )
+
+            import inspect
+            if "on_batch_progress" in inspect.signature(convert_dwg_dir_to_dxf).parameters:
+                converted = convert_dwg_dir_to_dxf(
+                    oda_in_dir, oda_out_dir, on_batch_progress=_on_oda_batch
+                )
+            else:
+                converted = convert_dwg_dir_to_dxf(oda_in_dir, oda_out_dir)
 
             for record in dwg_records:
                 safe_name = f"sheet_{record['pageNumber']:04d}.dwg"
@@ -707,16 +745,16 @@ def ingest_cad_slot(config: Dict[str, Any]) -> Dict[str, Any]:
                         "unresolvedXrefs": [],
                         "offSheetEntityCount": 0,
                         "frameSource": "PENDING",
-                        "healthStatus": "CONVERSION_FAILED" if conversion_failed else "HEALTHY",
+                        "healthStatus": "CONVERSION_FAILED" if conversion_failed else "EXPLODED_OR_RASTER_UNREADABLE",
                         "healthWarnings": (
                             ["ODA File Converter failed to convert this DWG to DXF."]
                             if conversion_failed
-                            else []
+                            else ["CAD inspection produced no readable sheet layout."]
                         ),
                         "suspectedDuplicate": False,
                         "duplicateReason": None,
                         "thumbFilename": None,
-                        "effectiveSkipped": conversion_failed,
+                        "effectiveSkipped": True,
                         "manualOverride": None,
                     }
                 )

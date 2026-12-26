@@ -94,6 +94,27 @@ function collectSkippedAdminRows(workspace: GadProjectWorkspace) {
   return skipped;
 }
 
+function sanitizeExcelCellValue(val: unknown): unknown {
+  if (typeof val !== 'string') return val;
+  if (/^[=+@\t\r]/.test(val) || (/^-/.test(val) && !/^-\d+(?:\.\d+)?$/.test(val))) {
+    return `'${val}`;
+  }
+  return val;
+}
+
+function sanitizeWorkbookStrings(wb: ExcelJS.Workbook): void {
+  wb.eachSheet((sheet) => {
+    sheet.eachRow((row, rowNum) => {
+      if (rowNum === 1) return;
+      row.eachCell((cell) => {
+        if (typeof cell.value === 'string') {
+          cell.value = sanitizeExcelCellValue(cell.value) as string;
+        }
+      });
+    });
+  });
+}
+
 function csvEscape(val: unknown): string {
   let str = val === null || val === undefined ? '' : String(val);
   // Neutralize Excel/Sheets CSV formula injection while preserving plain negative numbers
@@ -296,12 +317,104 @@ export function buildGadChecklistCsv(
     }
   }
 
+  if (results.floorDiffMatrices && results.floorDiffMatrices.length > 0) {
+    lines.push('');
+    lines.push('FLOOR_CHART_DIFF_MATRIX');
+    lines.push(
+      [
+        'Elevator',
+        'Floor NO',
+        'SL Mark',
+        'Approved Mark',
+        'SL Side A',
+        'Approved Side A',
+        'SL Side C',
+        'Approved Side C',
+        'SL Distance (mm)',
+        'Approved Distance (mm)',
+        'Has Diff',
+        'Reasons',
+      ]
+        .map(csvEscape)
+        .join(',')
+    );
+    for (const m of results.floorDiffMatrices) {
+      for (const r of m.rows) {
+        lines.push(
+          [
+            m.elevatorId,
+            r.floorNo ?? '',
+            r.floorMarkSl ?? '',
+            r.floorMarkApproved ?? '',
+            r.serviceSideASl ?? '',
+            r.serviceSideAApproved ?? '',
+            r.serviceSideCSl ?? '',
+            r.serviceSideCApproved ?? '',
+            r.distanceMmSl ?? '',
+            r.distanceMmApproved ?? '',
+            r.hasDifference ? 'YES' : 'NO',
+            r.diffReasons.join('; '),
+          ]
+            .map(csvEscape)
+            .join(',')
+        );
+      }
+      lines.push(
+        [
+          m.elevatorId,
+          'TOTAL_TRAVEL_SUM',
+          m.gSheetTravelMmSl != null ? `G-Sheet: ${m.gSheetTravelMmSl} mm` : '',
+          m.gSheetTravelMmApproved != null ? `G-Sheet: ${m.gSheetTravelMmApproved} mm` : '',
+          '',
+          '',
+          '',
+          '',
+          m.travelSumMmSl ?? '',
+          m.travelSumMmApproved ?? '',
+          m.travelSumMmSl != null && m.travelSumMmApproved != null && m.travelSumMmSl !== m.travelSumMmApproved
+            ? 'YES'
+            : 'NO',
+          'Floor-to-floor distance travel sum (mm)',
+        ]
+          .map(csvEscape)
+          .join(',')
+      );
+    }
+  }
+
   return lines.join('\r\n');
 }
 
 export async function buildGadChecklistWorkbookBuffer(
   workspace: GadProjectWorkspace,
-  results: GadProjectComparisonResult
+  results: GadProjectComparisonResult,
+  cadSignals?: {
+    dimensionOverrides: Array<{
+      slot: string;
+      pageNumber: number;
+      sheetCode: string | null;
+      dimCode: string | null;
+      rawText: string;
+      displayedValue: number;
+      measuredValue: number;
+      deltaMm: number;
+    }>;
+    revClouds: Array<{
+      slot: string;
+      pageNumber: number;
+      sheetCode: string | null;
+      layer: string;
+      locationLabel: string;
+      enclosedTexts: string[];
+    }>;
+    healthAlerts: Array<{
+      slot: string;
+      pageNumber: number;
+      filename: string;
+      healthStatus: string;
+      message: string;
+    }>;
+  }
 ): Promise<Buffer> {
   const wb = new ExcelJS.Workbook();
   wb.creator = 'KONE Compliance Checker';
@@ -575,6 +688,55 @@ export async function buildGadChecklistWorkbookBuffer(
     });
   }
 
+  if (
+    cadSignals &&
+    (cadSignals.dimensionOverrides.length > 0 ||
+      cadSignals.revClouds.length > 0 ||
+      cadSignals.healthAlerts.length > 0)
+  ) {
+    const cadSheet = wb.addWorksheet('CAD Signals');
+    cadSheet.columns = [
+      { header: 'Signal Type', key: 'type', width: 22 },
+      { header: 'Side', key: 'side', width: 14 },
+      { header: 'Page', key: 'page', width: 8 },
+      { header: 'Sheet / File', key: 'sheet', width: 24 },
+      { header: 'Code / Layer', key: 'code', width: 20 },
+      { header: 'Details', key: 'details', width: 64 },
+    ];
+    cadSheet.getRow(1).font = { bold: true };
+    for (const ovr of cadSignals.dimensionOverrides) {
+      cadSheet.addRow({
+        type: 'Dimension Override',
+        side: ovr.slot === 'sl' ? 'Supply-Line' : 'Approved',
+        page: ovr.pageNumber,
+        sheet: ovr.sheetCode ?? `Page ${ovr.pageNumber}`,
+        code: ovr.dimCode ?? '—',
+        details: `${ovr.rawText} (displayed ${ovr.displayedValue} mm vs measured ${ovr.measuredValue} mm, delta ${ovr.deltaMm} mm)`,
+      });
+    }
+    for (const rc of cadSignals.revClouds) {
+      cadSheet.addRow({
+        type: 'REVCLOUD',
+        side: rc.slot === 'sl' ? 'Supply-Line' : 'Approved',
+        page: rc.pageNumber,
+        sheet: rc.sheetCode ?? `Page ${rc.pageNumber}`,
+        code: rc.layer,
+        details: `${rc.locationLabel}${rc.enclosedTexts.length > 0 ? ` — ${rc.enclosedTexts.join(' | ')}` : ''}`,
+      });
+    }
+    for (const alert of cadSignals.healthAlerts) {
+      cadSheet.addRow({
+        type: 'Sheet Health Alert',
+        side: alert.slot === 'sl' ? 'Supply-Line' : 'Approved',
+        page: alert.pageNumber,
+        sheet: alert.filename,
+        code: alert.healthStatus,
+        details: alert.message,
+      });
+    }
+  }
+
+  sanitizeWorkbookStrings(wb);
   const rawBuffer = await wb.xlsx.writeBuffer();
   return Buffer.from(rawBuffer);
 }

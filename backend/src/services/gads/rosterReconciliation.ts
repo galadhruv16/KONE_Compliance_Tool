@@ -106,8 +106,8 @@ const NON_TOWER_SPACE_WORDS = new Set([
 ]);
 
 const UNHYPH_BARE_THREE_LETTER = new Set(['SHL']);
-const CANON_FULL_RE = /^([A-Z]{1,4}\d{0,2})-([A-Z]{0,4}?)0*(\d+)$/;
-const CANON_FULL_ALPHA_RE = /^([A-Z]{1,4}\d{0,2})-([A-Z]{2,5})$/;
+const CANON_FULL_RE = /^([A-Z0-9]{1,8}(?:-[A-Z0-9]{1,4})?)-([A-Z]{0,4}?)0*(\d+)$/;
+const CANON_FULL_ALPHA_RE = /^([A-Z0-9]{1,8}(?:-[A-Z0-9]{1,4})?)-([A-Z]{2,5})$/;
 const CANON_UNHYPH_RE = new RegExp(`^([A-Z])(${KNOWN_CODE_ALT})0*(\\d+)$`);
 const CANON_BARE_RE = /^([A-Z]{1,4}?)0*(\d+)$/;
 const CANON_BARE_ALPHA_RE = /^([A-Z]{2,5})$/;
@@ -532,7 +532,9 @@ export function reconcileDeclaredRoster(
             ? remaining.filter(
                 ({ c }) =>
                   c.parts.numberInt === declParts.numberInt &&
-                  levenshtein(c.parts.compactKey, declParts.compactKey) <= 1
+                  levenshtein(c.parts.compactKey, declParts.compactKey) <= 1 &&
+                  // Never fuzzy-match across distinct non-empty tower/group prefixes (e.g. T1-PE01 vs T2-PE01).
+                  (!c.parts.prefix || !declParts.prefix || c.parts.prefix === declParts.prefix)
               )
             : [];
       }

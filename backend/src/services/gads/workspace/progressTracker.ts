@@ -32,7 +32,16 @@ export class GadProgressTracker {
   private readonly listeners = new Map<string, Set<ProgressListener>>();
 
   private emit(projectId: string, event: GadProgressEvent): void {
+    this.snapshots.delete(projectId);
     this.snapshots.set(projectId, event);
+    if (this.snapshots.size > 200) {
+      for (const [k, snap] of this.snapshots.entries()) {
+        if (k !== projectId && snap.status !== 'RUNNING') {
+          this.snapshots.delete(k);
+          if (this.snapshots.size <= 200) break;
+        }
+      }
+    }
     const set = this.listeners.get(projectId);
     if (!set || set.size === 0) return;
     for (const listener of set) {
@@ -135,6 +144,28 @@ export class GadProgressTracker {
   }
 
   delete(projectId: string): void {
+    const set = this.listeners.get(projectId);
+    if (set && set.size > 0) {
+      const terminalEvt: GadProgressEvent = {
+        projectId,
+        operation: 'IDLE',
+        status: 'FAILED',
+        phase: 'DELETED',
+        percent: 0,
+        current: 0,
+        total: 1,
+        message: 'Project workspace was deleted.',
+        updatedAt: new Date().toISOString(),
+        error: { code: 'PROJECT_DELETED', message: 'Project workspace was deleted.' },
+      };
+      for (const listener of set) {
+        try {
+          listener(terminalEvt);
+        } catch {
+          // Ignore disconnected subscribers
+        }
+      }
+    }
     this.snapshots.delete(projectId);
     this.listeners.delete(projectId);
   }

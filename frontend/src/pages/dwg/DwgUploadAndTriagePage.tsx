@@ -60,6 +60,87 @@ function countActiveSheets(sheets: DwgSheetInventoryItem[]): number {
   );
 }
 
+type FileSystemEntryLike = {
+  isFile: boolean;
+  isDirectory: boolean;
+  name: string;
+  fullPath?: string;
+  file?: (success: (f: File) => void, error?: (err: unknown) => void) => void;
+  createReader?: () => {
+    readEntries: (success: (entries: FileSystemEntryLike[]) => void, error?: (err: unknown) => void) => void;
+  };
+};
+
+async function collectDroppedFilesWithPaths(
+  dataTransfer: DataTransfer
+): Promise<{ files: File[]; relativePaths: string[] }> {
+  const items = dataTransfer.items ? Array.from(dataTransfer.items) : [];
+  const entries = items
+    .map((item) => {
+      const getEntry = (item as DataTransferItem & { webkitGetAsEntry?: () => FileSystemEntryLike | null }).webkitGetAsEntry;
+      return typeof getEntry === 'function' ? getEntry.call(item) : null;
+    })
+    .filter((entry): entry is FileSystemEntryLike => Boolean(entry));
+
+  if (entries.length === 0) {
+    const plain = Array.from(dataTransfer.files);
+    return { files: plain, relativePaths: plain.map((f) => f.name) };
+  }
+
+  const files: File[] = [];
+  const relativePaths: string[] = [];
+
+  const readAllEntries = async (
+    reader: NonNullable<FileSystemEntryLike['createReader']> extends () => infer R ? R : never
+  ): Promise<FileSystemEntryLike[]> => {
+    const all: FileSystemEntryLike[] = [];
+    while (true) {
+      const batch = await new Promise<FileSystemEntryLike[]>((resolve) => {
+        reader.readEntries(resolve, () => resolve([]));
+      });
+      if (batch.length === 0) break;
+      all.push(...batch);
+    }
+    return all;
+  };
+
+  const walkEntry = async (entry: FileSystemEntryLike, prefix: string): Promise<void> => {
+    if (entry.isFile && entry.file) {
+      const file = await new Promise<File | null>((resolve) => {
+        entry.file!(resolve, () => resolve(null));
+      });
+      if (file) {
+        const rel = (entry.fullPath || `${prefix}${file.name}`).replace(/^\/+/, '');
+        files.push(file);
+        relativePaths.push(rel || file.name);
+      }
+      return;
+    }
+    if (entry.isDirectory && entry.createReader) {
+      const reader = entry.createReader();
+      const children = await readAllEntries(reader);
+      const nextPrefix = `${prefix}${entry.name}/`;
+      for (const child of children) {
+        await walkEntry(child, nextPrefix);
+      }
+    }
+  };
+
+  for (const entry of entries) {
+    await walkEntry(entry, '');
+  }
+  return { files, relativePaths };
+}
+
+function getFolderBadgeLabel(relativePath?: string | null): string | null {
+  if (!relativePath) return null;
+  const normalized = relativePath.replace(/\\/g, '/').replace(/^\/+/, '');
+  const parts = normalized.split('/');
+  if (parts.length < 2) return null;
+  const parent = parts.slice(0, -1).join(' / ');
+  return parent.length > 32 ? `.../${parts[parts.length - 2]}` : parent;
+}
+
 interface DwgUploadBayProps {
   projectId: string;
   cacheVersion: string;
@@ -73,7 +154,7 @@ interface DwgUploadBayProps {
   uploadPercent: number | null;
   isBusy: boolean;
   errorText: string | null;
-  onFilesSelected: (slot: DwgSlot, files: File[]) => void;
+  onFilesSelected: (slot: DwgSlot, files: File[], relativePaths?: string[]) => void;
   onPreviewPage: (slotKey: DwgSlotKey, pageNumber: number) => void;
   onToggleSheetSkip: (slot: DwgSlot, pageNumber: number, skip: boolean) => void;
 }
@@ -106,7 +187,11 @@ const DwgUploadBay: React.FC<DwgUploadBayProps> = ({
     if (isBusy) return;
     const files = fileList ? Array.from(fileList) : [];
     if (files.length > 0) {
-      onFilesSelected(slot, files);
+      const relPaths = files.map((f) => {
+        const rel = (f as File & { webkitRelativePath?: string }).webkitRelativePath;
+        return rel || f.name;
+      });
+      onFilesSelected(slot, files, relPaths);
     }
   };
 
@@ -138,7 +223,11 @@ const DwgUploadBay: React.FC<DwgUploadBayProps> = ({
         dragDepthRef.current = 0;
         setIsDragging(false);
         if (!isBusy) {
-          handleFileList(e.dataTransfer.files);
+          void collectDroppedFilesWithPaths(e.dataTransfer).then(({ files, relativePaths }) => {
+            if (files.length > 0) {
+              onFilesSelected(slot, files, relativePaths);
+            }
+          });
         }
       }}
     >
@@ -380,6 +469,14 @@ const DwgUploadBay: React.FC<DwgUploadBayProps> = ({
                         <span style={localStyles.versionPill}>
                           {sheet.dwgVersion || sheet.sourceFormat}
                         </span>
+                        {getFolderBadgeLabel(sheet.relativePath) && (
+                          <span
+                            style={localStyles.versionPill}
+                            title={`Folder: ${sheet.relativePath}`}
+                          >
+                            📁 {getFolderBadgeLabel(sheet.relativePath)}
+                          </span>
+                        )}
                         {sheet.layoutName && (
                           <span style={localStyles.versionPill} title={`Paper Space layout: ${sheet.layoutName}`}>
                             Layout: {sheet.layoutName}
@@ -500,8 +597,8 @@ const DwgUploadBay: React.FC<DwgUploadBayProps> = ({
             )}
           </div>
           <div style={styles.dropZoneSub}>
-            AutoCAD .dwg / .dxf • .zip archive • folder with multiple drawings (max 100 files per
-            upload)
+            AutoCAD .dwg / .dxf • .zip archive • nested folders (non-CAD files auto-skipped, max 500
+            CAD files per slot)
           </div>
         </button>
       )}
@@ -604,7 +701,7 @@ interface DwgUploadAndTriagePageProps {
   isAnyActionRunning: boolean;
   actionError: string | null;
   slotErrors: Record<DwgSlot, string | null>;
-  onUploadSlotFiles: (slot: DwgSlot, files: File[]) => void;
+  onUploadSlotFiles: (slot: DwgSlot, files: File[], relativePaths?: string[]) => void;
   onPreviewPage: (slotKey: DwgSlotKey, pageNumber: number) => void;
   onToggleSheetSkip: (slot: DwgSlot, pageNumber: number, skip: boolean) => void;
   onCheckGSheets: () => void;

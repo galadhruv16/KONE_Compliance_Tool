@@ -127,6 +127,7 @@ export const DwgResultsPage: React.FC<DwgResultsPageProps> = ({
           <GadExtractionSummaryPanel
             extraction={extraction}
             isExtracting={false}
+            isCadMode={true}
             onReExtract={() => onNavigateStep('processing', { search: '?rerun=1' })}
           />
         </div>

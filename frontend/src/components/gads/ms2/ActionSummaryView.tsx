@@ -49,6 +49,13 @@ export interface ActionSummaryViewProps {
       comment?: string;
     }
   ) => Promise<void>;
+  onSignOffFinding?: (
+    findingId: string,
+    input: {
+      decision: 'CONFIRMED_SL_IMPACT' | 'CONFIRMED_LOCAL_ONLY' | 'FLAGGED_CUSTOMER_CLARIFICATION';
+      comment?: string;
+    }
+  ) => Promise<void>;
   onOpenEmailModal: (initialOptions: ActionSummaryFilterOptions) => void;
   getThumbnailUrl?: typeof getGadThumbnailUrl;
   getOverlayUrl?: (slPageNumber: number, approvedPageNumber: number) => string;
@@ -81,7 +88,7 @@ const SUBSECTION_META: Array<{
   },
   {
     bucket: 'NEEDS_VERIFICATION',
-    heading: 'Needs Engineer Verification',
+    heading: 'Drawing Alerts',
     dotColor: '#D97706',
     pillBg: '#FFFBEB',
     pillBorder: '#FDE68A',
@@ -104,6 +111,7 @@ export const ActionSummaryView: React.FC<ActionSummaryViewProps> = ({
   cacheVersion,
   onOpenProofViewer,
   onVerifyRow,
+  onSignOffFinding,
   onOpenEmailModal,
   getThumbnailUrl = getGadThumbnailUrl,
   getOverlayUrl,
@@ -113,7 +121,7 @@ export const ActionSummaryView: React.FC<ActionSummaryViewProps> = ({
   const [includeMissing, setIncludeMissing] = useState<boolean>(true);
   const [includeVerification, setIncludeVerification] = useState<boolean>(false);
   const [includeLocalNotes, setIncludeLocalNotes] = useState<boolean>(false);
-  const [groupIdenticalLifts, setGroupIdenticalLifts] = useState<boolean>(false);
+  const [groupIdenticalLifts, setGroupIdenticalLifts] = useState<boolean>(true);
   const [selectedElevator, setSelectedElevator] = useState<string>('ALL');
   const [expandedVerificationGroups, setExpandedVerificationGroups] = useState<
     Record<string, boolean>
@@ -143,8 +151,9 @@ export const ActionSummaryView: React.FC<ActionSummaryViewProps> = ({
       includeVerification,
       includeLocalNotes,
       groupIdenticalLifts,
+      selectedElevatorId: selectedElevator,
     }),
-    [includeMissing, includeVerification, includeLocalNotes, groupIdenticalLifts]
+    [includeMissing, includeVerification, includeLocalNotes, groupIdenticalLifts, selectedElevator]
   );
 
   const rowLookup = useMemo(() => {
@@ -326,7 +335,7 @@ export const ActionSummaryView: React.FC<ActionSummaryViewProps> = ({
                 <span style={localStyles.collapsedVerifyText}>
                   <strong>
                     {subItems.length}{' '}
-                    {subItems.length === 1 ? 'item needs' : 'items need'} engineer verification
+                    {subItems.length === 1 ? 'drawing alert' : 'drawing alerts'}
                   </strong>
                 </span>
               </div>
@@ -415,7 +424,7 @@ export const ActionSummaryView: React.FC<ActionSummaryViewProps> = ({
                             View Proof
                           </button>
                         )}
-                        {item.linkedRowId !== null && (
+                        {item.linkedRowId !== null ? (
                           <button
                             type="button"
                             disabled={savingItemId !== null}
@@ -430,6 +439,70 @@ export const ActionSummaryView: React.FC<ActionSummaryViewProps> = ({
                           >
                             {isEditing ? 'Close' : 'Verify / Edit'}
                           </button>
+                        ) : (
+                          item.linkedFindingId !== null &&
+                          onSignOffFinding && (
+                            <>
+                              <button
+                                type="button"
+                                disabled={savingItemId !== null}
+                                onClick={() => {
+                                  const fid = item.linkedFindingId!;
+                                  setSavingItemId(item.itemId);
+                                  setVerifyError(null);
+                                  void onSignOffFinding(fid, {
+                                    decision: 'CONFIRMED_SL_IMPACT',
+                                    comment: 'Confirmed from Action Summary',
+                                  })
+                                    .catch((err) => {
+                                      setVerifyError(
+                                        err instanceof Error ? err.message : 'Failed to save sign-off.'
+                                      );
+                                    })
+                                    .finally(() => {
+                                      setSavingItemId((prev) => (prev === item.itemId ? null : prev));
+                                    });
+                                }}
+                                style={{
+                                  ...localStyles.verifyBtn,
+                                  ...(savingItemId !== null
+                                    ? { opacity: 0.55, cursor: 'not-allowed' }
+                                    : {}),
+                                }}
+                              >
+                                {savingItemId === item.itemId ? 'Saving...' : 'Confirm SL Impact'}
+                              </button>
+                              <button
+                                type="button"
+                                disabled={savingItemId !== null}
+                                onClick={() => {
+                                  const fid = item.linkedFindingId!;
+                                  setSavingItemId(item.itemId);
+                                  setVerifyError(null);
+                                  void onSignOffFinding(fid, {
+                                    decision: 'CONFIRMED_LOCAL_ONLY',
+                                    comment: 'Marked local/non-blocking from Action Summary',
+                                  })
+                                    .catch((err) => {
+                                      setVerifyError(
+                                        err instanceof Error ? err.message : 'Failed to save sign-off.'
+                                      );
+                                    })
+                                    .finally(() => {
+                                      setSavingItemId((prev) => (prev === item.itemId ? null : prev));
+                                    });
+                                }}
+                                style={{
+                                  ...localStyles.proofBtn,
+                                  ...(savingItemId !== null
+                                    ? { opacity: 0.55, cursor: 'not-allowed' }
+                                    : {}),
+                                }}
+                              >
+                                Mark Local Note
+                              </button>
+                            </>
+                          )
                         )}
                       </div>
                     </div>
@@ -437,7 +510,9 @@ export const ActionSummaryView: React.FC<ActionSummaryViewProps> = ({
                     {isEditing && item.linkedRowId !== null && (
                       <div style={localStyles.inlineEditor}>
                         <div style={localStyles.editorTitle}>
-                          Inline Verification &amp; OCR Correction —{' '}
+                          {resolvedCadMode
+                            ? 'Inline Verification & Value Correction — '
+                            : 'Inline Verification & OCR Correction — '}
                           <strong>
                             {item.elevatorId} · {item.parameterLabel}
                           </strong>
@@ -501,7 +576,11 @@ export const ActionSummaryView: React.FC<ActionSummaryViewProps> = ({
                             }
                             style={localStyles.confirmMatchBtn}
                           >
-                            {isSaving ? 'Saving...' : 'Confirm Match (OCR Corrected)'}
+                            {isSaving
+                              ? 'Saving...'
+                              : resolvedCadMode
+                                ? 'Confirm Match'
+                                : 'Confirm Match (OCR Corrected)'}
                           </button>
                           <button
                             type="button"
@@ -545,7 +624,7 @@ export const ActionSummaryView: React.FC<ActionSummaryViewProps> = ({
 
   const hiddenVerifyNotice =
     !includeVerification && actionSummary.totals.needsVerification > 0
-      ? `${actionSummary.totals.needsVerification} item(s) still require engineer verification`
+      ? `${actionSummary.totals.needsVerification} drawing alert(s)`
       : null;
 
   return (
@@ -641,6 +720,29 @@ export const ActionSummaryView: React.FC<ActionSummaryViewProps> = ({
               {visibleCleanIds.length === 1 ? 'lift' : 'lifts'}):
             </strong>{' '}
             {visibleCleanIds.join(', ')}
+          </span>
+        </div>
+      )}
+
+      {/* Alerts-only Elevators Strip (never mislabeled as clean) */}
+      {grouped.verificationOnlyElevatorIds.length > 0 && (
+        <div
+          style={{
+            ...localStyles.cleanStrip,
+            backgroundColor: '#FFFBEB',
+            borderColor: '#FDE68A',
+            color: '#92400E',
+          }}
+          role="status"
+        >
+          <span>⚠</span>
+          <span>
+            <strong>
+              Drawing alerts only ({grouped.verificationOnlyElevatorIds.length}{' '}
+              {grouped.verificationOnlyElevatorIds.length === 1 ? 'lift' : 'lifts'}):
+            </strong>{' '}
+            {grouped.verificationOnlyElevatorIds.join(', ')} — enable &quot;Include Needs
+            Verification&quot; to inspect alerts.
           </span>
         </div>
       )}

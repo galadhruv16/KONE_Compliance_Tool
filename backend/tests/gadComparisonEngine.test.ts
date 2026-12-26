@@ -1908,7 +1908,8 @@ describe('GAD-F9 Fleet Normalization, 3-Layer Diff & MS2 Gate Engine', () => {
     assert.strictEqual(carDbgRow?.component, 'Car Guide Rail');
     assert.strictEqual(carDbgRow?.status, 'MATCH');
     const phRow = pe02.rows.find((r) => r.parameterKey === 'pit_depth_ph');
-    assert.strictEqual(phRow?.status, 'VERIFY');
+    // Policy A (DEC-022): unequal pit depths compare straight up as MISMATCH
+    assert.strictEqual(phRow?.status, 'MISMATCH');
   });
 
   it('resolves door_clear_width_ll from B/L landing sheets and falls back to G_SHEET for structural DD/BB/Travel when missing from I/A/B', () => {
@@ -2102,15 +2103,10 @@ describe('GAD-F9 Fleet Normalization, 3-Layer Diff & MS2 Gate Engine', () => {
       approvedDiscovery: appDisc,
     });
 
-    // GH-2 (D.2): Priority 5 G_SHEET structural fallbacks (Approved DD and SL/Approved Travel)
-    // are tagged fallbackSource='G_SHEET' + NEEDS_VERIFICATION and block MS2 under REQUIRES_REVIEW
-    // instead of silently clearing as MATCH.
-    assert.strictEqual(res.ms2Verdict, 'REQUIRES_REVIEW');
-    assert.deepStrictEqual(
-      res.findings.map((f) => f.parameterKey).sort(),
-      ['car_depth_dd', 'travel']
-    );
-    assert.ok(res.findings.every((f) => f.classification === 'REQUIRES_ENGINEERING_REVIEW'));
+    // Policy A (DEC-022): Clean equal G-Sheet structural fallbacks keep fallbackSource='G_SHEET'
+    // provenance and resolve straight to MATCH without flooding NEEDS_VERIFICATION.
+    assert.strictEqual(res.ms2Verdict, 'CLEAR_WITH_LOCAL_NOTES');
+    assert.strictEqual(res.findings.length, 0);
     const tbl = res.elevatorTables?.[0];
     assert.ok(tbl);
     const ddRow = tbl.rows.find(
@@ -2122,12 +2118,12 @@ describe('GAD-F9 Fleet Normalization, 3-Layer Diff & MS2 Gate Engine', () => {
     const travelRow = tbl.rows.find(
       (r) => r.section === 'STRUCTURAL_DIM' && r.parameterKey === 'travel'
     );
-    assert.strictEqual(ddRow?.status, 'VERIFY');
+    assert.strictEqual(ddRow?.status, 'MATCH');
     assert.strictEqual(ddRow?.fallbackSource, 'G_SHEET');
     assert.strictEqual(ddRow?.approvedSheetCode, 'G-1');
     assert.strictEqual(ddRow?.approvedValue, '1800 mm');
     assert.strictEqual(llRow?.status, 'MATCH');
-    assert.strictEqual(travelRow?.status, 'VERIFY');
+    assert.strictEqual(travelRow?.status, 'MATCH');
     assert.strictEqual(travelRow?.fallbackSource, 'G_SHEET');
   });
 
@@ -2389,22 +2385,19 @@ describe('GAD-F9 Fleet Normalization, 3-Layer Diff & MS2 Gate Engine', () => {
       approvedDiscovery: appDisc,
     });
 
-    // F1: verdict must not be clear
+    // Policy A (DEC-022): Equal primary values resolve cleanly to MATCH even when one side had NEEDS_VERIFICATION;
+    // unparseable floors_stops still blocks MS2 under REQUIRES_ENGINEERING_REVIEW.
     assert.strictEqual(res.ms2Verdict, 'REQUIRES_REVIEW');
 
-    // F1: travel NEEDS_VERIFICATION with equal value -> exactly 1 REQUIRES_ENGINEERING_REVIEW finding
     const feTravelFindings = res.findings.filter(
       (f) => f.parameterKey === 'travel' && f.elevatorIds.includes('T1-FE01')
     );
-    assert.strictEqual(feTravelFindings.length, 1);
-    assert.strictEqual(feTravelFindings[0]!.classification, 'REQUIRES_ENGINEERING_REVIEW');
-    assert.ok(feTravelFindings[0]!.rationale.includes('162450mm'));
+    assert.strictEqual(feTravelFindings.length, 0);
 
-    // F1: linkedFindingId populated on VERIFY row
     const feTbl = res.elevatorTables?.find((t) => t.elevatorId === 'T1-FE01');
     const feTravelRow = feTbl?.rows.find((r) => r.parameterKey === 'travel');
-    assert.strictEqual(feTravelRow?.status, 'VERIFY');
-    assert.strictEqual(feTravelRow?.linkedFindingId, feTravelFindings[0]!.findingId);
+    assert.strictEqual(feTravelRow?.status, 'MATCH');
+    assert.strictEqual(feTravelRow?.linkedFindingId, null);
 
     // F1 & F4: verified equal rated_load and '53/52' vs '53 / 52 nos' produce zero findings
     assert.strictEqual(
@@ -2601,9 +2594,10 @@ describe('GAD-F9 Fleet Normalization, 3-Layer Diff & MS2 Gate Engine', () => {
     assert.strictEqual(areSpecValuesEquivalent('num_persons', mk('5', 5, null), mk('5 persons', 5, 'persons')), true);
     assert.strictEqual(areSpecValuesEquivalent('car_width_bb', mk('2100 mm', 2100, 'mm'), mk('2100', 2100, null)), true);
 
-    // Ambiguous bare number vs mm on non-structural travel -> incompatible (false)
-    assert.strictEqual(areUnitsCompatible(null, 'mm', 'travel', 45), false);
-    assert.strictEqual(areSpecValuesEquivalent('travel', mk('45', 45, null), mk('45000 mm', 45000, 'mm')), false);
+    // Bare travel value < 500 compared against mm is now treated as meters (45 -> 45000 mm)
+    assert.strictEqual(areUnitsCompatible(null, 'mm', 'travel', 45), true);
+    assert.strictEqual(areSpecValuesEquivalent('travel', mk('45', 45, null), mk('45000 mm', 45000, 'mm')), true);
+    assert.strictEqual(areSpecValuesEquivalent('travel', mk('36000', 36000, null), mk('36000 mm', 36000, 'mm')), true);
 
     // Strict alphanumeric code extraction & 1-char delta protection
     assert.deepStrictEqual(extractStrictAlphanumericCodes('BRUSHED STEEL ST-43 2100 MM'), ['ST43']);
@@ -2769,7 +2763,8 @@ describe('GAD-F9 Fleet Normalization, 3-Layer Diff & MS2 Gate Engine', () => {
     const dd = dims.get('car_depth_dd');
     assert.ok(dd);
     assert.strictEqual(dd.fallbackSource, 'G_SHEET');
-    assert.strictEqual(dd.verificationStatus, 'NEEDS_VERIFICATION');
+    // Policy A (DEC-022): clean G_SHEET fallback keeps its own verificationStatus (no forced NEEDS_VERIFICATION)
+    assert.notStrictEqual(dd.verificationStatus, 'NEEDS_VERIFICATION');
   });
 
   it('uses real sheetCode, catches missing/unverified distances, travel sum deltas, and G-sheet vs Floor Chart mismatches (GH-2 D.4)', () => {
@@ -3291,11 +3286,11 @@ describe('GAD-F9 Fleet Normalization, 3-Layer Diff & MS2 Gate Engine', () => {
     const ht = dims.get('top_height_ht');
     assert.strictEqual(ht?.rawValue, '5000 HT');
     assert.strictEqual(ht?.verificationStatus, 'VERIFIED');
-    // Tier 5 SPEC_TABLE fallback from combined G-1
+    // Tier 5 SPEC_TABLE fallback from combined G-1 (Policy A: retains clean status, no forced NEEDS_VERIFICATION)
     const dd = dims.get('car_depth_dd');
     assert.strictEqual(dd?.rawValue, '1800 mm');
     assert.strictEqual(dd?.fallbackSource, 'G_SHEET');
-    assert.strictEqual(dd?.verificationStatus, 'NEEDS_VERIFICATION');
+    assert.notStrictEqual(dd?.verificationStatus, 'NEEDS_VERIFICATION');
   });
 
   it('supports cross-layout M/S/L pairs via CAR_INTERIOR_ITEMS and COP_PANEL_VIEW subViews without G/I leakage or unpaired M/S crosstalk (Phase A5)', () => {
@@ -3910,8 +3905,9 @@ describe('GAD-F9 Comparison REST API (/api/v1/gads/projects/:id/compare)', () =>
     const unvRes = buildFloorDiffForLift('L1', unvSl, unvApp);
     const f2Finding = unvRes.findings.find((f) => f.findingId === 'fc-L1-f2');
     const f1Finding = unvRes.findings.find((f) => f.findingId === 'fc-L1-f1');
-    assert.ok(f2Finding && f2Finding.classification === 'REQUIRES_ENGINEERING_REVIEW', JSON.stringify(f2Finding));
-    assert.ok(f1Finding && f1Finding.classification === 'REQUIRES_ENGINEERING_REVIEW', JSON.stringify(f1Finding));
+    // Policy A (DEC-022): Differing Side A classifies straight to SUPPLY_LINE_IMPACT; matching both-null Side A clears cleanly
+    assert.ok(f2Finding && f2Finding.classification === 'SUPPLY_LINE_IMPACT', JSON.stringify(f2Finding));
+    assert.strictEqual(f1Finding, undefined);
 
     // 5. FC6 symmetric single-column vs two-column checks:
     // 5a. SL is A-only (no C column) vs Approved has A+C (all C='N') -> 0 diffs
@@ -4023,18 +4019,12 @@ describe('GAD-F9 Comparison REST API (/api/v1/gads/projects/:id/compare)', () =>
     const f2 = res.findings.find((f) => f.findingId === 'fc-L-REV1-f2');
     const f1 = res.findings.find((f) => f.findingId === 'fc-L-REV1-f1');
 
-    assert.ok(f4 && f4.classification === 'REQUIRES_ENGINEERING_REVIEW', JSON.stringify(f4));
-    assert.ok(f4.rationale.includes('Side A OCR unverified'), f4.rationale);
-
-    assert.ok(f3 && f3.classification === 'REQUIRES_ENGINEERING_REVIEW', JSON.stringify(f3));
-    assert.ok(f3.rationale.includes('Side C OCR unverified'), f3.rationale);
-
-    assert.ok(f2 && f2.classification === 'REQUIRES_ENGINEERING_REVIEW', JSON.stringify(f2));
-    assert.ok(f2.rationale.includes('Side A OCR flagged NEEDS_VERIFICATION'), f2.rationale);
-
+    // Policy A (DEC-022): Differing Side A/C compare straight up as SUPPLY_LINE_IMPACT; matching Side A produces no finding
+    assert.ok(f4 && f4.classification === 'SUPPLY_LINE_IMPACT', JSON.stringify(f4));
+    assert.ok(f3 && f3.classification === 'SUPPLY_LINE_IMPACT', JSON.stringify(f3));
+    assert.strictEqual(f2, undefined);
     assert.ok(f1 && f1.classification === 'SUPPLY_LINE_IMPACT', JSON.stringify(f1));
     assert.ok(f1.rationale.includes('Interfloor height 3050 mm → 3200 mm'), f1.rationale);
-    assert.ok(f1.rationale.includes('Side A OCR unverified'), f1.rationale);
   });
 
   it('REV-008: prevents cross-section travel mis-linking and never links MATCH rows', () => {
@@ -4159,8 +4149,8 @@ describe('GAD-F9 Comparison REST API (/api/v1/gads/projects/:id/compare)', () =>
     const gRowA = rowsA.find((r) => r.section === 'G_SHEET_CORE' && r.parameterKey === 'travel');
     const structRowA = rowsA.find((r) => r.section === 'STRUCTURAL_DIM' && r.parameterKey === 'travel');
     assert.ok(gRowA?.linkedFindingId, 'G_SHEET mismatch row should link to its G_SHEET finding');
-    assert.strictEqual(structRowA?.status, 'VERIFY');
-    assert.strictEqual(structRowA?.linkedFindingId, null);
+    assert.strictEqual(structRowA?.status, 'MISMATCH');
+    assert.strictEqual(structRowA?.linkedFindingId, gRowA?.linkedFindingId);
 
     // Case B: G_SHEET travel MATCH + I_SHEET travel mismatch -> G_SHEET MATCH row has linkedFindingId === null
     const resB = runDeterministicComparison({
@@ -5150,7 +5140,8 @@ describe('GAD-F9 Comparison REST API (/api/v1/gads/projects/:id/compare)', () =>
     const pair1Row = mslRows.find((r) => r.slPageNumber === 1);
     const pair2Row = mslRows.find((r) => r.slPageNumber === 2);
     assert.ok(pair1Row && pair2Row);
-    assert.strictEqual(pair1Row.status, 'VERIFY');
+    // Policy A (DEC-022): one-sided missing row reports MISSING (not VERIFY)
+    assert.strictEqual(pair1Row.status, 'MISSING');
     assert.strictEqual(pair2Row.status, 'MISMATCH');
     assert.ok(pair2Row.linkedFindingId);
     assert.notStrictEqual(pair1Row.linkedFindingId, pair2Row.linkedFindingId);

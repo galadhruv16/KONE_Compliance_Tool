@@ -798,17 +798,19 @@ app.close()
       approvedDiscovery: appDisc,
     });
 
+    // Policy A (DEC-022): Identical numeric values resolve to MATCH even on Tier 4 unclassified sheets,
+    // while unmatched sheets still keep ms2Verdict at REQUIRES_REVIEW.
     assert.strictEqual(dec011Comparison.ms2Verdict, 'REQUIRES_REVIEW');
     const wwRow = dec011Comparison.elevatorTables?.[0]?.rows.find(
       (r) => r.parameterKey === 'shaft_width_ww'
     );
-    assert.strictEqual(wwRow?.status, 'VERIFY');
+    assert.strictEqual(wwRow?.status, 'MATCH');
     assert.ok(
       dec011Comparison.findings.some(
         (f) =>
           f.parameterKey === 'shaft_width_ww' &&
           f.classification === 'REQUIRES_ENGINEERING_REVIEW'
-      )
+      ) === false
     );
     assert.ok(
       dec011Comparison.findings.some(

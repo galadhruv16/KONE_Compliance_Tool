@@ -63,7 +63,10 @@ def _find_floor_no_headers(tokens: List[SpatialToken]) -> List[SpatialToken]:
     for ft in floor_only:
         if any(abs(ft.cx - a.cx) <= 0.025 and abs(ft.cy - a.cy) <= 0.025 for a in anchors):
             continue
-        if any(abs(ft.cx - nt.cx) <= 0.025 and abs(ft.cy - nt.cy) <= 0.025 for nt in no_only):
+        if any(
+            abs(ft.cx - nt.cx) <= 0.025 and 0 < (nt.cy - ft.cy) <= 0.025
+            for nt in no_only
+        ):
             anchors.append(ft)
 
     mark_hdrs = [t for t in tokens if re.fullmatch(r"fl[o0][oe]r\s*m[ao]rks?", t.text.strip(), re.I)]
@@ -364,10 +367,10 @@ def verify_floor_chart_outliers(
                 best_val, best_score, _ = max(cands, key=lambda x: x[1])
                 stop["floorDistanceMm"] = best_val
                 cur_int = best_val
-                if best_score >= 0.90 and (cur is None or best_val == int(cur)):
+                if best_score >= 0.85 and (cur is None or best_val == int(cur)):
                     resolved_cleanly = True
 
-        if not resolved_cleanly or cur_int is None or cur_int < 1800 or cur_int > 15000:
+        if not resolved_cleanly or cur_int is None or cur_int < 1800 or cur_int > 25000:
             stop["distanceVerification"] = "NEEDS_VERIFICATION"
 
     fc["travelSumMm"] = _recompute_cumulative_levels(stops)
@@ -644,8 +647,15 @@ def parse_single_floor_chart_strip(
             if min_dx > 0.036:
                 continue
 
-            if closest_col == "DIST" and re.match(r"^\d{3,5}$", txt):
-                distance_mm = int(txt)
+            if closest_col == "DIST":
+                cleaned_d = txt.replace(",", "")
+                m_dist = re.fullmatch(r"(\d{3,5})(?:\.0+)?(?:\s*mm)?", cleaned_d, re.IGNORECASE)
+                if m_dist:
+                    distance_mm = int(m_dist.group(1))
+                else:
+                    m_dist_m = re.fullmatch(r"(\d{1,2}(?:\.\d{1,3})?)\s*m", cleaned_d, re.IGNORECASE)
+                    if m_dist_m:
+                        distance_mm = round(float(m_dist_m.group(1)) * 1000)
             elif closest_col == "A":
                 norm_a = normalize_service_side_token(txt)
                 if norm_a is not None:

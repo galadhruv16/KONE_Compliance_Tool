@@ -11,24 +11,24 @@ import {
   GadSubViewTag,
 } from '../../../types/gad.js';
 import { classifySpecKeyMs2 } from './ms2Classifier.js';
+import { computeTravelSumMm, selectFloorChartForLift } from './floorChartDiff.js';
 import {
   areSpecValuesEquivalent,
   areUnitsCompatible,
-  hasUnverifiedSide,
   normalizeUnitString,
   parseSlashPair,
+  toCanonicalMetricValue,
 } from './specEquivalence.js';
 
-function buildUnverifiedRationale(
+function appendVerificationNote(
+  base: string,
   slParam: GadSpecParamEntry,
-  appParam: GadSpecParamEntry,
-  compTag = ''
+  appParam: GadSpecParamEntry
 ): string {
   const notes = [slParam.verificationNote, appParam.verificationNote]
     .filter((n): n is string => Boolean(n && n.trim()))
     .join('; ');
-  const tag = compTag ? ` (${compTag})` : '';
-  return `${slParam.parameterName}${tag} requires verification ("${slParam.rawValue}" vs "${appParam.rawValue}")${notes ? `: ${notes}` : '.'}`;
+  return notes ? `${base} (Note: ${notes})` : base;
 }
 
 function isComparableFloorsStops(
@@ -122,6 +122,9 @@ export const TIER3_B_FALLBACK_KEYS = new Set<string>([
   'shaft_depth_wd',
   'shaft_headroom_sh',
   'pit_depth_ph',
+  'car_dbg',
+  'cwt_dbg',
+  'guide_rail_dbg',
 ]);
 
 export const MSL_CATEGORIES = new Set<GadSheetCategory>([
@@ -294,10 +297,20 @@ const DIM_TO_GSHEET_ANCHOR: Record<string, string> = {
   travel: 'travel',
 };
 
+export const GSHEET_TO_DIM_ANCHOR: Record<string, string> = {
+  car_internal_width: 'car_width_bb',
+  car_internal_depth: 'car_depth_dd',
+  car_internal_height: 'car_height_ch',
+  door_width: 'door_clear_width_ll',
+  door_height: 'door_clear_height_hh',
+  travel: 'travel',
+};
+
 export function collectHierarchicalStructuralDimsForLift(
   pages: GadPageExtractionResult[],
   targetLift: string,
-  inheritedFromLift: string | null
+  inheritedFromLift: string | null,
+  options?: { floorChartTravelMm?: number | null; floorChartSourcePage?: number | null }
 ): Map<string, GadSpecParamEntry> {
   const resolved = new Map<string, GadSpecParamEntry>();
 
@@ -362,7 +375,9 @@ export function collectHierarchicalStructuralDimsForLift(
 
       for (const item of topSpecEntries) {
         const valKey =
-          item.numericValue !== null ? String(item.numericValue) : item.rawValue.trim().toUpperCase();
+          item.numericValue !== null
+            ? String(toCanonicalMetricValue(item.numericValue, item.unit, normKey).value)
+            : item.rawValue.trim().toUpperCase();
         const isVerified = item.verificationStatus !== 'NEEDS_VERIFICATION';
         const prev = groups.get(valKey);
         if (!prev) {
@@ -430,11 +445,11 @@ export function collectHierarchicalStructuralDimsForLift(
     'B_SHEET',
     (pg, item) => resolveStructuralCandidateTier(pg, item) === 3
   );
-  // Tier 4: Remaining DIMENSION_CALLOUT entries (with DEC-011 NEEDS_VERIFICATION gate on unclassified pages)
+  // Tier 4: Remaining DIMENSION_CALLOUT entries (including non-subset keys from Tiers 2/3)
   collectTier(
     STRUCTURAL_DIM_KEYS,
     undefined,
-    (pg, item) => resolveStructuralCandidateTier(pg, item) === 4
+    (pg, item) => resolveStructuralCandidateTier(pg, item) <= 4
   );
   // Tier 5: Technical Specification table (SPEC_TABLE or G_SHEET) fallback (BB/DD/CH/LL/HH/Travel)
   const gSheetSpecByKey = new Map<string, { item: GadSpecParamEntry; specificity: number }>();
@@ -471,16 +486,41 @@ export function collectHierarchicalStructuralDimsForLift(
     const gMatch = gSheetSpecByKey.get(gSpecKey);
     if (gMatch) {
       const fallbackNote =
-        'Not detected on I/A/B layout sheets; fell back to G-Sheet Technical Spec (verify layout drawing)';
+        'Sourced from G-Sheet Technical Spec fallback';
       const existingNote = gMatch.item.verificationNote?.trim();
       resolved.set(dimKey, {
         ...gMatch.item,
         canonicalKey: dimKey,
         fallbackSource: 'G_SHEET',
-        verificationStatus: 'NEEDS_VERIFICATION',
+        verificationStatus: gMatch.item.verificationStatus ?? 'VERIFIED',
         verificationNote: existingNote ? `${existingNote}; ${fallbackNote}` : fallbackNote,
       });
     }
+  }
+
+  // Floor Chart travel sum fallback if travel is absent from I/A/B/G sheets
+  if (
+    !resolved.has('travel') &&
+    typeof options?.floorChartTravelMm === 'number' &&
+    Number.isFinite(options.floorChartTravelMm) &&
+    options.floorChartTravelMm > 0
+  ) {
+    resolved.set('travel', {
+      canonicalKey: 'travel',
+      parameterName: 'Travel',
+      rawValue: `${Math.round(options.floorChartTravelMm)} mm`,
+      numericValue: Math.round(options.floorChartTravelMm),
+      unit: 'mm',
+      elevatorScope: [targetLift],
+      sourcePage: options.floorChartSourcePage ?? 0,
+      sourceRegion: 'DIMENSION_CALLOUT',
+      extractionMethod: 'HYBRID',
+      sourceView: 'FLOOR_CHART_SCHEDULE',
+      confidence: 0.9,
+      fallbackSource: 'B_SHEET',
+      verificationStatus: 'VERIFIED',
+      verificationNote: 'Sourced from Floor Chart interfloor height sum',
+    });
   }
 
   // Drop legacy unsplit guide_rail_dbg if split car_dbg / cwt_dbg are already resolved
@@ -786,54 +826,38 @@ export function buildLayer1SpecDiffs(params: {
         sheetCode,
         isGTravel,
       } = opts;
-      if (hasUnverifiedSide(slParam, appParam)) {
-        if (isGTravel) gSheetTravelFindingLifts.add(liftId);
-        pushSpecBucket(
-          `verify|${pair.pairId}|${canonKey}|${slParam.rawValue}|${appParam.rawValue}`,
-          {
-            liftId,
-            inheritedFrom,
-            sheetCategory,
-            sheetCode,
-            slPageNumber: slParam.sourcePage,
-            approvedPageNumber: appParam.sourcePage,
-            parameterKey: canonKey,
-            title: `${slParam.parameterName} Requires Verification`,
-            slValue: slParam.rawValue,
-            approvedValue: appParam.rawValue,
-            classification: 'REQUIRES_ENGINEERING_REVIEW',
-            rationale: buildUnverifiedRationale(slParam, appParam),
-          }
-        );
-      } else if (!areSpecValuesEquivalent(canonKey, slParam, appParam)) {
-        if (isGTravel) gSheetTravelFindingLifts.add(liftId);
-        const cls = resolveMismatchClassification(canonKey, slParam, appParam);
-        const unparseablePair =
-          canonKey === 'floors_stops' && !isComparableFloorsStops(slParam, appParam);
-        pushSpecBucket(
-          `${pair.pairId}|${canonKey}|${slParam.rawValue}|${appParam.rawValue}`,
-          {
-            liftId,
-            inheritedFrom,
-            sheetCategory,
-            sheetCode,
-            slPageNumber: slParam.sourcePage,
-            approvedPageNumber: appParam.sourcePage,
-            parameterKey: canonKey,
-            title: `${slParam.parameterName} Mismatch`,
-            slValue: slParam.rawValue,
-            approvedValue: appParam.rawValue,
-            classification: cls,
-            rationale: unparseablePair
-              ? `${slParam.parameterName} value ("${slParam.rawValue}" vs "${appParam.rawValue}") could not be parsed as a numeric floors/stops pair; verify engineering impact.`
-              : cls === 'SUPPLY_LINE_IMPACT'
-                ? `${slParam.parameterName} changed from "${slParam.rawValue}" (SL) to "${appParam.rawValue}" (Approved), impacting factory specification.`
-                : cls === 'LOCAL_CONSTRUCTION_ONLY'
-                  ? `${slParam.parameterName} changed from "${slParam.rawValue}" (SL) to "${appParam.rawValue}" (Approved); local / non-blocking difference (does not block MS2).`
-                  : `Specification difference detected on ${slParam.parameterName}; verify engineering impact.`,
-          }
-        );
+      // Policy A (DEC-022): Compare values straight up first so clean matches never trigger review noise.
+      if (areSpecValuesEquivalent(canonKey, slParam, appParam)) {
+        return;
       }
+      if (isGTravel) gSheetTravelFindingLifts.add(liftId);
+      const cls = resolveMismatchClassification(canonKey, slParam, appParam);
+      const unparseablePair =
+        canonKey === 'floors_stops' && !isComparableFloorsStops(slParam, appParam);
+      const baseRationale = unparseablePair
+        ? `${slParam.parameterName} value ("${slParam.rawValue}" vs "${appParam.rawValue}") could not be parsed as a numeric floors/stops pair; verify engineering impact.`
+        : cls === 'SUPPLY_LINE_IMPACT'
+          ? `${slParam.parameterName} changed from "${slParam.rawValue}" (SL) to "${appParam.rawValue}" (Approved), impacting factory specification.`
+          : cls === 'LOCAL_CONSTRUCTION_ONLY'
+            ? `${slParam.parameterName} changed from "${slParam.rawValue}" (SL) to "${appParam.rawValue}" (Approved); local / non-blocking difference (does not block MS2).`
+            : `Specification difference detected on ${slParam.parameterName} ("${slParam.rawValue}" vs "${appParam.rawValue}"); verify engineering impact.`;
+      pushSpecBucket(
+        `${pair.pairId}|${canonKey}|${slParam.rawValue}|${appParam.rawValue}`,
+        {
+          liftId,
+          inheritedFrom,
+          sheetCategory,
+          sheetCode,
+          slPageNumber: slParam.sourcePage,
+          approvedPageNumber: appParam.sourcePage,
+          parameterKey: canonKey,
+          title: `${slParam.parameterName} Mismatch`,
+          slValue: slParam.rawValue,
+          approvedValue: appParam.rawValue,
+          classification: cls,
+          rationale: appendVerificationNote(baseRationale, slParam, appParam),
+        }
+      );
     };
 
     for (const liftId of pairLifts) {
@@ -843,6 +867,36 @@ export function buildLayer1SpecDiffs(params: {
       if (pairHasGTable) {
         const slGSpecs = collectGCoreSpecMapForLift(slPairPages, liftId, inheritedFrom);
         const appGSpecs = collectGCoreSpecMapForLift(appPairPages, liftId, inheritedFrom);
+        const slFc = selectFloorChartForLift(extraction.slPages, liftId, inheritedFrom);
+        const appFc = selectFloorChartForLift(extraction.approvedPages, liftId, inheritedFrom);
+        const slFallbackDims = collectHierarchicalStructuralDimsForLift(
+          extraction.slPages,
+          liftId,
+          inheritedFrom,
+          { floorChartTravelMm: computeTravelSumMm(slFc), floorChartSourcePage: slFc?.sourcePage ?? null }
+        );
+        const appFallbackDims = collectHierarchicalStructuralDimsForLift(
+          extraction.approvedPages,
+          liftId,
+          inheritedFrom,
+          { floorChartTravelMm: computeTravelSumMm(appFc), floorChartSourcePage: appFc?.sourcePage ?? null }
+        );
+        for (const [gKey, dimKey] of Object.entries(GSHEET_TO_DIM_ANCHOR)) {
+          if (!slGSpecs.has(gKey) && slFallbackDims.has(dimKey)) {
+            const dimItem = slFallbackDims.get(dimKey)!;
+            slGSpecs.set(gKey, {
+              ...dimItem,
+              canonicalKey: gKey,
+            });
+          }
+          if (!appGSpecs.has(gKey) && appFallbackDims.has(dimKey)) {
+            const dimItem = appFallbackDims.get(dimKey)!;
+            appGSpecs.set(gKey, {
+              ...dimItem,
+              canonicalKey: gKey,
+            });
+          }
+        }
         const allGKeys = new Set<string>([...slGSpecs.keys(), ...appGSpecs.keys()]);
         for (const canonKey of allGKeys) {
           const slParam = slGSpecs.get(canonKey);
@@ -1074,15 +1128,19 @@ export function buildLayer1SpecDiffs(params: {
     // Hierarchical I_SHEET -> A_SHEET/B_SHEET fallback resolution for all 14 structural dims
     for (const liftId of hydratedElevators) {
       const inheritedFrom = inheritanceMap.get(liftId) ?? null;
+      const slFcHier = selectFloorChartForLift(extraction.slPages, liftId, inheritedFrom);
+      const appFcHier = selectFloorChartForLift(extraction.approvedPages, liftId, inheritedFrom);
       const slDims = collectHierarchicalStructuralDimsForLift(
         extraction.slPages,
         liftId,
-        inheritedFrom
+        inheritedFrom,
+        { floorChartTravelMm: computeTravelSumMm(slFcHier), floorChartSourcePage: slFcHier?.sourcePage ?? null }
       );
       const appDims = collectHierarchicalStructuralDimsForLift(
         extraction.approvedPages,
         liftId,
-        inheritedFrom
+        inheritedFrom,
+        { floorChartTravelMm: computeTravelSumMm(appFcHier), floorChartSourcePage: appFcHier?.sourcePage ?? null }
       );
 
       const allDimKeys = new Set<string>([...slDims.keys(), ...appDims.keys()]);
@@ -1127,32 +1185,7 @@ export function buildLayer1SpecDiffs(params: {
           continue;
         }
 
-        if (hasUnverifiedSide(slParam, appParam)) {
-          const slPg = slPagesByNo.get(slParam.sourcePage);
-          const appPg = appPagesByNo.get(appParam.sourcePage);
-          const dimSheetCode =
-            slPg?.sheetCode && appPg?.sheetCode && slPg.sheetCode !== appPg.sheetCode
-              ? `${slPg.sheetCode} ↔ ${appPg.sheetCode}`
-              : (appPg?.sheetCode ?? slPg?.sheetCode ?? null);
-          const compTag = slParam.component ?? appParam.component ?? '';
-          pushSpecBucket(
-            `verify|hier|${canonKey}|${slParam.sourcePage}|${appParam.sourcePage}|${slParam.rawValue}|${appParam.rawValue}`,
-            {
-              liftId,
-              inheritedFrom,
-              sheetCategory: resolveStructuralFindingCategory(slParam, appParam, slPg, appPg),
-              sheetCode: dimSheetCode,
-              slPageNumber: slParam.sourcePage,
-              approvedPageNumber: appParam.sourcePage,
-              parameterKey: canonKey,
-              title: `${slParam.parameterName} Requires Verification`,
-              slValue: slParam.rawValue,
-              approvedValue: appParam.rawValue,
-              classification: 'REQUIRES_ENGINEERING_REVIEW',
-              rationale: buildUnverifiedRationale(slParam, appParam, compTag),
-            }
-          );
-        } else if (!areSpecValuesEquivalent(canonKey, slParam, appParam)) {
+        if (!areSpecValuesEquivalent(canonKey, slParam, appParam)) {
           const slPg = slPagesByNo.get(slParam.sourcePage);
           const appPg = appPagesByNo.get(appParam.sourcePage);
           const dimSheetCode =
@@ -1161,6 +1194,7 @@ export function buildLayer1SpecDiffs(params: {
               : (appPg?.sheetCode ?? slPg?.sheetCode ?? null);
           const cls = resolveMismatchClassification(canonKey, slParam, appParam);
           const compTag = slParam.component ?? appParam.component ?? '';
+          const baseRationale = `${slParam.parameterName}${compTag ? ` (${compTag})` : ''} changed from "${slParam.rawValue}" (SL p${slParam.sourcePage}${slPg?.sheetCode ? ` ${slPg.sheetCode}` : ''}) to "${appParam.rawValue}" (Approved p${appParam.sourcePage}${appPg?.sheetCode ? ` ${appPg.sheetCode}` : ''})${cls === 'SUPPLY_LINE_IMPACT' ? ', impacting factory specification.' : '.'}`;
           pushSpecBucket(
             `hier|${canonKey}|${slParam.sourcePage}|${appParam.sourcePage}|${slParam.rawValue}|${appParam.rawValue}`,
             {
@@ -1175,7 +1209,36 @@ export function buildLayer1SpecDiffs(params: {
               slValue: slParam.rawValue,
               approvedValue: appParam.rawValue,
               classification: cls,
-              rationale: `${slParam.parameterName}${compTag ? ` (${compTag})` : ''} changed from "${slParam.rawValue}" (SL p${slParam.sourcePage}${slPg?.sheetCode ? ` ${slPg.sheetCode}` : ''}) to "${appParam.rawValue}" (Approved p${appParam.sourcePage}${appPg?.sheetCode ? ` ${appPg.sheetCode}` : ''}), impacting factory specification.`,
+              rationale: appendVerificationNote(baseRationale, slParam, appParam),
+            }
+          );
+        } else if (
+          (slParam.alternateValues && slParam.alternateValues.length > 0) ||
+          (appParam.alternateValues && appParam.alternateValues.length > 0)
+        ) {
+          const slPg = slPagesByNo.get(slParam.sourcePage);
+          const appPg = appPagesByNo.get(appParam.sourcePage);
+          const dimSheetCode =
+            slPg?.sheetCode && appPg?.sheetCode && slPg.sheetCode !== appPg.sheetCode
+              ? `${slPg.sheetCode} ↔ ${appPg.sheetCode}`
+              : (appPg?.sheetCode ?? slPg?.sheetCode ?? null);
+          const compTag = slParam.component ?? appParam.component ?? '';
+          const baseRationale = `${slParam.parameterName}${compTag ? ` (${compTag})` : ''} matched "${slParam.rawValue}" vs "${appParam.rawValue}", but conflicting values exist on the same sheet tier.`;
+          pushSpecBucket(
+            `conflict|hier|${canonKey}|${slParam.sourcePage}|${appParam.sourcePage}|${slParam.rawValue}|${(slParam.alternateValues ?? []).join(',')}|${(appParam.alternateValues ?? []).join(',')}`,
+            {
+              liftId,
+              inheritedFrom,
+              sheetCategory: resolveStructuralFindingCategory(slParam, appParam, slPg, appPg),
+              sheetCode: dimSheetCode,
+              slPageNumber: slParam.sourcePage,
+              approvedPageNumber: appParam.sourcePage,
+              parameterKey: canonKey,
+              title: `${slParam.parameterName} Conflicting Values on Sheet`,
+              slValue: slParam.rawValue,
+              approvedValue: appParam.rawValue,
+              classification: 'REQUIRES_ENGINEERING_REVIEW',
+              rationale: appendVerificationNote(baseRationale, slParam, appParam),
             }
           );
         }
@@ -1189,36 +1252,17 @@ export function buildLayer1SpecDiffs(params: {
 
       for (const [canonKey, slParam] of slAllSpecs.entries()) {
         if (!isRelocatableEntityKey(canonKey)) continue;
-        if (comparedPairEntityKeys.has(`${liftId}|${canonKey}`)) continue;
+        if (
+          comparedPairEntityKeys.has(`${liftId}|${canonKey}`) ||
+          comparedPairEntityKeys.has(`${liftId}|${normalizeDimKey(canonKey)}`)
+        ) {
+          continue;
+        }
 
         const appParam = appAllSpecs.get(canonKey);
         if (!appParam) continue;
 
-        if (hasUnverifiedSide(slParam, appParam)) {
-          const slPg = slPagesByNo.get(slParam.sourcePage);
-          const appPg = appPagesByNo.get(appParam.sourcePage);
-          const crossSheetCode =
-            slPg?.sheetCode && appPg?.sheetCode && slPg.sheetCode !== appPg.sheetCode
-              ? `${slPg.sheetCode} ↔ ${appPg.sheetCode}`
-              : (appPg?.sheetCode ?? slPg?.sheetCode ?? null);
-          pushSpecBucket(
-            `verify|relocated|${canonKey}|${slParam.sourcePage}|${appParam.sourcePage}|${slParam.rawValue}|${appParam.rawValue}`,
-            {
-              liftId,
-              inheritedFrom,
-              sheetCategory: appPg?.sheetCategory ?? slPg?.sheetCategory ?? 'LAYOUT_B_SHEET',
-              sheetCode: crossSheetCode,
-              slPageNumber: slParam.sourcePage,
-              approvedPageNumber: appParam.sourcePage,
-              parameterKey: canonKey,
-              title: `${slParam.parameterName} Requires Verification`,
-              slValue: slParam.rawValue,
-              approvedValue: appParam.rawValue,
-              classification: 'REQUIRES_ENGINEERING_REVIEW',
-              rationale: buildUnverifiedRationale(slParam, appParam),
-            }
-          );
-        } else if (!areSpecValuesEquivalent(canonKey, slParam, appParam)) {
+        if (!areSpecValuesEquivalent(canonKey, slParam, appParam)) {
           const slPg = slPagesByNo.get(slParam.sourcePage);
           const appPg = appPagesByNo.get(appParam.sourcePage);
           const crossSheetCode =
@@ -1226,6 +1270,12 @@ export function buildLayer1SpecDiffs(params: {
               ? `${slPg.sheetCode} ↔ ${appPg.sheetCode}`
               : (appPg?.sheetCode ?? slPg?.sheetCode ?? null);
           const cls = resolveMismatchClassification(canonKey, slParam, appParam);
+          const baseRationale =
+            cls === 'SUPPLY_LINE_IMPACT'
+              ? `${slParam.parameterName} changed from "${slParam.rawValue}" (SL p${slParam.sourcePage}${slPg?.sheetCode ? ` ${slPg.sheetCode}` : ''}) to "${appParam.rawValue}" (Approved p${appParam.sourcePage}${appPg?.sheetCode ? ` ${appPg.sheetCode}` : ''}), impacting factory specification.`
+              : cls === 'LOCAL_CONSTRUCTION_ONLY'
+                ? `${slParam.parameterName} changed from "${slParam.rawValue}" (SL p${slParam.sourcePage}${slPg?.sheetCode ? ` ${slPg.sheetCode}` : ''}) to "${appParam.rawValue}" (Approved p${appParam.sourcePage}${appPg?.sheetCode ? ` ${appPg.sheetCode}` : ''}); local / non-blocking difference (does not block MS2).`
+                : `${slParam.parameterName} differs between SL p${slParam.sourcePage}${slPg?.sheetCode ? ` ${slPg.sheetCode}` : ''} ("${slParam.rawValue}") and relocated Approved table on p${appParam.sourcePage}${appPg?.sheetCode ? ` ${appPg.sheetCode}` : ''} ("${appParam.rawValue}"); verify engineering impact.`;
           pushSpecBucket(
             `relocated|${canonKey}|${slParam.sourcePage}|${appParam.sourcePage}|${slParam.rawValue}|${appParam.rawValue}`,
             {
@@ -1240,12 +1290,7 @@ export function buildLayer1SpecDiffs(params: {
               slValue: slParam.rawValue,
               approvedValue: appParam.rawValue,
               classification: cls,
-              rationale:
-                cls === 'SUPPLY_LINE_IMPACT'
-                  ? `${slParam.parameterName} changed from "${slParam.rawValue}" (SL p${slParam.sourcePage}${slPg?.sheetCode ? ` ${slPg.sheetCode}` : ''}) to "${appParam.rawValue}" (Approved p${appParam.sourcePage}${appPg?.sheetCode ? ` ${appPg.sheetCode}` : ''}), impacting factory specification.`
-                  : cls === 'LOCAL_CONSTRUCTION_ONLY'
-                    ? `${slParam.parameterName} changed from "${slParam.rawValue}" (SL p${slParam.sourcePage}${slPg?.sheetCode ? ` ${slPg.sheetCode}` : ''}) to "${appParam.rawValue}" (Approved p${appParam.sourcePage}${appPg?.sheetCode ? ` ${appPg.sheetCode}` : ''}); local / non-blocking difference (does not block MS2).`
-                    : `${slParam.parameterName} differs between SL p${slParam.sourcePage}${slPg?.sheetCode ? ` ${slPg.sheetCode}` : ''} ("${slParam.rawValue}") and relocated Approved table on p${appParam.sourcePage}${appPg?.sheetCode ? ` ${appPg.sheetCode}` : ''} ("${appParam.rawValue}"); verify engineering impact.`,
+              rationale: appendVerificationNote(baseRationale, slParam, appParam),
             }
           );
         }
@@ -1284,23 +1329,14 @@ export function buildLayer1SpecDiffs(params: {
           );
           continue;
         }
-        if (hasUnverifiedSide(slParam, appParam)) {
-          pushSpecBucket(`verify|${canonKey}|${slParam.rawValue}|${appParam.rawValue}`, {
-            liftId,
-            inheritedFrom,
-            sheetCategory: 'G_SHEET',
-            sheetCode: null,
-            slPageNumber: slParam.sourcePage,
-            approvedPageNumber: appParam.sourcePage,
-            parameterKey: canonKey,
-            title: `${slParam.parameterName} Requires Verification`,
-            slValue: slParam.rawValue,
-            approvedValue: appParam.rawValue,
-            classification: 'REQUIRES_ENGINEERING_REVIEW',
-            rationale: buildUnverifiedRationale(slParam, appParam),
-          });
-        } else if (!areSpecValuesEquivalent(canonKey, slParam, appParam)) {
+        if (!areSpecValuesEquivalent(canonKey, slParam, appParam)) {
           const cls = resolveMismatchClassification(canonKey, slParam, appParam);
+          const baseRationale =
+            cls === 'SUPPLY_LINE_IMPACT'
+              ? `${slParam.parameterName} changed from "${slParam.rawValue}" (SL) to "${appParam.rawValue}" (Approved), impacting factory specification.`
+              : cls === 'LOCAL_CONSTRUCTION_ONLY'
+                ? `${slParam.parameterName} changed from "${slParam.rawValue}" (SL) to "${appParam.rawValue}" (Approved); local / non-blocking difference (does not block MS2).`
+                : `Specification difference detected on ${slParam.parameterName}; verify engineering impact.`;
           pushSpecBucket(`${canonKey}|${slParam.rawValue}|${appParam.rawValue}`, {
             liftId,
             inheritedFrom,
@@ -1313,12 +1349,7 @@ export function buildLayer1SpecDiffs(params: {
             slValue: slParam.rawValue,
             approvedValue: appParam.rawValue,
             classification: cls,
-            rationale:
-              cls === 'SUPPLY_LINE_IMPACT'
-                ? `${slParam.parameterName} changed from "${slParam.rawValue}" (SL) to "${appParam.rawValue}" (Approved), impacting factory specification.`
-                : cls === 'LOCAL_CONSTRUCTION_ONLY'
-                  ? `${slParam.parameterName} changed from "${slParam.rawValue}" (SL) to "${appParam.rawValue}" (Approved); local / non-blocking difference (does not block MS2).`
-                  : `Specification difference detected on ${slParam.parameterName}; verify engineering impact.`,
+            rationale: appendVerificationNote(baseRationale, slParam, appParam),
           });
         }
       }

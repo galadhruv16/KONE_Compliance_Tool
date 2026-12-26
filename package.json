@@ -13,6 +13,7 @@
     "dev": "node scripts/bootstrap.mjs --dev",
     "build": "node scripts/bootstrap.mjs --build-only",
     "test": "npm --prefix backend test",
-    "eval:corpus": "npm --prefix backend run eval:corpus"
+    "eval:corpus": "npm --prefix backend run eval:corpus",
+    "package:exe": "node scripts/build-windows-exe.mjs"
   }
 }
