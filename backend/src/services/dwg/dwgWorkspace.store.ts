@@ -46,6 +46,7 @@ import {
   ProjectNotFoundError,
 } from '../gads/workspace/errors.js';
 import {
+  assertSufficientDiskSpace,
   PROJECT_ID_PATTERN,
   WorkspaceFilesystem,
 } from '../gads/workspace/filesystem.js';
@@ -432,6 +433,7 @@ export class DwgWorkspaceStore {
         return { ...entry, uploadedFiles: filtered };
       });
       try {
+        let totalUploadBytes = 0;
         for (const entry of normalizedEntries) {
           if (entry.uploadedFiles.length === 0) {
             throw new PdfValidationError(
@@ -440,7 +442,16 @@ export class DwgWorkspaceStore {
               400
             );
           }
+          for (const f of entry.uploadedFiles) {
+            try {
+              const st = await fs.stat(f.tempPath);
+              totalUploadBytes += st.size;
+            } catch {
+              // Missing temp file will fail downstream with normal ingest error
+            }
+          }
         }
+        await assertSufficientDiskSpace(projectDir, totalUploadBytes * 3);
       } catch (err) {
         this.progressTracker.fail(
           projectId,

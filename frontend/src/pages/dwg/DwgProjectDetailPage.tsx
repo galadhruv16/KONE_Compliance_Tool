@@ -2,6 +2,7 @@ import React, { useEffect } from 'react';
 import { AppHeader } from '../../components/common/AppHeader.js';
 import { HighResProofViewerModal } from '../../components/common/HighResProofViewerModal.js';
 import { gadProjectDetailStyles as styles } from '../../components/gads/project/GadProjectDetail.styles.js';
+import { useBeforeUnloadGuard } from '../../hooks/useBeforeUnloadGuard.js';
 import { useDwgProjectWorkspace } from '../../hooks/useDwgProjectWorkspace.js';
 import { getDwgThumbnailUrl } from '../../services/dwgApi.js';
 import type { DwgProjectStep, DwgProjectWorkspace } from '../../types/dwg.js';
@@ -83,6 +84,7 @@ export const DwgProjectDetailPage: React.FC<DwgProjectDetailPageProps> = ({
   } = useDwgProjectWorkspace(projectId);
 
   const rerunRequested = new URLSearchParams(search).get('rerun') === '1';
+  useBeforeUnloadGuard(isAnyActionRunning || isAnalyzing);
 
   const handleNavigateStep = (
     nextStep: DwgProjectStep,

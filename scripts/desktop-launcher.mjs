@@ -53,32 +53,53 @@ async function pickFreePort(start = 5050, end = 5099) {
   throw new Error(`No free local port found between ${start} and ${end}.`);
 }
 
+function probeHealthJson(url, timeoutMs = 1500) {
+  return new Promise((resolve) => {
+    const req = http.get(url, (res) => {
+      let body = '';
+      res.setEncoding('utf8');
+      res.on('data', (chunk) => {
+        if (body.length < 16384) body += chunk;
+      });
+      res.on('end', () => {
+        if (!res.statusCode || res.statusCode < 200 || res.statusCode >= 300) {
+          resolve(null);
+          return;
+        }
+        try {
+          const parsed = JSON.parse(body);
+          resolve(parsed);
+        } catch {
+          resolve(null);
+        }
+      });
+    });
+    req.on('error', () => resolve(null));
+    req.setTimeout(timeoutMs, () => {
+      req.destroy();
+      resolve(null);
+    });
+  });
+}
+
 function waitForHealth(url, timeoutMs = 45000) {
   const deadline = Date.now() + timeoutMs;
   return new Promise((resolve, reject) => {
-    const attempt = () => {
-      const req = http.get(url, (res) => {
-        res.resume();
-        if (res.statusCode && res.statusCode >= 200 && res.statusCode < 300) {
-          resolve();
-          return;
-        }
-        if (Date.now() >= deadline) {
-          reject(new Error(`Server responded with HTTP ${res.statusCode} at ${url}`));
-          return;
-        }
-        setTimeout(attempt, 350);
-      });
-      req.on('error', () => {
-        if (Date.now() >= deadline) {
-          reject(new Error(`Timed out waiting for local server at ${url}`));
-          return;
-        }
-        setTimeout(attempt, 350);
-      });
-      req.setTimeout(2500, () => req.destroy());
+    const attempt = async () => {
+      const json = await probeHealthJson(url, 2500);
+      if (json?.success && json?.data?.status === 'UP') {
+        resolve();
+        return;
+      }
+      if (Date.now() >= deadline) {
+        reject(new Error(`Timed out waiting for local server at ${url}`));
+        return;
+      }
+      setTimeout(() => {
+        void attempt();
+      }, 350);
     };
-    attempt();
+    void attempt();
   });
 }
 
@@ -112,15 +133,96 @@ function killTree(child) {
   }
 }
 
+function readLockFile(lockPath) {
+  try {
+    if (!fs.existsSync(lockPath)) return null;
+    const raw = fs.readFileSync(lockPath, 'utf8');
+    const parsed = JSON.parse(raw);
+    if (
+      parsed &&
+      Number.isInteger(parsed.pid) &&
+      parsed.pid > 0 &&
+      Number.isInteger(parsed.port) &&
+      parsed.port > 0
+    ) {
+      return parsed;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function writeLockAtomic(lockPath, payload) {
+  const tmpPath = `${lockPath}.${process.pid}.tmp`;
+  fs.writeFileSync(tmpPath, JSON.stringify(payload, null, 2), 'utf8');
+  fs.renameSync(tmpPath, lockPath);
+}
+
+function removeOwnLock(lockPath, ownerPid) {
+  try {
+    const existing = readLockFile(lockPath);
+    if (!existing || existing.pid === ownerPid) {
+      fs.rmSync(lockPath, { force: true });
+    }
+  } catch {
+    // Ignore cleanup errors during shutdown
+  }
+}
+
+function hasVcRuntime() {
+  if (process.platform !== 'win32') return true;
+  const candidates = [
+    path.join(APP_ROOT, 'runtime', 'python', 'vcruntime140_1.dll'),
+    path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'vcruntime140_1.dll'),
+  ];
+  return candidates.some((p) => fs.existsSync(p));
+}
+
 async function main() {
   if (!fs.existsSync(SERVER_ENTRY)) {
     throw new Error(`Missing backend entrypoint: ${SERVER_ENTRY}`);
   }
-  const port = await pickFreePort(5050, 5099);
+
   const appDataDir = resolveAppDataDir();
+  const logsDir = path.join(appDataDir, 'logs');
+  const logFilePath = path.join(logsDir, 'app.log');
+  const lockPath = path.join(appDataDir, 'server.lock');
+
   fs.mkdirSync(path.join(appDataDir, 'workspaces'), { recursive: true });
   fs.mkdirSync(path.join(appDataDir, 'dwg_workspaces'), { recursive: true });
+  fs.mkdirSync(logsDir, { recursive: true });
 
+  // Single-instance check: reuse an already-running healthy local instance
+  // so two processes never race on the same data directory.
+  const existingLock = readLockFile(lockPath);
+  if (existingLock) {
+    const existingUrl = `http://127.0.0.1:${existingLock.port}`;
+    const health = await probeHealthJson(`${existingUrl}/api/v1/health`, 1500);
+    if (
+      health?.success &&
+      health?.data?.status === 'UP' &&
+      health?.data?.service === 'kone-compliance-checker'
+    ) {
+      console.log('==============================================================');
+      console.log('  KONE Compliance Tool is already running.');
+      console.log(`  Opening browser to ${existingUrl}`);
+      console.log('==============================================================');
+      if (!process.argv.includes('--no-browser')) {
+        openBrowser(existingUrl);
+      }
+      return;
+    }
+    fs.rmSync(lockPath, { force: true });
+  }
+
+  if (!hasVcRuntime()) {
+    console.warn(
+      '[warning] vcruntime140_1.dll was not detected. If OCR fails to start, install Microsoft Visual C++ 2015-2022 Redistributable (x64).'
+    );
+  }
+
+  const port = await pickFreePort(5050, 5099);
   const pythonPath = resolvePythonPath();
   const bundledOda = path.join(APP_ROOT, 'runtime', 'oda', 'ODAFileConverter.exe');
 
@@ -131,6 +233,9 @@ async function main() {
     NODE_ENV: 'production',
     KONE_SERVE_FRONTEND: 'true',
     KONE_APP_DATA_DIR: appDataDir,
+    KONE_LOG_DIR: logsDir,
+    KONE_PARENT_PID: String(process.pid),
+    REQUEST_TIMEOUT_MS: '1800000',
     OFFLINE_STRICT: 'true',
     ...(pythonPath ? { GAD_PYTHON_PATH: pythonPath } : {}),
     ...(fs.existsSync(bundledOda) ? { DWG_ODA_CONVERTER_PATH: bundledOda } : {}),
@@ -139,6 +244,7 @@ async function main() {
   console.log('==============================================================');
   console.log('  KONE Compliance Tool — Offline Desktop Edition');
   console.log(`  Data Folder : ${appDataDir}`);
+  console.log(`  Log File    : ${logFilePath}`);
   console.log(`  Python OCR  : ${pythonPath || 'NOT FOUND (check install)'}`);
   console.log(`  UI Assets   : ${fs.existsSync(FRONTEND_DIST) ? 'Bundled' : 'Missing'}`);
   console.log('==============================================================');
@@ -150,16 +256,27 @@ async function main() {
     windowsHide: true,
   });
 
+  writeLockAtomic(lockPath, {
+    pid: process.pid,
+    serverPid: serverChild.pid ?? null,
+    port,
+    startedAt: new Date().toISOString(),
+  });
+
   let shuttingDown = false;
   const shutdown = (code = 0) => {
     if (shuttingDown) return;
     shuttingDown = true;
     killTree(serverChild);
+    removeOwnLock(lockPath, process.pid);
     process.exit(code);
   };
 
   process.on('SIGINT', () => shutdown(0));
   process.on('SIGTERM', () => shutdown(0));
+  process.on('exit', () => {
+    removeOwnLock(lockPath, process.pid);
+  });
   serverChild.on('exit', (code) => {
     if (!shuttingDown) shutdown(code ?? 0);
   });

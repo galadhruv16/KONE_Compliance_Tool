@@ -2,6 +2,7 @@ import React, { useEffect } from 'react';
 import { AppHeader } from '../components/common/AppHeader.js';
 import { HighResProofViewerModal } from '../components/common/HighResProofViewerModal.js';
 import { gadProjectDetailStyles as styles } from '../components/gads/project/GadProjectDetail.styles.js';
+import { useBeforeUnloadGuard } from '../hooks/useBeforeUnloadGuard.js';
 import { useGadProjectWorkspace } from '../hooks/useGadProjectWorkspace.js';
 import { getGadThumbnailUrl } from '../services/gadApi.js';
 import type { GadProjectStep, GadProjectWorkspace } from '../types/gad.js';
@@ -93,6 +94,7 @@ export const GadProjectDetailPage: React.FC<GadProjectDetailPageProps> = ({
   } = useGadProjectWorkspace(projectId);
 
   const rerunRequested = new URLSearchParams(search).get('rerun') === '1';
+  useBeforeUnloadGuard(isAnyActionRunning || isAnalyzing);
 
   const navigateStep = (nextStep: GadProjectStep, opts?: { replace?: boolean; search?: string }) => {
     clearTransientErrors();

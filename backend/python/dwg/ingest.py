@@ -695,7 +695,11 @@ def ingest_cad_slot(config: Dict[str, Any]) -> Dict[str, Any]:
                         page_number=file_index + 1,
                     )
             else:
-                max_workers = min(4, os.cpu_count() or 2)
+                try:
+                    _cfg_pool = int(os.environ.get("DWG_MAX_POOL_WORKERS", "2"))
+                except ValueError:
+                    _cfg_pool = 2
+                max_workers = max(1, min(_cfg_pool, os.cpu_count() or 2))
                 with ProcessPoolExecutor(max_workers=max_workers) as executor:
                     futures = {
                         executor.submit(_inspect_dxf_file, task): task

@@ -14,6 +14,10 @@ from pdf_utils import emit_progress  # noqa: E402
 
 
 MAX_THUMB_DIMENSION_PX = 340
+try:
+    MAX_PDF_PAGES = max(1, int(os.environ.get("GAD_MAX_PDF_PAGES", "250")))
+except ValueError:
+    MAX_PDF_PAGES = 250
 
 
 def classify_page_encoding(
@@ -82,6 +86,16 @@ def inspect_and_render(pdf_path: Path, thumbs_dir: Path) -> Dict[str, Any]:
                 "ok": False,
                 "code": "EMPTY_PDF_FILE",
                 "message": "Uploaded PDF contains zero pages.",
+            }
+
+        if doc.page_count > MAX_PDF_PAGES:
+            return {
+                "ok": False,
+                "code": "PDF_PAGE_LIMIT_EXCEEDED",
+                "message": (
+                    f"Uploaded PDF has {doc.page_count} pages, exceeding the maximum "
+                    f"limit of {MAX_PDF_PAGES} pages."
+                ),
             }
 
         metadata = doc.metadata or {}

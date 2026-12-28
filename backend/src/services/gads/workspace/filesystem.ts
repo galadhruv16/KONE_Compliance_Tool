@@ -2,10 +2,128 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { GadPdfSlotKey } from '../../../types/gad.js';
+import { PdfValidationError } from '../pdfInventory.service.js';
 import { InvalidWorkspaceIdError } from './errors.js';
 
 export const PROJECT_ID_PATTERN = /^[a-z0-9][a-z0-9_-]{2,63}$/;
 export const WORKSPACE_SUBDIRS = ['files', 'pages', 'crops', 'reports'] as const;
+
+export function getMinFreeDiskBytes(): number {
+  const raw = process.env.KONE_MIN_FREE_DISK_MB;
+  const parsed = raw ? parseInt(raw, 10) : NaN;
+  const floorMb = Number.isFinite(parsed) && parsed >= 0 ? parsed : 500;
+  return floorMb * 1024 * 1024;
+}
+
+export async function checkDiskSpaceForOperation(
+  targetDir: string,
+  requiredBytes = 0
+): Promise<{ freeBytes: number; ok: boolean }> {
+  const floorBytes = Math.max(getMinFreeDiskBytes(), Math.max(0, requiredBytes));
+  try {
+    await fs.mkdir(targetDir, { recursive: true });
+    const stats = await fs.statfs(targetDir);
+    const freeBytes = Number(stats.bavail) * Number(stats.bsize);
+    if (!Number.isFinite(freeBytes) || freeBytes < 0) {
+      return { freeBytes: -1, ok: true };
+    }
+    return { freeBytes, ok: freeBytes >= floorBytes };
+  } catch {
+    return { freeBytes: -1, ok: true };
+  }
+}
+
+export async function assertSufficientDiskSpace(
+  targetDir: string,
+  requiredBytes = 0
+): Promise<void> {
+  const { ok } = await checkDiskSpaceForOperation(targetDir, requiredBytes);
+  if (!ok) {
+    throw new PdfValidationError(
+      'INSUFFICIENT_DISK_SPACE',
+      'Insufficient free disk space to safely process this upload. Free up disk space and retry.',
+      507
+    );
+  }
+}
+
+function isOrphanedArtifactName(name: string): boolean {
+  return (
+    name.endsWith('.tmp') ||
+    name.endsWith('.tmp.pdf') ||
+    name.endsWith('.tmp.png') ||
+    name.endsWith('.bak') ||
+    (name.startsWith('crops.') && name.endsWith('.tmp'))
+  );
+}
+
+async function pruneOrphanedEntriesInDir(dirPath: string, cutoffMs: number): Promise<number> {
+  let removed = 0;
+  let entries;
+  try {
+    entries = await fs.readdir(dirPath, { withFileTypes: true });
+  } catch {
+    return 0;
+  }
+  for (const entry of entries) {
+    if (!isOrphanedArtifactName(entry.name)) continue;
+    const fullPath = path.join(dirPath, entry.name);
+    try {
+      const st = await fs.stat(fullPath);
+      if (st.mtimeMs < cutoffMs) {
+        await fs.rm(fullPath, { recursive: true, force: true });
+        removed += 1;
+      }
+    } catch {
+      // Best-effort cleanup only
+    }
+  }
+  return removed;
+}
+
+export async function cleanupOrphanedTempArtifacts(
+  baseDir: string,
+  maxAgeMs = 10 * 60 * 1000
+): Promise<number> {
+  const cutoffMs = Date.now() - Math.max(0, maxAgeMs);
+  let removed = 0;
+
+  const renderTmpDir = path.join(baseDir, '.render_tmp');
+  try {
+    const tmpEntries = await fs.readdir(renderTmpDir, { withFileTypes: true });
+    for (const entry of tmpEntries) {
+      if (!isOrphanedArtifactName(entry.name)) continue;
+      const fullPath = path.join(renderTmpDir, entry.name);
+      try {
+        const st = await fs.stat(fullPath);
+        if (st.mtimeMs < cutoffMs) {
+          await fs.rm(fullPath, { recursive: true, force: true });
+          removed += 1;
+        }
+      } catch {
+        // Ignore racing removal
+      }
+    }
+  } catch {
+    // Directory may not exist yet
+  }
+
+  let projectEntries;
+  try {
+    projectEntries = await fs.readdir(baseDir, { withFileTypes: true });
+  } catch {
+    return removed;
+  }
+
+  for (const entry of projectEntries) {
+    if (!entry.isDirectory() || !PROJECT_ID_PATTERN.test(entry.name)) continue;
+    const projectDir = path.join(baseDir, entry.name);
+    removed += await pruneOrphanedEntriesInDir(projectDir, cutoffMs);
+    removed += await pruneOrphanedEntriesInDir(path.join(projectDir, 'files'), cutoffMs);
+    removed += await pruneOrphanedEntriesInDir(path.join(projectDir, 'pages'), cutoffMs);
+  }
+  return removed;
+}
 
 export function resolveDefaultWorkspacesDir(): string {
   if (process.env.GAD_WORKSPACES_DIR) {

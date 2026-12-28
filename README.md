@@ -202,7 +202,8 @@ Submit these items to IT security / endpoint control (AppLocker, Defender Applic
 
 | Method & Path | Purpose |
 |---|---|
-| `GET /api/v1/health` | Service health check & correlation ID verification |
+| `GET /api/v1/health` | Service health check, cached real Python/RapidOCR/ODA/disk probe, app & rule-pack versions |
+| `GET /api/v1/diagnostics` | Redacted runtime diagnostics, engine checks, issues, and recent log entries |
 | `POST /api/v1/compliance/compare` | **Branch A *(Frozen / Dormant, `DEC-021`)*:** Excluded from active focus & testing |
 | `GET/POST/DELETE /api/v1/compliance/projects` | **Branch A *(Frozen / Dormant, `DEC-021`)*:** Excluded from active focus & testing |
 | `POST /api/v1/compliance/projects/:id/compare` | **Branch A *(Frozen / Dormant, `DEC-021`)*:** Excluded from active focus & testing |
@@ -243,8 +244,8 @@ Submit these items to IT security / endpoint control (AppLocker, Defender Applic
 
 ## Verification Status
 
-- **`npm run build`:** Backend TypeScript (`tsc`) and Frontend (`tsc -b && vite build`, `87` modules, `dist/assets/index-rwk5mGFw.js 527.90 kB | gzip: 139.93 kB`) pass cleanly.
-- **`npm test`:** **`232 / 232` tests passing across `31 / 31` suites** in `26` test files (`fail 0`, `cancelled 0`, `skipped 0`, `todo 0`), covering **GAD comparison and shared health checks only** (`17` `gad*.test.ts`, `8` `dwg*.test.ts`, `1` `health.test.ts` — legacy Branch A test files were removed).
+- **`npm run build`:** Backend TypeScript (`tsc`) and Frontend (`tsc -b && vite build`, `90` modules, `dist/assets/index-D6RrgNAB.js 540.00 kB | gzip: 143.15 kB`) pass cleanly.
+- **`npm test`:** **`238 / 238` tests passing across `31 / 31` suites** in `26` test files (`fail 0`, `cancelled 0`, `skipped 0`, `todo 0`), covering **GAD comparison and shared health checks only** (`17` `gad*.test.ts`, `8` `dwg*.test.ts`, `1` `health.test.ts` — legacy Branch A test files were removed).
 - **`node scripts/build-windows-exe.mjs --dry-run`:** Passes on Windows (`Node`, base `Python`, and `iexpress.exe` detected; target `release/KONE_Compliance_Tool_Setup.exe`).
 - **`npm run eval:corpus`:** Local corpus evaluation harness (`backend/scripts/evalCorpus.ts`) computes `FMR`, `Discrepancy Recall`, `Missing Rate`, `Verification Burden`, `Sheet Class Accuracy`, and runtime (exits `0` gracefully when no local `eval_corpus/` folder is present).
 - **Development Log:** See [`CHANGELOG.md`](CHANGELOG.md) for the complete chronological change history.

@@ -166,9 +166,18 @@ export async function runPythonWorkerJson<T extends { ok: boolean; code?: string
   let stdout: string;
   try {
     stdout = await new Promise<string>((resolve, reject) => {
-      const child = spawn(pythonExe, [scriptPath, ...args], {
+      const childEnv: NodeJS.ProcessEnv = {
+        ...process.env,
+        PYTHONUNBUFFERED: '1',
+        PYTHONNOUSERSITE: '1',
+        PYTHONUTF8: '1',
+      };
+      delete childEnv.PYTHONPATH;
+      delete childEnv.PYTHONHOME;
+
+      const child = spawn(pythonExe, ['-E', '-s', scriptPath, ...args], {
         windowsHide: true,
-        env: { ...process.env, PYTHONUNBUFFERED: '1' },
+        env: childEnv,
         stdio: ['ignore', 'pipe', 'pipe'],
       });
       if (child.pid) {

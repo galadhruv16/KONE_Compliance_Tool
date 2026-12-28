@@ -2,7 +2,10 @@ import os from 'node:os';
 import { Router } from 'express';
 import multer from 'multer';
 import { createDwgWorkspacesController } from '../controllers/dwgWorkspaces.controller.js';
-import { createMulterUploadErrorHandler } from '../middleware/uploadErrorHandler.js';
+import {
+  cleanupAbortedUploads,
+  createMulterUploadErrorHandler,
+} from '../middleware/uploadErrorHandler.js';
 import {
   DwgDiscoveryWorker,
   DwgExtractionWorker,
@@ -63,6 +66,7 @@ export function createDwgWorkspacesRouter(
   router.delete('/projects/:projectId', controller.deleteProject);
   router.post(
     '/projects/:projectId/files',
+    cleanupAbortedUploads,
     dwgUpload.fields([
       { name: 'slFiles', maxCount: MAX_DWG_UPLOAD_FILES_PER_SLOT },
       { name: 'approvedFiles', maxCount: MAX_DWG_UPLOAD_FILES_PER_SLOT },

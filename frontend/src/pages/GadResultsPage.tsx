@@ -55,6 +55,11 @@ export const GadResultsPage: React.FC<GadResultsPageProps> = ({
   onSwitchMode,
 }) => {
   const [showTelemetry, setShowTelemetry] = useState(false);
+  const hasScannedPdf = [project.files.slPdf, project.files.approvedPdf].some(
+    (doc) =>
+      doc?.documentEncodingSummary === 'PURE_SCAN_NO_TEXT' ||
+      (doc?.pages ?? []).some((p) => p.encodingKind === 'PURE_SCAN_NO_TEXT')
+  );
 
   return (
     <GadWizardLayout
@@ -110,6 +115,14 @@ export const GadResultsPage: React.FC<GadResultsPageProps> = ({
           </button>
         </div>
       </div>
+
+      {hasScannedPdf && (
+        <div style={styles.scanNotice}>
+          <strong>Scanned PDF detected:</strong> Printed specs, structural dimensions, floor charts,
+          and digital PDF annotations are verified automatically. Handwritten margin red-pen comments
+          are not auto-read in v1.0; inspect scanned sheets visually in the Proof Viewer.
+        </div>
+      )}
 
       {showTelemetry && extraction && (
         <div style={{ marginBottom: '16px' }}>
@@ -202,5 +215,15 @@ const styles: Record<string, React.CSSProperties> = {
     maxWidth: '480px',
     fontSize: '13.5px',
     color: '#64748B',
+  },
+  scanNotice: {
+    backgroundColor: '#EFF6FF',
+    border: '1px solid #BFDBFE',
+    color: '#1E3A8A',
+    borderRadius: '10px',
+    padding: '10px 14px',
+    marginBottom: '14px',
+    fontSize: '12.5px',
+    lineHeight: 1.5,
   },
 };

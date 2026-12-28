@@ -185,7 +185,9 @@ def convert_dwg_dir_to_dxf(
             missing.append(dwg)
 
     if missing and not audit:
-        retry_dir = Path(tempfile.mkdtemp(prefix="dwg_oda_retry_"))
+        retry_dir = Path(
+            tempfile.mkdtemp(prefix="dwg_oda_retry_", dir=str(output_dir.parent))
+        )
         try:
             for dwg in missing:
                 shutil.copy2(dwg, retry_dir / dwg.name)

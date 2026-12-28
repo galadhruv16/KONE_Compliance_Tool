@@ -828,6 +828,32 @@ export function buildLayer1SpecDiffs(params: {
       } = opts;
       // Policy A (DEC-022): Compare values straight up first so clean matches never trigger review noise.
       if (areSpecValuesEquivalent(canonKey, slParam, appParam)) {
+        if (
+          (slParam.alternateValues && slParam.alternateValues.length > 0) ||
+          (appParam.alternateValues && appParam.alternateValues.length > 0)
+        ) {
+          pushSpecBucket(
+            `conflict|${pair.pairId}|${canonKey}|${slParam.sourcePage}|${appParam.sourcePage}|${slParam.rawValue}|${(slParam.alternateValues ?? []).join(',')}|${(appParam.alternateValues ?? []).join(',')}`,
+            {
+              liftId,
+              inheritedFrom,
+              sheetCategory,
+              sheetCode,
+              slPageNumber: slParam.sourcePage,
+              approvedPageNumber: appParam.sourcePage,
+              parameterKey: canonKey,
+              title: `${slParam.parameterName} Conflicting Values on Sheet`,
+              slValue: slParam.rawValue,
+              approvedValue: appParam.rawValue,
+              classification: 'REQUIRES_ENGINEERING_REVIEW',
+              rationale: appendVerificationNote(
+                `${slParam.parameterName} matched "${slParam.rawValue}" vs "${appParam.rawValue}", but conflicting values exist on the same sheet tier.`,
+                slParam,
+                appParam
+              ),
+            }
+          );
+        }
         return;
       }
       if (isGTravel) gSheetTravelFindingLifts.add(liftId);

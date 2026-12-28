@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { ErrorBoundary } from './components/common/ErrorBoundary.js';
 import { GadProjectDetailPage } from './pages/GadProjectDetailPage.js';
 import { GadProjectSetupPage } from './pages/GadProjectSetupPage.js';
 import { GadWorkspacesPage } from './pages/GadWorkspacesPage.js';
@@ -155,6 +156,14 @@ function buildPathFromRoute(route: AppRouteState): string {
 }
 
 export const App: React.FC = () => {
+  return (
+    <ErrorBoundary>
+      <AppRouter />
+    </ErrorBoundary>
+  );
+};
+
+const AppRouter: React.FC = () => {
   const [routeState, setRouteState] = useState<AppRouteState>(() =>
     resolveRouteFromLocation(window.location.pathname, window.location.search)
   );

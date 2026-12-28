@@ -14,7 +14,7 @@ import {
   PdfValidationError,
 } from '../pdfInventory.service.js';
 import { ProjectNotFoundError } from './errors.js';
-import { WorkspaceFilesystem } from './filesystem.js';
+import { assertSufficientDiskSpace, WorkspaceFilesystem } from './filesystem.js';
 import { GadProgressTracker, mapRangePercent } from './progressTracker.js';
 import { computeTriageSummary } from './summaries.js';
 
@@ -70,6 +70,8 @@ export async function saveSlotPdfsStage(
       }
       validatedSizes.push(sizeBytes);
     }
+    const totalUploadBytes = validatedSizes.reduce((sum, n) => sum + n, 0);
+    await assertSufficientDiskSpace(projectDir, totalUploadBytes * 3);
   } catch (err) {
     progressTracker?.fail(
       projectId,

@@ -18,8 +18,16 @@ import {
   buildGadChecklistWorkbookBuffer,
 } from '../src/services/gads/checklistExport.service.js';
 import { buildProjectActionSummary } from '../src/services/gads/comparison/actionSummaryBuilder.js';
-import { collectHierarchicalStructuralDimsForLift } from '../src/services/gads/comparison/specDiff.js';
+import {
+  buildLayer1SpecDiffs,
+  collectHierarchicalStructuralDimsForLift,
+} from '../src/services/gads/comparison/specDiff.js';
 import { areSpecValuesEquivalent } from '../src/services/gads/comparison/specEquivalence.js';
+import {
+  checkDiskSpaceForOperation,
+  cleanupOrphanedTempArtifacts,
+} from '../src/services/gads/workspace/filesystem.js';
+import { getRecentLogs, logger } from '../src/logging/logger.js';
 import { proposeProjectMapping } from '../src/services/gads/mappingProposal.service.js';
 import { resolvePythonExecutable } from '../src/services/gads/pythonWorker.js';
 import { reconcileDeclaredRoster } from '../src/services/gads/rosterReconciliation.js';
@@ -438,6 +446,247 @@ print(json.dumps({
       assert.strictEqual(api404.status, 404);
     } finally {
       await fs.rm(distDir, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects negated/opposite interior prose under fuzzy match while preserving benign OCR typos', () => {
+    const mkItem = (raw: string) => ({
+      parameterName: 'Interior Item',
+      canonicalKey: 'item_2_ceiling',
+      elevatorScope: ['L1'],
+      rawValue: raw,
+      numericValue: null,
+      unit: null,
+      sourcePage: 1,
+      sourceRegion: 'SPEC_TABLE' as const,
+      extractionMethod: 'OCR_RAPIDOCR' as const,
+      confidence: 0.9,
+    });
+
+    assert.strictEqual(
+      areSpecValuesEquivalent(
+        'item_2_ceiling',
+        mkItem('CEILING WITH FULL HEIGHT MIRROR ON REAR WALL'),
+        mkItem('CEILING WITHOUT FULL HEIGHT MIRROR ON REAR WALL')
+      ),
+      false
+    );
+    assert.strictEqual(
+      areSpecValuesEquivalent(
+        'item_2_ceiling',
+        mkItem('CAR FAN INCLUDED BY KONE FACTORY'),
+        mkItem('CAR FAN NOT INCLUDED BY KONE FACTORY')
+      ),
+      false
+    );
+    assert.strictEqual(
+      areSpecValuesEquivalent(
+        'item_2_ceiling',
+        mkItem('COP ON LEFT SIDE WALL'),
+        mkItem('COP ON RIGHT SIDE WALL')
+      ),
+      false
+    );
+    assert.strictEqual(
+      areSpecValuesEquivalent(
+        'item_2_ceiling',
+        mkItem('MANUAL RESCUE DOOR PANEL'),
+        mkItem('AUTOMATIC RESCUE DOOR PANEL')
+      ),
+      false
+    );
+    assert.strictEqual(
+      areSpecValuesEquivalent(
+        'item_2_ceiling',
+        mkItem('MATTE STAINLESS STEEL FINISH'),
+        mkItem('GLOSS STAINLESS STEEL FINISH')
+      ),
+      false
+    );
+    assert.strictEqual(
+      areSpecValuesEquivalent(
+        'item_2_ceiling',
+        mkItem('SILVER BRUSHED STST-ST4'),
+        mkItem('SIVER BRUSHIED STSI-ST4')
+      ),
+      true
+    );
+  });
+
+  it('emits REQUIRES_ENGINEERING_REVIEW when matching G-sheet/MSL values carry alternateValues', () => {
+    const findings = buildLayer1SpecDiffs({
+      mapping: {
+        version: 1,
+        locked: true,
+        generatedAt: '2026-12-28T00:00:00.000Z',
+        lockedAt: '2026-12-28T00:00:00.000Z',
+        elevators: [{ elevatorId: 'L1', equipmentNumber: null, similarToElevatorId: null, notes: '' }],
+        sheetPairs: [
+          {
+            pairId: 'p-g1',
+            sheetCategory: 'G_SHEET',
+            pairKind: 'EXACT_MATCH',
+            label: 'G-1',
+            slPageNumbers: [1],
+            approvedPageNumbers: [1],
+            coveredElevators: ['L1'],
+            resolutionStatus: 'APPROVED',
+            notes: '',
+          },
+        ],
+      },
+      extraction: {
+        version: 1,
+        mappingVersion: 1,
+        extractedAt: '2026-12-28T00:00:00.000Z',
+        summary: {
+          extractedAt: '2026-12-28T00:00:00.000Z',
+          mappingVersion: 1,
+          slPagesExtracted: 1,
+          approvedPagesExtracted: 1,
+          specParamCount: 2,
+          dimensionCalloutCount: 0,
+          floorChartCount: 0,
+          digitalAnnotationCount: 0,
+        },
+        slPages: [
+          {
+            slot: 'slPdf',
+            pageNumber: 1,
+            sheetCategory: 'G_SHEET',
+            sheetCode: 'G-1',
+            extractionMethod: 'NATIVE_TEXT',
+            specParams: [
+              {
+                parameterName: 'Rated Load',
+                canonicalKey: 'rated_load',
+                elevatorScope: ['L1'],
+                rawValue: '1000 kg',
+                numericValue: 1000,
+                unit: 'kg',
+                sourcePage: 1,
+                sourceRegion: 'SPEC_TABLE',
+                extractionMethod: 'NATIVE_TEXT',
+                confidence: 0.95,
+                alternateValues: ['1250 kg'],
+              },
+            ],
+            dimensionCallouts: [],
+            floorCharts: [],
+            digitalAnnotations: [],
+            warnings: [],
+          },
+        ],
+        approvedPages: [
+          {
+            slot: 'approvedPdf',
+            pageNumber: 1,
+            sheetCategory: 'G_SHEET',
+            sheetCode: 'G-1',
+            extractionMethod: 'NATIVE_TEXT',
+            specParams: [
+              {
+                parameterName: 'Rated Load',
+                canonicalKey: 'rated_load',
+                elevatorScope: ['L1'],
+                rawValue: '1000 kg',
+                numericValue: 1000,
+                unit: 'kg',
+                sourcePage: 1,
+                sourceRegion: 'SPEC_TABLE',
+                extractionMethod: 'NATIVE_TEXT',
+                confidence: 0.95,
+              },
+            ],
+            dimensionCallouts: [],
+            floorCharts: [],
+            digitalAnnotations: [],
+            warnings: [],
+          },
+        ],
+      },
+      hydratedElevators: ['L1'],
+      inheritanceMap: new Map(),
+    });
+
+    const conflictFinding = findings.find(
+      (f) => f.parameterKey === 'rated_load' && f.classification === 'REQUIRES_ENGINEERING_REVIEW'
+    );
+    assert.ok(conflictFinding, 'Expected conflict finding for alternateValues on matching G-sheet value');
+    assert.ok(conflictFinding.title.includes('Conflicting Values'));
+  });
+
+  it('cleans stale temp artifacts, checks disk space, enforces PDF page limit, and writes persistent logs', async () => {
+    const tmpBase = await fs.mkdtemp(path.join(os.tmpdir(), 'kone-preship-'));
+    const origLogDir = process.env.KONE_LOG_DIR;
+    try {
+      const projDir = path.join(tmpBase, 'demo-proj');
+      await fs.mkdir(path.join(projDir, 'files'), { recursive: true });
+      await fs.mkdir(path.join(tmpBase, '.render_tmp'), { recursive: true });
+
+      const liveJson = path.join(projDir, 'workspace.json');
+      const staleTmp = path.join(projDir, 'files', 'sl.abc123.tmp.pdf');
+      const staleBak = path.join(projDir, 'workspace.json.old.bak');
+      const staleRender = path.join(tmpBase, '.render_tmp', 'demo_sl_1.tmp.png');
+      const freshTmp = path.join(projDir, 'files', 'active.tmp.pdf');
+
+      await Promise.all([
+        fs.writeFile(liveJson, '{}'),
+        fs.writeFile(staleTmp, 'old'),
+        fs.writeFile(staleBak, 'old'),
+        fs.writeFile(staleRender, 'old'),
+        fs.writeFile(freshTmp, 'new'),
+      ]);
+      const pastDate = new Date(Date.now() - 60 * 60 * 1000);
+      await Promise.all([
+        fs.utimes(staleTmp, pastDate, pastDate),
+        fs.utimes(staleBak, pastDate, pastDate),
+        fs.utimes(staleRender, pastDate, pastDate),
+      ]);
+
+      const removed = await cleanupOrphanedTempArtifacts(tmpBase, 10 * 60 * 1000);
+      assert.strictEqual(removed, 3);
+      assert.ok(await fs.access(liveJson).then(() => true).catch(() => false));
+      assert.ok(await fs.access(freshTmp).then(() => true).catch(() => false));
+      assert.strictEqual(await fs.access(staleTmp).then(() => true).catch(() => false), false);
+
+      const disk = await checkDiskSpaceForOperation(tmpBase, 1024);
+      assert.strictEqual(typeof disk.freeBytes, 'number');
+      assert.strictEqual(typeof disk.ok, 'boolean');
+
+      // Persistent rotating log file check
+      const logDir = path.join(tmpBase, 'logs');
+      process.env.KONE_LOG_DIR = logDir;
+      logger.info('Preship logger smoke test', { event: 'test.preship.log' });
+      const logContent = await fs.readFile(path.join(logDir, 'app.log'), 'utf8');
+      assert.ok(logContent.includes('test.preship.log'));
+      assert.ok(getRecentLogs(20).some((entry) => entry.event === 'test.preship.log'));
+
+      // PDF page-count limit check in pdf_inventory.py
+      const pyExe = await resolvePythonExecutable();
+      const pyDir = path.resolve(process.cwd(), 'python');
+      const pdfPath = path.join(tmpBase, 'two_pages.pdf');
+      const thumbsDir = path.join(tmpBase, 'thumbs');
+      const pyScript = `
+import json, os, sys, fitz
+os.environ["GAD_MAX_PDF_PAGES"] = "1"
+sys.path.insert(0, ${JSON.stringify(pyDir)})
+doc = fitz.open()
+doc.new_page(width=200, height=200)
+doc.new_page(width=200, height=200)
+doc.save(${JSON.stringify(pdfPath)})
+doc.close()
+import pdf_inventory
+print(json.dumps(pdf_inventory.inspect_and_render(pdf_inventory.Path(${JSON.stringify(pdfPath)}), pdf_inventory.Path(${JSON.stringify(thumbsDir)}))))
+`;
+      const { stdout } = await execFileAsync(pyExe, ['-E', '-s', '-c', pyScript], { timeout: 20_000 });
+      const res = JSON.parse(stdout.trim());
+      assert.strictEqual(res.ok, false);
+      assert.strictEqual(res.code, 'PDF_PAGE_LIMIT_EXCEEDED');
+    } finally {
+      if (origLogDir === undefined) delete process.env.KONE_LOG_DIR;
+      else process.env.KONE_LOG_DIR = origLogDir;
+      await fs.rm(tmpBase, { recursive: true, force: true });
     }
   });
 });

@@ -65,11 +65,40 @@ export interface CreateAppOptions {
   dwgRenderWorker?: DwgRenderWorker;
   corsOrigin?: string;
   frontendDistDir?: string;
+  allowNonLocalHost?: boolean;
+}
+
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
+const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+
+function extractHostnameFromHeader(rawHost: string | undefined): string {
+  if (!rawHost) return '';
+  const trimmed = rawHost.trim().toLowerCase();
+  if (!trimmed) return '';
+  if (trimmed.startsWith('[')) {
+    const endIdx = trimmed.indexOf(']');
+    return endIdx > 0 ? trimmed.slice(0, endIdx + 1) : trimmed;
+  }
+  const colonIdx = trimmed.indexOf(':');
+  return colonIdx > 0 ? trimmed.slice(0, colonIdx) : trimmed;
+}
+
+function isAllowedLoopbackOrigin(rawOrigin: string): boolean {
+  try {
+    const parsed = new URL(rawOrigin);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return false;
+    }
+    return LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase());
+  } catch {
+    return false;
+  }
 }
 
 function buildCorsConfig(rawCorsOrigin?: string): {
   origin: boolean | string | ((origin: string | undefined, callback: (err: Error | null, allow?: boolean) => void) => void);
   credentials: boolean;
+  allowedOrigins: Set<string>;
 } {
   const candidate = (rawCorsOrigin ?? process.env.CORS_ORIGIN)?.trim();
   const configured = (candidate || 'http://localhost:3030,http://127.0.0.1:3030')
@@ -78,7 +107,7 @@ function buildCorsConfig(rawCorsOrigin?: string): {
     .filter(Boolean);
 
   if (configured.includes('*')) {
-    return { origin: '*', credentials: false };
+    return { origin: '*', credentials: false, allowedOrigins: new Set(['*']) };
   }
 
   const allowedOrigins = new Set(configured);
@@ -91,6 +120,7 @@ function buildCorsConfig(rawCorsOrigin?: string): {
       callback(null, false);
     },
     credentials: true,
+    allowedOrigins,
   };
 }
 
@@ -112,8 +142,60 @@ export function createApp(options: CreateAppOptions = {}): Express {
   const dwgOverlayWorker = options.dwgOverlayWorker ?? new PythonDwgOverlayWorker();
   const dwgRenderWorker = options.dwgRenderWorker ?? new PythonDwgRenderWorker();
 
-  app.use(cors(buildCorsConfig(options.corsOrigin)));
+  const corsConfig = buildCorsConfig(options.corsOrigin);
+  const allowNonLocalHost =
+    options.allowNonLocalHost === true || process.env.ALLOW_NON_LOCAL_HOST === 'true';
+
+  app.use((_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options', 'DENY');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    next();
+  });
   app.use(requestContext);
+  app.use(cors({ origin: corsConfig.origin, credentials: corsConfig.credentials }));
+  app.use((req, res, next) => {
+    if (!allowNonLocalHost && req.headers.host) {
+      const hostname = extractHostnameFromHeader(req.headers.host);
+      if (hostname && !LOOPBACK_HOSTS.has(hostname)) {
+        res.status(403).json({
+          success: false,
+          error: {
+            code: 'FORBIDDEN_HOST',
+            message: 'Requests are restricted to local loopback hosts.',
+            correlationId: req.correlationId,
+          },
+        });
+        return;
+      }
+    }
+
+    if (MUTATING_METHODS.has(req.method.toUpperCase()) && req.headers.origin) {
+      const reqOrigin = req.headers.origin.trim();
+      const host = req.headers.host?.trim();
+      const matchesOwnHost = Boolean(
+        host && (reqOrigin === `http://${host}` || reqOrigin === `https://${host}`)
+      );
+      const matchesConfiguredCors =
+        corsConfig.allowedOrigins.has('*') ||
+        corsConfig.allowedOrigins.has(reqOrigin) ||
+        reqOrigin === 'http://localhost:3030' ||
+        reqOrigin === 'http://127.0.0.1:3030';
+      if (!matchesOwnHost && !matchesConfiguredCors && !isAllowedLoopbackOrigin(reqOrigin)) {
+        res.status(403).json({
+          success: false,
+          error: {
+            code: 'FORBIDDEN_ORIGIN',
+            message: 'Cross-origin mutating requests are blocked.',
+            correlationId: req.correlationId,
+          },
+        });
+        return;
+      }
+    }
+
+    next();
+  });
   app.use(express.json({ limit: '5mb' }));
 
   // Mount API v1 routes

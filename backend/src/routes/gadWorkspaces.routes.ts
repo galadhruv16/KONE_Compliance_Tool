@@ -2,7 +2,10 @@ import os from 'node:os';
 import { Router } from 'express';
 import multer from 'multer';
 import { createGadWorkspacesController } from '../controllers/gadWorkspaces.controller.js';
-import { createMulterUploadErrorHandler } from '../middleware/uploadErrorHandler.js';
+import {
+  cleanupAbortedUploads,
+  createMulterUploadErrorHandler,
+} from '../middleware/uploadErrorHandler.js';
 import {
   PageTriageWorker,
   PythonPageTriageWorker,
@@ -68,6 +71,7 @@ export function createGadWorkspacesRouter(
   router.get('/projects/:projectId', controller.getProject);
   router.post(
     '/projects/:projectId/files',
+    cleanupAbortedUploads,
     gadPdfUpload.fields([
       { name: 'slPdf', maxCount: 1 },
       { name: 'approvedPdf', maxCount: 1 },

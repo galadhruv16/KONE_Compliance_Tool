@@ -1,17 +1,43 @@
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { Request, Response } from 'express';
+import { getLogFilePath, getRecentLogs } from '../logging/logger.js';
+import { getRulePack } from '../services/gads/rulePack.js';
+import {
+  getMinFreeDiskBytes,
+  resolveDefaultWorkspacesDir,
+} from '../services/gads/workspace/filesystem.js';
 import { ApiResponse, HealthResponse } from '../types/api.js';
 
-function checkPythonReady(): boolean {
-  if (process.env.GAD_PYTHON_PATH) {
-    return fs.existsSync(process.env.GAD_PYTHON_PATH);
+const PROBE_CACHE_TTL_MS = 5 * 60 * 1000;
+const REQUIRED_PY_MODULES = ['fitz', 'cv2', 'numpy', 'ezdxf', 'rapidocr', 'onnxruntime'] as const;
+
+let cachedAppVersion: string | null = null;
+
+function getAppVersion(): string {
+  if (cachedAppVersion) return cachedAppVersion;
+  try {
+    const pkgPath = path.resolve(__dirname, '../../package.json');
+    const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8')) as { version?: string };
+    cachedAppVersion = typeof pkg.version === 'string' && pkg.version.trim() ? pkg.version.trim() : '0.1.0';
+  } catch {
+    cachedAppVersion = '0.1.0';
+  }
+  return cachedAppVersion;
+}
+
+function resolvePythonPath(): string | null {
+  if (process.env.GAD_PYTHON_PATH?.trim()) {
+    const p = process.env.GAD_PYTHON_PATH.trim();
+    return fs.existsSync(p) ? p : null;
   }
   const backendRoot = path.resolve(__dirname, '../../');
-  return (
-    fs.existsSync(path.join(backendRoot, 'python', '.venv', 'Scripts', 'python.exe')) ||
-    fs.existsSync(path.join(backendRoot, 'python', '.venv', 'bin', 'python'))
-  );
+  const winVenv = path.join(backendRoot, 'python', '.venv', 'Scripts', 'python.exe');
+  if (fs.existsSync(winVenv)) return winVenv;
+  const posixVenv = path.join(backendRoot, 'python', '.venv', 'bin', 'python');
+  if (fs.existsSync(posixVenv)) return posixVenv;
+  return null;
 }
 
 function checkOdaReady(): boolean {
@@ -34,22 +60,223 @@ function checkOdaReady(): boolean {
   return false;
 }
 
-export function getHealth(_req: Request, res: Response): void {
-  const pythonReady = checkPythonReady();
+export interface EngineHealthProbe {
+  pythonReady: boolean;
+  rapidOcrReady: boolean;
+  odaReady: boolean;
+  modelCached: boolean;
+  missingModules: string[];
+  pythonVersion: string | null;
+  diskFreeMb: number | null;
+  diskOk: boolean;
+  issues: string[];
+  probedAt: string;
+}
+
+let cachedProbe: { value: EngineHealthProbe; expiresAt: number } | null = null;
+
+export function resetEngineHealthCache(): void {
+  cachedProbe = null;
+}
+
+function checkDiskSpace(): { diskFreeMb: number | null; diskOk: boolean } {
+  try {
+    const targetDir = resolveDefaultWorkspacesDir();
+    fs.mkdirSync(targetDir, { recursive: true });
+    const stats = fs.statfsSync(targetDir);
+    const freeBytes = Number(stats.bavail) * Number(stats.bsize);
+    if (!Number.isFinite(freeBytes) || freeBytes < 0) {
+      return { diskFreeMb: null, diskOk: true };
+    }
+    const diskFreeMb = Math.floor(freeBytes / (1024 * 1024));
+    const diskOk = freeBytes >= getMinFreeDiskBytes();
+    return { diskFreeMb, diskOk };
+  } catch {
+    return { diskFreeMb: null, diskOk: true };
+  }
+}
+
+export function probeEngineHealth(forceRefresh = false): EngineHealthProbe {
+  const now = Date.now();
+  if (!forceRefresh && cachedProbe && now < cachedProbe.expiresAt) {
+    return cachedProbe.value;
+  }
+
+  const issues: string[] = [];
+  const pythonExe = resolvePythonPath();
+  let pythonReady = false;
+  let rapidOcrReady = false;
+  let modelCached = false;
+  let missingModules: string[] = [];
+  let pythonVersion: string | null = null;
+
+  if (!pythonExe) {
+    issues.push('Local Python OCR runtime was not found.');
+  } else {
+    const probeScript = [
+      'import importlib.util, json, sys',
+      'from pathlib import Path',
+      `mods = ${JSON.stringify(REQUIRED_PY_MODULES)}`,
+      'missing = [m for m in mods if importlib.util.find_spec(m) is None]',
+      'model_cached = False',
+      'if "rapidocr" not in missing:',
+      '    import rapidocr as r',
+      '    models_dir = Path(r.__file__).resolve().parent / "models"',
+      '    model_cached = bool(list(models_dir.glob("*en_PP-OCR*rec*.onnx")))',
+      'print(json.dumps({"py": sys.version.split()[0], "missing": missing, "modelCached": model_cached}))',
+    ].join('\n');
+
+    const childEnv: NodeJS.ProcessEnv = {
+      ...process.env,
+      PYTHONNOUSERSITE: '1',
+      PYTHONUTF8: '1',
+    };
+    delete childEnv.PYTHONPATH;
+    delete childEnv.PYTHONHOME;
+
+    const res = spawnSync(pythonExe, ['-E', '-s', '-c', probeScript], {
+      encoding: 'utf8',
+      timeout: 15_000,
+      windowsHide: true,
+      env: childEnv,
+    });
+
+    if (res.status === 0 && res.stdout) {
+      try {
+        const parsed = JSON.parse(res.stdout.trim()) as {
+          py?: string;
+          missing?: string[];
+          modelCached?: boolean;
+        };
+        pythonReady = true;
+        pythonVersion = typeof parsed.py === 'string' ? parsed.py : null;
+        missingModules = Array.isArray(parsed.missing) ? parsed.missing : [];
+        modelCached = Boolean(parsed.modelCached);
+        rapidOcrReady = missingModules.length === 0 && modelCached;
+
+        if (missingModules.length > 0) {
+          issues.push(`Missing Python packages: ${missingModules.join(', ')}.`);
+        }
+        if (!modelCached) {
+          issues.push('RapidOCR English PP-OCRv5 model is not cached offline.');
+        }
+      } catch {
+        issues.push('Python runtime probe returned invalid output.');
+      }
+    } else {
+      issues.push('Python runtime failed to execute health probe.');
+    }
+  }
+
   const odaReady = checkOdaReady();
+  if (!odaReady) {
+    issues.push('ODA File Converter not detected (.dxf works; .dwg requires ODA).');
+  }
+
+  const { diskFreeMb, diskOk } = checkDiskSpace();
+  if (!diskOk) {
+    issues.push(`Low free disk space (${diskFreeMb ?? 0} MB available).`);
+  }
+
+  const value: EngineHealthProbe = {
+    pythonReady,
+    rapidOcrReady,
+    odaReady,
+    modelCached,
+    missingModules,
+    pythonVersion,
+    diskFreeMb,
+    diskOk,
+    issues,
+    probedAt: new Date(now).toISOString(),
+  };
+
+  cachedProbe = { value, expiresAt: now + PROBE_CACHE_TTL_MS };
+  return value;
+}
+
+export function getHealth(req: Request, res: Response): void {
+  const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+  const probe = probeEngineHealth(forceRefresh);
+
+  let rulePackVersion = 'unknown';
+  try {
+    rulePackVersion = getRulePack().version;
+  } catch {
+    rulePackVersion = 'unavailable';
+  }
 
   const response: ApiResponse<
-    HealthResponse & { checks?: { pythonReady: boolean; rapidOcrReady: boolean; odaReady: boolean } }
+    HealthResponse & {
+      version: string;
+      rulePackVersion: string;
+      checks: {
+        pythonReady: boolean;
+        rapidOcrReady: boolean;
+        odaReady: boolean;
+        diskFreeMb: number | null;
+        diskOk: boolean;
+      };
+      issues: string[];
+    }
   > = {
     success: true,
     data: {
       status: 'UP',
       service: 'kone-compliance-checker',
+      version: getAppVersion(),
+      rulePackVersion,
       checks: {
-        pythonReady,
-        rapidOcrReady: pythonReady,
-        odaReady,
+        pythonReady: probe.pythonReady,
+        rapidOcrReady: probe.rapidOcrReady,
+        odaReady: probe.odaReady,
+        diskFreeMb: probe.diskFreeMb,
+        diskOk: probe.diskOk,
       },
+      issues: probe.issues,
+    },
+  };
+
+  res.status(200).json(response);
+}
+
+export function getDiagnostics(req: Request, res: Response): void {
+  const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+  const probe = probeEngineHealth(forceRefresh);
+
+  let rulePackVersion = 'unknown';
+  try {
+    rulePackVersion = getRulePack().version;
+  } catch {
+    rulePackVersion = 'unavailable';
+  }
+
+  const response: ApiResponse<{
+    appVersion: string;
+    rulePackVersion: string;
+    nodeVersion: string;
+    platform: string;
+    arch: string;
+    uptimeSec: number;
+    offlineStrict: boolean;
+    checks: EngineHealthProbe;
+    issues: string[];
+    logFileConfigured: boolean;
+    recentLogs: Array<Record<string, unknown>>;
+  }> = {
+    success: true,
+    data: {
+      appVersion: getAppVersion(),
+      rulePackVersion,
+      nodeVersion: process.version,
+      platform: process.platform,
+      arch: process.arch,
+      uptimeSec: Math.round(process.uptime()),
+      offlineStrict: process.env.OFFLINE_STRICT !== 'false',
+      checks: probe,
+      issues: probe.issues,
+      logFileConfigured: Boolean(getLogFilePath()),
+      recentLogs: getRecentLogs(100),
     },
   };
 

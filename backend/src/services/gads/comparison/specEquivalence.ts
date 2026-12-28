@@ -47,6 +47,57 @@ export function levenshteinSimilarity(a: string, b: string): number {
 }
 
 export function extractCriticalTokenSignature(normalizedProse: string): string {
+  const polarityTokens = new Set<string>();
+  const phraseRules: Array<[RegExp, string]> = [
+    [/\bNOT\s+INCLUDED\b/g, 'POL_NOT_INCLUDED'],
+    [/\bNOT\s+ORDERED\b/g, 'POL_NOT_ORDERED'],
+    [/\bNOT\s+REQUIRED\b/g, 'POL_NOT_REQUIRED'],
+    [/\bNOT\s+APPLICABLE\b/g, 'POL_NOT_APPLICABLE'],
+    [/\bNOT\s+PROVIDED\b/g, 'POL_NOT_PROVIDED'],
+  ];
+  let polarityScrubbed = normalizedProse;
+  for (const [re, token] of phraseRules) {
+    if (re.test(polarityScrubbed)) {
+      polarityTokens.add(token);
+      polarityScrubbed = polarityScrubbed.replace(re, ' ');
+    }
+  }
+  const singlePolarityRules: Array<[RegExp, string]> = [
+    [/\bEXCLUDED\b/g, 'POL_EXCLUDED'],
+    [/\bWITHOUT\b/g, 'POL_WITHOUT'],
+    [/\bWITH\b/g, 'POL_WITH'],
+    [/\bINCLUDED\b/g, 'POL_INCLUDED'],
+    [/\bREQUIRED\b/g, 'POL_REQUIRED'],
+    [/\bOPTIONAL\b/g, 'POL_OPTIONAL'],
+    [/\bNO\b/g, 'POL_NO'],
+    [/\bYES\b/g, 'POL_YES'],
+    [/\bNONE\b/g, 'POL_NONE'],
+    [/\bABSENT\b/g, 'POL_ABSENT'],
+    [/\bPRESENT\b/g, 'POL_PRESENT'],
+    [/\bLEFT\b/g, 'DIR_LEFT'],
+    [/\bRIGHT\b/g, 'DIR_RIGHT'],
+    [/\bCENT(?:ER|RE)\b/g, 'DIR_CENTER'],
+    [/\bFRONT\b/g, 'DIR_FRONT'],
+    [/\bREAR\b/g, 'DIR_REAR'],
+    [/\bSIDE\b/g, 'DIR_SIDE'],
+    [/\bMANUAL\b/g, 'MODE_MANUAL'],
+    [/\bAUTO(?:MATIC)?\b/g, 'MODE_AUTO'],
+    [/\bMATT?E?\b/g, 'FIN_MATTE'],
+    [/\bGLOSS(?:Y)?\b/g, 'FIN_GLOSS'],
+    [/\bSINGLE\b/g, 'CFG_SINGLE'],
+    [/\bDOUBLE\b/g, 'CFG_DOUBLE'],
+    [/\bTHROUGH\b/g, 'CFG_THROUGH'],
+    [/\bPUSH\b/g, 'SW_PUSH'],
+    [/\bTOUCH\b/g, 'SW_TOUCH'],
+    [/\bSPOT\b/g, 'LT_SPOT'],
+    [/\bSTRIP\b/g, 'LT_STRIP'],
+  ];
+  for (const [re, token] of singlePolarityRules) {
+    if (re.test(polarityScrubbed)) {
+      polarityTokens.add(token);
+    }
+  }
+
   const codeMatches =
     normalizedProse.match(
       /\b(ST\d+(?:AFP)?|CL\d+|HR\d+|PP\d+FT|FB-\d+[A-Z0-9]*|KM\d+|FRD\s*AE|ATS\s*C|OCL\s*AF|OCV\s*AF|ROSE\s*GOLD|SILVER|BRONZE|PURE\s*WHITE|BLACK|BRUSHED|MIRROR|HAIRLINE|TEXTURED|PAINTED|STAINLESS|GLASS|NOT\s*ORDERED|BY\s*CUSTOMER|INCLUDED|FOLLOW\s*PO|DOT\s*MATRIX|LCD|ROUND|SURFACE|FLUSH|BRAILLE|TRAP\s*DOOR)\b/g
@@ -54,7 +105,8 @@ export function extractCriticalTokenSignature(normalizedProse: string): string {
   const numMatches = normalizedProse.match(/\b\d+(?:\.\d+)?\b/g) ?? [];
   const uniqCodes = Array.from(new Set(codeMatches.map((m) => m.replace(/\s+/g, '_')))).sort();
   const uniqNums = Array.from(new Set(numMatches)).sort();
-  return `${uniqCodes.join(',')}|${uniqNums.join(',')}`;
+  const uniqPol = Array.from(polarityTokens).sort();
+  return `${uniqCodes.join(',')}|${uniqNums.join(',')}|${uniqPol.join(',')}`;
 }
 
 export const UNITLESS_SPEC_KEYS = new Set<string>([
@@ -294,7 +346,7 @@ export function areSpecValuesEquivalent(
     const codes2 = extractStrictAlphanumericCodes(p2);
     if (
       sig1 !== sig2 ||
-      sig1 === '|' ||
+      sig1 === '||' ||
       JSON.stringify(codes1) !== JSON.stringify(codes2)
     ) {
       return false;

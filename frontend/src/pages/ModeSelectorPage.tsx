@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { AppHeader } from '../components/common/AppHeader.js';
+import { DiagnosticsModal } from '../components/common/DiagnosticsModal.js';
 import { API_BASE_URL } from '../services/apiClient.js';
 
 interface ModeSelectorPageProps {
@@ -12,7 +13,13 @@ const SHOW_FROZEN_KTOC_TDS = import.meta.env.VITE_ENABLE_KTOC_TDS === 'true';
 
 type HealthState =
   | { status: 'checking' }
-  | { status: 'up'; pythonReady?: boolean; rapidOcrReady?: boolean; odaReady?: boolean }
+  | {
+      status: 'up';
+      pythonReady?: boolean;
+      rapidOcrReady?: boolean;
+      odaReady?: boolean;
+      diskOk?: boolean;
+    }
   | { status: 'down' };
 
 export const ModeSelectorPage: React.FC<ModeSelectorPageProps> = ({
@@ -22,6 +29,7 @@ export const ModeSelectorPage: React.FC<ModeSelectorPageProps> = ({
 }) => {
   const [hoveredCard, setHoveredCard] = useState<'GADS' | 'KTOC_TDS' | 'DWG' | null>(null);
   const [health, setHealth] = useState<HealthState>({ status: 'checking' });
+  const [showDiagnostics, setShowDiagnostics] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -36,6 +44,7 @@ export const ModeSelectorPage: React.FC<ModeSelectorPageProps> = ({
             pythonReady: payload.data.checks?.pythonReady,
             rapidOcrReady: payload.data.checks?.rapidOcrReady,
             odaReady: payload.data.checks?.odaReady,
+            diskOk: payload.data.checks?.diskOk,
           });
         } else {
           setHealth({ status: 'down' });
@@ -50,10 +59,16 @@ export const ModeSelectorPage: React.FC<ModeSelectorPageProps> = ({
     };
   }, []);
 
+  const hasEngineIssue =
+    health.status === 'up' &&
+    (health.pythonReady === false ||
+      health.rapidOcrReady === false ||
+      health.diskOk === false);
+
   const statusBadgeStyle: React.CSSProperties =
     health.status === 'down'
       ? { ...styles.statusBadge, color: '#B91C1C', backgroundColor: '#FEF2F2', borderColor: '#FECACA' }
-      : health.status === 'up' && health.pythonReady === false
+      : hasEngineIssue
         ? { ...styles.statusBadge, color: '#B45309', backgroundColor: '#FFFBEB', borderColor: '#FDE68A' }
         : styles.statusBadge;
 
@@ -64,16 +79,31 @@ export const ModeSelectorPage: React.FC<ModeSelectorPageProps> = ({
         ? 'Backend Offline'
         : health.pythonReady === false
           ? 'Python Worker Missing'
-          : health.odaReady === false
-            ? 'Ready (PDF Mode • ODA Missing)'
-            : 'Ready — Offline Engine';
+          : health.rapidOcrReady === false
+            ? 'OCR Model Missing'
+            : health.diskOk === false
+              ? 'Low Disk Space'
+              : health.odaReady === false
+                ? 'Ready (PDF Mode • ODA Missing)'
+                : 'Ready — Offline Engine';
 
   return (
     <div style={styles.container}>
       <AppHeader
         title="KONE Compliance Tool"
         subtitle="Engineering Document Verification"
-        rightContent={<span style={statusBadgeStyle}>{statusText}</span>}
+        rightContent={
+          <div style={styles.headerActions}>
+            <span style={statusBadgeStyle}>{statusText}</span>
+            <button
+              type="button"
+              style={styles.diagBtn}
+              onClick={() => setShowDiagnostics(true)}
+            >
+              Diagnostics
+            </button>
+          </div>
+        }
       />
 
       <main style={styles.main}>
@@ -124,12 +154,13 @@ export const ModeSelectorPage: React.FC<ModeSelectorPageProps> = ({
                 <h2 style={styles.cardTitle}>Compare GADs</h2>
                 <p style={styles.cardDesc}>
                   Create a project workspace, upload compiled Supply-Line VariPDM and
-                  Customer-Approved drawings, map elevators, and review red-pen changes before MS2.
+                  Customer-Approved PDF drawings, map elevators, and compare specs, dimensions,
+                  floor charts, and native Adobe annotations before MS2.
                 </p>
               </div>
 
               <div style={styles.cardFooter}>
-                <span style={styles.cardInputHint}>Two Compiled PDFs • MS2 Red-Pen Check</span>
+                <span style={styles.cardInputHint}>Two Compiled PDFs • Specs, Dims &amp; Adobe Markups</span>
                 <span style={styles.cardCta}>
                   <span>Open GADs</span>
                   <svg
@@ -270,10 +301,16 @@ export const ModeSelectorPage: React.FC<ModeSelectorPageProps> = ({
                   </svg>
                 </span>
               </div>
+              {health.status === 'up' && health.odaReady === false && (
+                <div style={styles.odaHint}>
+                  ODA File Converter not detected — .dxf works immediately; install ODA for .dwg files.
+                </div>
+              )}
             </button>
           </div>
         </div>
       </main>
+      <DiagnosticsModal open={showDiagnostics} onClose={() => setShowDiagnostics(false)} />
     </div>
   );
 };
@@ -285,6 +322,32 @@ const styles: Record<string, React.CSSProperties> = {
     minHeight: '100vh',
     width: '100%',
     backgroundColor: '#F8FAFC',
+  },
+  headerActions: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: '8px',
+  },
+  diagBtn: {
+    fontSize: '12px',
+    fontWeight: 600,
+    color: '#334155',
+    backgroundColor: '#F8FAFC',
+    border: '1px solid #CBD5E1',
+    padding: '4px 10px',
+    borderRadius: '6px',
+    cursor: 'pointer',
+  },
+  odaHint: {
+    marginTop: '10px',
+    padding: '6px 10px',
+    borderRadius: '7px',
+    backgroundColor: '#FFFBEB',
+    border: '1px solid #FDE68A',
+    color: '#92400E',
+    fontSize: '11.5px',
+    fontWeight: 500,
+    lineHeight: 1.4,
   },
   statusBadge: {
     fontSize: '12px',
