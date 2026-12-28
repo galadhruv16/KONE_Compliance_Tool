@@ -194,7 +194,7 @@ Submit these items to IT security / endpoint control (AppLocker, Defender Applic
 2. **Launcher script:** `%LOCALAPPDATA%\KONE_Compliance_Tool\Start_KONE_Compliance_Tool.cmd`
 3. **Bundled Node runtime:** `%LOCALAPPDATA%\KONE_Compliance_Tool\runtime\node.exe`
 4. **Bundled Python OCR runtime:** `%LOCALAPPDATA%\KONE_Compliance_Tool\runtime\python\python.exe` (includes offline `PyMuPDF`, `OpenCV`, `ezdxf`, `RapidOCR`, and cached English PP-OCRv5 ONNX models)
-5. **Optional (only for `.dwg` mode; `.dxf` & `.pdf` work without it):** Locally installed `ODAFileConverter.exe` (e.g., `C:\Program Files\ODA\ODAFileConverter 27.11.0\ODAFileConverter.exe`, or placed in `%LOCALAPPDATA%\KONE_Compliance_Tool\runtime\oda\ODAFileConverter.exe`)
+5. **Optional (only for `.dwg` mode; `.dxf` & `.pdf` work without it):** Auto-detects **full AutoCAD (`accoreconsole.exe`)** under `C:\Program Files\Autodesk\AutoCAD*\` automatically (`DEC-024`, zero extra installs on KONE laptops with AutoCAD!), or locally installed `ODAFileConverter.exe` (e.g., `C:\Program Files\ODA\ODAFileConverter 27.11.0\ODAFileConverter.exe`, or placed in `%LOCALAPPDATA%\KONE_Compliance_Tool\runtime\oda\ODAFileConverter.exe`). Override via `DWG_CONVERTER_BACKEND=auto|oda|autocad`, `DWG_AUTOCAD_CONSOLE_PATH`, or `DWG_ODA_CONVERTER_PATH`.
 
 ---
 
@@ -244,8 +244,8 @@ Submit these items to IT security / endpoint control (AppLocker, Defender Applic
 
 ## Verification Status
 
-- **`npm run build`:** Backend TypeScript (`tsc`) and Frontend (`tsc -b && vite build`, `90` modules, `dist/assets/index-D6RrgNAB.js 540.00 kB | gzip: 143.15 kB`) pass cleanly.
-- **`npm test`:** **`238 / 238` tests passing across `31 / 31` suites** in `26` test files (`fail 0`, `cancelled 0`, `skipped 0`, `todo 0`), covering **GAD comparison and shared health checks only** (`17` `gad*.test.ts`, `8` `dwg*.test.ts`, `1` `health.test.ts` — legacy Branch A test files were removed).
+- **`npm run build`:** Backend TypeScript (`tsc`) and Frontend (`tsc -b && vite build`, `90` modules, `dist/assets/index-Cx-zPW82.js 540.33 kB | gzip: 143.24 kB`) pass cleanly.
+- **`npm test`:** **`239 / 239` tests passing across `31 / 31` suites** in `26` test files (`fail 0`, `cancelled 0`, `skipped 0`, `todo 0`), covering **GAD comparison and shared health checks only** (`17` `gad*.test.ts`, `8` `dwg*.test.ts`, `1` `health.test.ts` — legacy Branch A test files were removed).
 - **`node scripts/build-windows-exe.mjs --dry-run`:** Passes on Windows (`Node`, base `Python`, and `iexpress.exe` detected; target `release/KONE_Compliance_Tool_Setup.exe`).
 - **`npm run eval:corpus`:** Local corpus evaluation harness (`backend/scripts/evalCorpus.ts`) computes `FMR`, `Discrepancy Recall`, `Missing Rate`, `Verification Burden`, `Sheet Class Accuracy`, and runtime (exits `0` gracefully when no local `eval_corpus/` folder is present).
 - **Development Log:** See [`CHANGELOG.md`](CHANGELOG.md) for the complete chronological change history.

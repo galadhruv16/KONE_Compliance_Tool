@@ -13,6 +13,9 @@ interface DiagnosticsPayload {
     pythonReady: boolean;
     rapidOcrReady: boolean;
     odaReady: boolean;
+    autocadReady?: boolean;
+    dwgConverterReady?: boolean;
+    dwgConverterBackend?: 'oda' | 'autocad' | 'none';
     modelCached: boolean;
     missingModules: string[];
     pythonVersion: string | null;
@@ -30,7 +33,15 @@ interface DiagnosticsModalProps {
   onClose: () => void;
 }
 
+function formatDwgConverterLabel(checks: DiagnosticsPayload['checks']): string {
+  const backend = checks.dwgConverterBackend ?? (checks.odaReady ? 'oda' : checks.autocadReady ? 'autocad' : 'none');
+  if (backend === 'autocad') return 'AutoCAD (accoreconsole)';
+  if (backend === 'oda') return 'ODA File Converter';
+  return 'Not Detected (.dxf OK)';
+}
+
 function formatSupportReport(diag: DiagnosticsPayload): string {
+  const dwgLabel = formatDwgConverterLabel(diag.checks);
   const lines = [
     '=== KONE Compliance Tool — Support Diagnostics ===',
     `App Version      : ${diag.appVersion}`,
@@ -41,7 +52,7 @@ function formatSupportReport(diag: DiagnosticsPayload): string {
     `Python Ready     : ${diag.checks.pythonReady ? `YES (${diag.checks.pythonVersion ?? 'unknown'})` : 'NO'}`,
     `RapidOCR Ready   : ${diag.checks.rapidOcrReady ? 'YES (model cached)' : 'NO'}`,
     `Missing Modules  : ${diag.checks.missingModules.length ? diag.checks.missingModules.join(', ') : 'None'}`,
-    `ODA Converter    : ${diag.checks.odaReady ? 'DETECTED' : 'NOT DETECTED (.dxf still works)'}`,
+    `DWG Converter    : ${dwgLabel}`,
     `Disk Free        : ${diag.checks.diskFreeMb !== null ? `${diag.checks.diskFreeMb} MB` : 'Unknown'} (${diag.checks.diskOk ? 'OK' : 'LOW'})`,
     `Log File Active  : ${diag.logFileConfigured ? 'YES' : 'Console only'}`,
     `Probed At        : ${diag.checks.probedAt}`,
@@ -144,9 +155,9 @@ export const DiagnosticsModal: React.FC<DiagnosticsModalProps> = ({ open, onClos
                   ok={diag.checks.rapidOcrReady}
                 />
                 <StatusTile
-                  label="ODA Converter (.dwg)"
-                  value={diag.checks.odaReady ? 'Detected' : 'Not Detected (.dxf OK)'}
-                  ok={diag.checks.odaReady}
+                  label="DWG Converter (.dwg)"
+                  value={formatDwgConverterLabel(diag.checks)}
+                  ok={Boolean(diag.checks.dwgConverterReady ?? diag.checks.odaReady)}
                   warnOnly
                 />
                 <StatusTile

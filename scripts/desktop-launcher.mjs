@@ -170,6 +170,55 @@ function removeOwnLock(lockPath, ownerPid) {
   }
 }
 
+function detectAutoCadConsole() {
+  const envPath = process.env.DWG_AUTOCAD_CONSOLE_PATH?.trim();
+  if (envPath && fs.existsSync(envPath)) return envPath;
+  if (process.platform === 'win32') {
+    const matches = [];
+    for (const root of ['C:\\Program Files\\Autodesk', 'C:\\Program Files (x86)\\Autodesk']) {
+      try {
+        if (!fs.existsSync(root)) continue;
+        for (const entry of fs.readdirSync(root)) {
+          if (!/^AutoCAD/i.test(entry)) continue;
+          const candidate = path.join(root, entry, 'accoreconsole.exe');
+          if (fs.existsSync(candidate)) matches.push(candidate);
+        }
+      } catch {
+        // Ignore inaccessible dirs
+      }
+    }
+    if (matches.length > 0) {
+      matches.sort((a, b) => {
+        const ya = Number((/AutoCAD\s+(\d{4})/i.exec(a) || [])[1] || 0);
+        const yb = Number((/AutoCAD\s+(\d{4})/i.exec(b) || [])[1] || 0);
+        return yb - ya || b.localeCompare(a);
+      });
+      return matches[0];
+    }
+  }
+  return '';
+}
+
+function detectOdaConverter(bundledOda) {
+  if (fs.existsSync(bundledOda)) return bundledOda;
+  const envPath = process.env.DWG_ODA_CONVERTER_PATH?.trim();
+  if (envPath && fs.existsSync(envPath)) return envPath;
+  if (process.platform === 'win32') {
+    for (const root of ['C:\\Program Files\\ODA', 'C:\\Program Files (x86)\\ODA']) {
+      try {
+        if (!fs.existsSync(root)) continue;
+        for (const entry of fs.readdirSync(root)) {
+          const candidate = path.join(root, entry, 'ODAFileConverter.exe');
+          if (fs.existsSync(candidate)) return candidate;
+        }
+      } catch {
+        // Ignore
+      }
+    }
+  }
+  return '';
+}
+
 function hasVcRuntime() {
   if (process.platform !== 'win32') return true;
   const candidates = [
@@ -225,6 +274,13 @@ async function main() {
   const port = await pickFreePort(5050, 5099);
   const pythonPath = resolvePythonPath();
   const bundledOda = path.join(APP_ROOT, 'runtime', 'oda', 'ODAFileConverter.exe');
+  const odaPath = detectOdaConverter(bundledOda);
+  const acadPath = detectAutoCadConsole();
+  const dwgConvertLabel = odaPath
+    ? 'ODA File Converter'
+    : acadPath
+      ? 'AutoCAD (accoreconsole)'
+      : '.dxf only (no AutoCAD/ODA found)';
 
   const env = {
     ...process.env,
@@ -246,6 +302,7 @@ async function main() {
   console.log(`  Data Folder : ${appDataDir}`);
   console.log(`  Log File    : ${logFilePath}`);
   console.log(`  Python OCR  : ${pythonPath || 'NOT FOUND (check install)'}`);
+  console.log(`  DWG Convert : ${dwgConvertLabel}`);
   console.log(`  UI Assets   : ${fs.existsSync(FRONTEND_DIST) ? 'Bundled' : 'Missing'}`);
   console.log('==============================================================');
 

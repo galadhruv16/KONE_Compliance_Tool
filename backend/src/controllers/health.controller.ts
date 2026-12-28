@@ -57,13 +57,96 @@ function checkOdaReady(): boolean {
       }
     }
   }
+  const pathEntries = (process.env.PATH || '').split(path.delimiter).filter(Boolean);
+  for (const dir of pathEntries) {
+    for (const exe of process.platform === 'win32'
+      ? ['ODAFileConverter.exe', 'ODAFileConverter']
+      : ['ODAFileConverter']) {
+      try {
+        if (fs.statSync(path.join(dir, exe)).isFile()) return true;
+      } catch {
+        // Continue
+      }
+    }
+  }
   return false;
+}
+
+function checkAutoCadReady(): boolean {
+  const envAcad = process.env.DWG_AUTOCAD_CONSOLE_PATH?.trim();
+  if (envAcad && fs.existsSync(envAcad)) return true;
+  if (process.platform === 'win32') {
+    for (const root of ['C:\\Program Files\\Autodesk', 'C:\\Program Files (x86)\\Autodesk']) {
+      try {
+        if (!fs.existsSync(root)) continue;
+        for (const entry of fs.readdirSync(root)) {
+          if (!/^AutoCAD/i.test(entry)) continue;
+          if (fs.existsSync(path.join(root, entry, 'accoreconsole.exe'))) {
+            return true;
+          }
+        }
+      } catch {
+        // Ignore inaccessible dirs
+      }
+    }
+  }
+  const pathEntries = (process.env.PATH || '').split(path.delimiter).filter(Boolean);
+  for (const dir of pathEntries) {
+    for (const exe of process.platform === 'win32'
+      ? ['accoreconsole.exe', 'accoreconsole']
+      : ['accoreconsole']) {
+      try {
+        if (fs.statSync(path.join(dir, exe)).isFile()) return true;
+      } catch {
+        // Continue
+      }
+    }
+  }
+  return false;
+}
+
+type DwgConverterBackend = 'oda' | 'autocad' | 'none';
+
+function resolveDwgConverterStatus(): {
+  odaReady: boolean;
+  autocadReady: boolean;
+  dwgConverterReady: boolean;
+  dwgConverterBackend: DwgConverterBackend;
+} {
+  const odaReady = checkOdaReady();
+  const autocadReady = checkAutoCadReady();
+  const pref = (process.env.DWG_CONVERTER_BACKEND ?? 'auto').trim().toLowerCase();
+  const explicitAcad = Boolean(process.env.DWG_AUTOCAD_CONSOLE_PATH?.trim());
+  const explicitOda = Boolean(process.env.DWG_ODA_CONVERTER_PATH?.trim());
+
+  let dwgConverterBackend: DwgConverterBackend = 'none';
+  if (pref === 'autocad') {
+    dwgConverterBackend = autocadReady ? 'autocad' : 'none';
+  } else if (pref === 'oda') {
+    dwgConverterBackend = odaReady ? 'oda' : 'none';
+  } else if (explicitAcad && !explicitOda && autocadReady) {
+    dwgConverterBackend = 'autocad';
+  } else if (odaReady) {
+    dwgConverterBackend = 'oda';
+  } else if (autocadReady) {
+    dwgConverterBackend = 'autocad';
+  }
+
+  return {
+    odaReady,
+    autocadReady,
+    dwgConverterReady: dwgConverterBackend !== 'none',
+    dwgConverterBackend,
+  };
 }
 
 export interface EngineHealthProbe {
   pythonReady: boolean;
   rapidOcrReady: boolean;
   odaReady: boolean;
+  autocadReady: boolean;
+  dwgConverterReady: boolean;
+  dwgConverterBackend: DwgConverterBackend;
   modelCached: boolean;
   missingModules: string[];
   pythonVersion: string | null;
@@ -168,9 +251,12 @@ export function probeEngineHealth(forceRefresh = false): EngineHealthProbe {
     }
   }
 
-  const odaReady = checkOdaReady();
-  if (!odaReady) {
-    issues.push('ODA File Converter not detected (.dxf works; .dwg requires ODA).');
+  const { odaReady, autocadReady, dwgConverterReady, dwgConverterBackend } =
+    resolveDwgConverterStatus();
+  if (!dwgConverterReady) {
+    issues.push(
+      'No DWG converter detected (AutoCAD or ODA) — .dxf works; .dwg requires full AutoCAD or ODA.'
+    );
   }
 
   const { diskFreeMb, diskOk } = checkDiskSpace();
@@ -182,6 +268,9 @@ export function probeEngineHealth(forceRefresh = false): EngineHealthProbe {
     pythonReady,
     rapidOcrReady,
     odaReady,
+    autocadReady,
+    dwgConverterReady,
+    dwgConverterBackend,
     modelCached,
     missingModules,
     pythonVersion,
@@ -214,6 +303,9 @@ export function getHealth(req: Request, res: Response): void {
         pythonReady: boolean;
         rapidOcrReady: boolean;
         odaReady: boolean;
+        autocadReady: boolean;
+        dwgConverterReady: boolean;
+        dwgConverterBackend: DwgConverterBackend;
         diskFreeMb: number | null;
         diskOk: boolean;
       };
@@ -230,6 +322,9 @@ export function getHealth(req: Request, res: Response): void {
         pythonReady: probe.pythonReady,
         rapidOcrReady: probe.rapidOcrReady,
         odaReady: probe.odaReady,
+        autocadReady: probe.autocadReady,
+        dwgConverterReady: probe.dwgConverterReady,
+        dwgConverterBackend: probe.dwgConverterBackend,
         diskFreeMb: probe.diskFreeMb,
         diskOk: probe.diskOk,
       },

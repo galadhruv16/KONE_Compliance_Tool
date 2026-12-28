@@ -754,4 +754,119 @@ doc.saveas(out)
       await fs.rm(workDir, { recursive: true, force: true });
     }
   });
+
+  it('auto-falls back to AutoCAD accoreconsole.exe when ODA is missing, supports audit retry, and honors DWG_CONVERTER_BACKEND=autocad', async () => {
+    const workDir = await fs.mkdtemp(path.join(os.tmpdir(), 'kone-dwg-acad-conv-'));
+    try {
+      const script = `
+import json, os, subprocess, sys
+from pathlib import Path
+sys.path.insert(0, ${JSON.stringify(PYTHON_DIR)})
+from dwg import converter
+
+work = Path(sys.argv[1])
+in_dir = work / "in with space"
+out_dir = work / "out with space"
+in_dir.mkdir()
+out_dir.mkdir()
+fake_acad = work / "accoreconsole.exe"
+fake_acad.write_bytes(b"fake")
+(in_dir / "good.dwg").write_bytes(b"AC1024good")
+(in_dir / "retry.dwg").write_bytes(b"AC1024retry")
+
+scr_normal = converter._build_autocad_dxfout_script(out_dir / "good.dxf", audit=False)
+scr_audit = converter._build_autocad_dxfout_script(out_dir / "retry.dxf", audit=True)
+
+orig_env_acad = os.environ.get("DWG_AUTOCAD_CONSOLE_PATH")
+orig_env_backend = os.environ.get("DWG_CONVERTER_BACKEND")
+orig_find_oda = converter.find_oda_converter
+orig_run = subprocess.run
+
+calls = []
+def fake_run(cmd, **kwargs):
+    dwg_arg = Path(cmd[2])
+    scr_arg = Path(cmd[4])
+    scr_text = scr_arg.read_text(encoding="utf-8")
+    is_audit = "_.AUDIT" in scr_text
+    calls.append({"dwg": dwg_arg.name, "audit": is_audit, "has_i": cmd[1] == "/i", "has_s": cmd[3] == "/s"})
+    out_dxf = out_dir / f"{dwg_arg.stem}.dxf"
+    if dwg_arg.name == "good.dwg":
+        out_dxf.write_text("0\\nSECTION\\n2\\nEOF\\n", encoding="utf-8")
+    elif dwg_arg.name == "retry.dwg":
+        if not is_audit:
+            out_dxf.write_bytes(b"")  # 0-byte DXF must trigger single-file audit retry
+        else:
+            out_dxf.write_text("0\\nSECTION\\n2\\nEOF\\n", encoding="utf-8")
+    return subprocess.CompletedProcess(cmd, 0)
+
+try:
+    os.environ["DWG_AUTOCAD_CONSOLE_PATH"] = str(fake_acad)
+    converter.find_oda_converter = lambda: None
+    subprocess.run = fake_run
+
+    found_acad = converter.find_autocad_console()
+    backend_auto, _ = converter.resolve_dwg_converter()
+    res = converter.convert_dwg_dir_to_dxf(in_dir, out_dir)
+
+    # Override test: force AutoCAD even when ODA exists
+    converter.find_oda_converter = lambda: "fake_oda.exe"
+    os.environ["DWG_CONVERTER_BACKEND"] = "autocad"
+    backend_override, _ = converter.resolve_dwg_converter()
+finally:
+    converter.find_oda_converter = orig_find_oda
+    subprocess.run = orig_run
+    if orig_env_acad is None:
+        os.environ.pop("DWG_AUTOCAD_CONSOLE_PATH", None)
+    else:
+        os.environ["DWG_AUTOCAD_CONSOLE_PATH"] = orig_env_acad
+    if orig_env_backend is None:
+        os.environ.pop("DWG_CONVERTER_BACKEND", None)
+    else:
+        os.environ["DWG_CONVERTER_BACKEND"] = orig_env_backend
+
+leftover_scr = [p.name for p in work.iterdir() if p.name.startswith("dwg_acad_scr_")]
+print(json.dumps({
+    "found_acad": found_acad == str(fake_acad),
+    "backend_auto": backend_auto,
+    "backend_override": backend_override,
+    "keys": sorted(res.keys()),
+    "calls": calls,
+    "leftover_scr": leftover_scr,
+    "scr_normal": scr_normal,
+    "scr_audit": scr_audit,
+}))
+`;
+      const { stdout } = await execFileAsync(pythonExe, ['-E', '-s', '-c', script, workDir], {
+        cwd: PYTHON_DIR,
+        windowsHide: true,
+      });
+      const parsed = JSON.parse(stdout.trim()) as {
+        found_acad: boolean;
+        backend_auto: string;
+        backend_override: string;
+        keys: string[];
+        calls: Array<{ dwg: string; audit: boolean; has_i: boolean; has_s: boolean }>;
+        leftover_scr: string[];
+        scr_normal: string;
+        scr_audit: string;
+      };
+      assert.equal(parsed.found_acad, true);
+      assert.equal(parsed.backend_auto, 'autocad');
+      assert.equal(parsed.backend_override, 'autocad');
+      assert.deepEqual(parsed.keys, ['good.dwg', 'retry.dwg']);
+      assert.deepEqual(parsed.calls, [
+        { dwg: 'good.dwg', audit: false, has_i: true, has_s: true },
+        { dwg: 'retry.dwg', audit: false, has_i: true, has_s: true },
+        { dwg: 'retry.dwg', audit: true, has_i: true, has_s: true },
+      ]);
+      assert.deepEqual(parsed.leftover_scr, []);
+      assert.ok(parsed.scr_normal.includes('FILEDIA 0\r\nCMDDIA 0\r\nEXPERT 5\r\n_.DXFOUT\r\n'));
+      assert.ok(parsed.scr_normal.includes('out with space/good.dxf"'));
+      assert.ok(!parsed.scr_normal.includes('_.AUDIT'));
+      assert.ok(parsed.scr_normal.endsWith('_.QUIT\r\nY\r\n\r\n'));
+      assert.ok(parsed.scr_audit.includes('_.AUDIT\r\nY\r\n_.DXFOUT\r\n'));
+    } finally {
+      await fs.rm(workDir, { recursive: true, force: true });
+    }
+  });
 });

@@ -18,6 +18,9 @@ type HealthState =
       pythonReady?: boolean;
       rapidOcrReady?: boolean;
       odaReady?: boolean;
+      autocadReady?: boolean;
+      dwgConverterReady?: boolean;
+      dwgConverterBackend?: 'oda' | 'autocad' | 'none';
       diskOk?: boolean;
     }
   | { status: 'down' };
@@ -39,12 +42,16 @@ export const ModeSelectorPage: React.FC<ModeSelectorPageProps> = ({
       .then((payload) => {
         if (!active) return;
         if (payload?.success && payload?.data?.status === 'UP') {
+          const checks = payload.data.checks;
           setHealth({
             status: 'up',
-            pythonReady: payload.data.checks?.pythonReady,
-            rapidOcrReady: payload.data.checks?.rapidOcrReady,
-            odaReady: payload.data.checks?.odaReady,
-            diskOk: payload.data.checks?.diskOk,
+            pythonReady: checks?.pythonReady,
+            rapidOcrReady: checks?.rapidOcrReady,
+            odaReady: checks?.odaReady,
+            autocadReady: checks?.autocadReady,
+            dwgConverterReady: checks?.dwgConverterReady ?? checks?.odaReady,
+            dwgConverterBackend: checks?.dwgConverterBackend,
+            diskOk: checks?.diskOk,
           });
         } else {
           setHealth({ status: 'down' });
@@ -83,8 +90,8 @@ export const ModeSelectorPage: React.FC<ModeSelectorPageProps> = ({
             ? 'OCR Model Missing'
             : health.diskOk === false
               ? 'Low Disk Space'
-              : health.odaReady === false
-                ? 'Ready (PDF Mode • ODA Missing)'
+              : health.dwgConverterReady === false
+                ? 'Ready (PDF & DXF Mode)'
                 : 'Ready — Offline Engine';
 
   return (
@@ -301,9 +308,10 @@ export const ModeSelectorPage: React.FC<ModeSelectorPageProps> = ({
                   </svg>
                 </span>
               </div>
-              {health.status === 'up' && health.odaReady === false && (
+              {health.status === 'up' && health.dwgConverterReady === false && (
                 <div style={styles.odaHint}>
-                  ODA File Converter not detected — .dxf works immediately; install ODA for .dwg files.
+                  No DWG converter detected (AutoCAD or ODA) — .dxf works immediately; full AutoCAD
+                  or ODA is required for .dwg files.
                 </div>
               )}
             </button>

@@ -395,19 +395,78 @@ function findOdaConverterExecutable() {
   return null;
 }
 
+function findAutoCadConsoleExecutable() {
+  const envPath =
+    process.env.DWG_AUTOCAD_CONSOLE_PATH?.trim() || readBackendEnvVar('DWG_AUTOCAD_CONSOLE_PATH');
+  if (envPath) {
+    try {
+      if (fs.statSync(envPath).isFile()) return envPath;
+    } catch {
+      // Continue scanning default install locations
+    }
+  }
+
+  const roots = ['C:\\Program Files\\Autodesk', 'C:\\Program Files (x86)\\Autodesk'];
+  const matches = [];
+  for (const root of roots) {
+    let entries;
+    try {
+      entries = fs.readdirSync(root, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      if (!entry.isDirectory() || !/^AutoCAD/i.test(entry.name)) continue;
+      const candidate = path.join(root, entry.name, 'accoreconsole.exe');
+      try {
+        if (fs.statSync(candidate).isFile()) matches.push(candidate);
+      } catch {
+        // Continue
+      }
+    }
+  }
+
+  if (matches.length > 0) {
+    matches.sort((a, b) => {
+      const ya = Number((/AutoCAD\s+(\d{4})/i.exec(a) || [])[1] || 0);
+      const yb = Number((/AutoCAD\s+(\d{4})/i.exec(b) || [])[1] || 0);
+      return yb - ya || b.localeCompare(a);
+    });
+    return matches[0];
+  }
+
+  const pathEntries = (process.env.PATH || '').split(path.delimiter).filter(Boolean);
+  for (const dir of pathEntries) {
+    for (const exeName of IS_WIN ? ['accoreconsole.exe', 'accoreconsole'] : ['accoreconsole']) {
+      const candidate = path.join(dir, exeName);
+      try {
+        if (fs.statSync(candidate).isFile()) return candidate;
+      } catch {
+        // Continue
+      }
+    }
+  }
+  return null;
+}
+
 function logOdaConverterStatus() {
   try {
-    const converterPath = findOdaConverterExecutable();
-    if (converterPath) {
-      logStep(`ODA File Converter found: ${converterPath}`);
-    } else {
+    const odaPath = findOdaConverterExecutable();
+    const acadPath = findAutoCadConsoleExecutable();
+    if (odaPath) {
+      logStep(`ODA File Converter found: ${odaPath}`);
+    }
+    if (acadPath) {
+      logStep(`AutoCAD Core Console found: ${acadPath}`);
+    }
+    if (!odaPath && !acadPath) {
       logWarn(
-        'Warning: ODA File Converter not detected (.dxf uploads still work; install ODA File Converter for .dwg conversion)'
+        'Warning: No DWG converter detected (.dxf uploads still work; install full AutoCAD or ODA File Converter for .dwg conversion)'
       );
     }
   } catch {
     logWarn(
-      'Warning: ODA File Converter not detected (.dxf uploads still work; install ODA File Converter for .dwg conversion)'
+      'Warning: No DWG converter detected (.dxf uploads still work; install full AutoCAD or ODA File Converter for .dwg conversion)'
     );
   }
 }

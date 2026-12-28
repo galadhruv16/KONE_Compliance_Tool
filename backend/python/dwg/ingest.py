@@ -640,14 +640,14 @@ def ingest_cad_slot(config: Dict[str, Any]) -> Dict[str, Any]:
                 "CONVERT",
                 1,
                 1,
-                f"Converting {len(dwg_records)} DWG sheet(s) to DXF with ODA File Converter...",
+                f"Converting {len(dwg_records)} DWG sheet(s) to DXF...",
             )
             def _on_oda_batch(b_cur: int, b_tot: int, b_count: int) -> None:
                 emit_progress(
                     "CONVERT",
                     b_cur,
                     b_tot,
-                    f"Converting DWG batch {b_cur}/{b_tot} ({b_count} sheet(s)) with ODA File Converter...",
+                    f"Converting DWG batch {b_cur}/{b_tot} ({b_count} sheet(s)) to DXF...",
                 )
 
             import inspect
@@ -751,7 +751,7 @@ def ingest_cad_slot(config: Dict[str, Any]) -> Dict[str, Any]:
                         "frameSource": "PENDING",
                         "healthStatus": "CONVERSION_FAILED" if conversion_failed else "EXPLODED_OR_RASTER_UNREADABLE",
                         "healthWarnings": (
-                            ["ODA File Converter failed to convert this DWG to DXF."]
+                            ["DWG converter (AutoCAD/ODA) failed to convert this DWG sheet to DXF."]
                             if conversion_failed
                             else ["CAD inspection produced no readable sheet layout."]
                         ),

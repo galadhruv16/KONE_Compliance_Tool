@@ -1,5 +1,6 @@
 import glob
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -8,8 +9,8 @@ from typing import Dict, List, Optional, Tuple
 
 
 ODA_UNAVAILABLE_MESSAGE = (
-    "ODA File Converter is not installed. Install ODA File Converter to process .dwg files, "
-    "or upload .dxf files directly."
+    "No DWG converter found (AutoCAD accoreconsole.exe or ODA File Converter). "
+    "Install full AutoCAD or ODA File Converter to process .dwg files, or upload .dxf files directly."
 )
 
 
@@ -41,6 +42,197 @@ def find_oda_converter() -> Optional[str]:
             return match
 
     return shutil.which("ODAFileConverter")
+
+
+def _extract_year_sort_key(exe_path: str) -> Tuple[int, str]:
+    match = re.search(r"AutoCAD\s+(\d{4})", exe_path, re.IGNORECASE)
+    year = int(match.group(1)) if match else 0
+    return (year, exe_path.lower())
+
+
+def find_autocad_console() -> Optional[str]:
+    env_path = os.environ.get("DWG_AUTOCAD_CONSOLE_PATH")
+    if env_path:
+        try:
+            if Path(env_path).is_file():
+                return env_path
+        except OSError:
+            pass
+
+    patterns = [
+        r"C:\Program Files\Autodesk\AutoCAD*\accoreconsole.exe",
+        r"C:\Program Files (x86)\Autodesk\AutoCAD*\accoreconsole.exe",
+    ]
+    matches: List[str] = []
+    for pattern in patterns:
+        matches.extend(glob.glob(pattern))
+    for match in sorted(matches, key=_extract_year_sort_key, reverse=True):
+        if os.path.isfile(match):
+            return match
+
+    return shutil.which("accoreconsole.exe") or shutil.which("accoreconsole")
+
+
+def resolve_dwg_converter() -> Tuple[Optional[str], Optional[str]]:
+    pref = os.environ.get("DWG_CONVERTER_BACKEND", "auto").strip().lower()
+    if pref == "autocad":
+        acad = find_autocad_console()
+        return ("autocad", acad) if acad else (None, None)
+    if pref == "oda":
+        oda = find_oda_converter()
+        return ("oda", oda) if oda else (None, None)
+
+    explicit_acad = os.environ.get("DWG_AUTOCAD_CONSOLE_PATH", "").strip()
+    explicit_oda = os.environ.get("DWG_ODA_CONVERTER_PATH", "").strip()
+    if explicit_acad and not explicit_oda:
+        acad = find_autocad_console()
+        if acad:
+            return ("autocad", acad)
+
+    oda = find_oda_converter()
+    if oda:
+        return ("oda", oda)
+
+    acad = find_autocad_console()
+    if acad:
+        return ("autocad", acad)
+
+    return (None, None)
+
+
+def _build_autocad_dxfout_script(out_dxf_path: Path, audit: bool = False) -> str:
+    out_posix = out_dxf_path.resolve().as_posix()
+    lines = [
+        "FILEDIA 0",
+        "CMDDIA 0",
+        "EXPERT 5",
+    ]
+    if audit:
+        lines.extend(["_.AUDIT", "Y"])
+    lines.extend([
+        "_.DXFOUT",
+        f'"{out_posix}"',
+        "16",
+        "_.QUIT",
+        "Y",
+        "",
+    ])
+    return "\r\n".join(lines) + "\r\n"
+
+
+def _convert_dwg_dir_via_autocad(
+    acad_exe: str,
+    input_files: List[Path],
+    output_dir: Path,
+    audit: bool = False,
+    timeout_sec: int = 90,
+    on_batch_progress=None,
+) -> Dict[str, Path]:
+    results: Dict[str, Path] = {}
+    timed_out_count = 0
+    os_error: Optional[OSError] = None
+    per_file_timeout = max(45, int(timeout_sec))
+    creationflags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+    total = len(input_files)
+
+    scr_dir = Path(
+        tempfile.mkdtemp(prefix="dwg_acad_scr_", dir=str(output_dir.parent))
+    )
+    try:
+        for idx, dwg in enumerate(input_files):
+            if callable(on_batch_progress):
+                try:
+                    on_batch_progress(idx + 1, total, 1)
+                except Exception:
+                    pass
+
+            target_dxf = output_dir / f"{dwg.stem}.dxf"
+            scr_path = scr_dir / f"conv_{idx}.scr"
+            scr_path.write_text(
+                _build_autocad_dxfout_script(target_dxf, audit=audit),
+                encoding="utf-8",
+            )
+
+            try:
+                subprocess.run(
+                    [
+                        acad_exe,
+                        "/i",
+                        str(dwg.resolve()),
+                        "/s",
+                        str(scr_path.resolve()),
+                    ],
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    text=True,
+                    timeout=per_file_timeout,
+                    creationflags=creationflags,
+                )
+            except subprocess.TimeoutExpired:
+                timed_out_count += 1
+            except OSError as exc:
+                os_error = exc
+
+            produced_ok = False
+            try:
+                produced_ok = target_dxf.is_file() and target_dxf.stat().st_size > 0
+            except OSError:
+                produced_ok = False
+
+            if produced_ok:
+                results[dwg.name] = target_dxf
+                continue
+
+            if not audit:
+                retry_scr_path = scr_dir / f"conv_{idx}_audit.scr"
+                retry_scr_path.write_text(
+                    _build_autocad_dxfout_script(target_dxf, audit=True),
+                    encoding="utf-8",
+                )
+                retry_timeout = max(90, per_file_timeout)
+                try:
+                    subprocess.run(
+                        [
+                            acad_exe,
+                            "/i",
+                            str(dwg.resolve()),
+                            "/s",
+                            str(retry_scr_path.resolve()),
+                        ],
+                        stdin=subprocess.DEVNULL,
+                        capture_output=True,
+                        text=True,
+                        timeout=retry_timeout,
+                        creationflags=creationflags,
+                    )
+                except subprocess.TimeoutExpired:
+                    timed_out_count += 1
+                except OSError as exc:
+                    os_error = exc
+
+                try:
+                    if target_dxf.is_file() and target_dxf.stat().st_size > 0:
+                        results[dwg.name] = target_dxf
+                except OSError:
+                    pass
+    finally:
+        shutil.rmtree(scr_dir, ignore_errors=True)
+
+    if len(results) == 0 and timed_out_count > 0:
+        raise OdaConverterError(
+            "ODA_CONVERSION_TIMEOUT",
+            f"AutoCAD Core Console timed out after {per_file_timeout}s per drawing.",
+        )
+    if len(results) == 0 and os_error is not None:
+        raise OdaConverterError(
+            "ODA_CONVERSION_FAILED",
+            f"Failed to launch AutoCAD Core Console ({type(os_error).__name__}).",
+        )
+
+    ordered_input_names = [item.name for item in input_files]
+    return {
+        name: results[name] for name in ordered_input_names if name in results
+    }
 
 
 def detect_cad_magic(path: Path) -> Tuple[Optional[str], Optional[str]]:
@@ -95,8 +287,8 @@ def convert_dwg_dir_to_dxf(
     input_dir = Path(in_dir)
     output_dir = Path(out_dir)
 
-    oda_exe = find_oda_converter()
-    if oda_exe is None:
+    backend, converter_exe = resolve_dwg_converter()
+    if backend is None or converter_exe is None:
         raise OdaConverterError("ODA_CONVERTER_UNAVAILABLE", ODA_UNAVAILABLE_MESSAGE)
 
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -115,6 +307,18 @@ def convert_dwg_dir_to_dxf(
     )
     if not input_files:
         return {}
+
+    if backend == "autocad":
+        return _convert_dwg_dir_via_autocad(
+            converter_exe,
+            input_files,
+            output_dir,
+            audit=audit,
+            timeout_sec=timeout_sec if audit else min(timeout_sec, 90),
+            on_batch_progress=on_batch_progress,
+        )
+
+    oda_exe = converter_exe
 
     # Chunk large DWG uploads into manageable batches to avoid fixed-timeout failures.
     if len(input_files) > ODA_BATCH_SIZE:

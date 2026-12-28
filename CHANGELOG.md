@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added — Full AutoCAD (`accoreconsole.exe`) DWG-to-DXF Support (`DEC-024`, 2026-12-28)
+- **AutoCAD Core Console Converter Backend ([`backend/python/dwg/converter.py`](backend/python/dwg/converter.py), [`backend/python/dwg/ingest.py`](backend/python/dwg/ingest.py)):**
+  - Added `find_autocad_console()` (checks `DWG_AUTOCAD_CONSOLE_PATH`, `C:\Program Files\Autodesk\AutoCAD*\accoreconsole.exe` sorted newest year first, and `PATH`), `resolve_dwg_converter()` (honors `DWG_CONVERTER_BACKEND=auto|oda|autocad`, explicit env path override, prefers ODA when installed and falls back automatically to AutoCAD), `_build_autocad_dxfout_script()` (`FILEDIA 0`, `CMDDIA 0`, `EXPERT 5`, optional `_.AUDIT\r\nY`, `_.DXFOUT`, `16`, `_.QUIT`, `Y`), and `_convert_dwg_dir_via_autocad()` with per-file `audit=True` retry and workspace-scoped temp script cleanup. Preserved existing `ODA_CONVERTER_UNAVAILABLE` / `ODA_CONVERSION_TIMEOUT` / `ODA_CONVERSION_FAILED` error codes.
+  - Updated `ingest.py` progress/error messages to be backend-agnostic (`AutoCAD/ODA`).
+- **Health, Diagnostics, Scripts & UI ([`backend/src/controllers/health.controller.ts`](backend/src/controllers/health.controller.ts), [`frontend/src/pages/ModeSelectorPage.tsx`](frontend/src/pages/ModeSelectorPage.tsx), [`frontend/src/components/common/DiagnosticsModal.tsx`](frontend/src/components/common/DiagnosticsModal.tsx), [`scripts/bootstrap.mjs`](scripts/bootstrap.mjs), [`scripts/desktop-launcher.mjs`](scripts/desktop-launcher.mjs)):**
+  - Added `autocadReady`, `dwgConverterReady`, and `dwgConverterBackend` (`'oda' | 'autocad' | 'none'`) alongside backward-compatible `odaReady`.
+  - Updated `ModeSelectorPage` badge/hint and `DiagnosticsModal` tile/report to show `AutoCAD (accoreconsole)`, `ODA File Converter`, or `Not Detected (.dxf OK)` — eliminating the missing-ODA warning on KONE laptops with full AutoCAD installed.
+  - Updated `bootstrap.mjs` and `desktop-launcher.mjs` to detect and print whichever DWG converter is available.
+- **Tests & Verification:**
+  - Added AutoCAD converter fallback, `_build_autocad_dxfout_script`, audit retry, and `DWG_CONVERTER_BACKEND=autocad` tests in [`backend/tests/dwgIngest.test.ts`](backend/tests/dwgIngest.test.ts) and assertions in [`backend/tests/health.test.ts`](backend/tests/health.test.ts).
+  - `py_compile` (`-E -s`): exit `0` (`converter.py`, `ingest.py`); `node --check`: exit `0` (`bootstrap.mjs`, `desktop-launcher.mjs`); `npm run build`: exit `0` (`90` modules, `dist/assets/index-Cx-zPW82.js 540.33 kB | gzip: 143.24 kB`); full `npm test`: exit `0` — **`239 / 239` tests passed across `31 / 31` suites** (`0` failed, `0` cancelled, `0` skipped, `0` todo, `duration_ms 835491.6837`).
+
 ### Added, Fixed & Hardened — v1.0 Windows Laptop Pre-Ship Hardening (Workstreams 1 + 2, `DEC-023`, 2026-12-28)
 - **Engineering Accuracy & Policy A Safety (`specEquivalence.ts`, `specDiff.ts`):**
   - Added polarity/negation & directional/finish contrast token extraction (`POL_NOT_INCLUDED`, `POL_NOT_ORDERED`, `POL_NOT_REQUIRED`, `POL_NOT_APPLICABLE`, `POL_NOT_PROVIDED`, `WITH`/`WITHOUT`, `EXCLUDED`/`INCLUDED`, `REQUIRED`/`OPTIONAL`, `LEFT`/`RIGHT`, `FRONT`/`REAR`, `MANUAL`/`AUTO`, `MATTE`/`GLOSS`, `SINGLE`/`DOUBLE`/`THROUGH`, `PUSH`/`TOUCH`, `SPOT`/`STRIP`, etc.) to `extractCriticalTokenSignature` so opposite interior prose can never pass `levenshteinSimilarity >= 0.86` as `MATCH` while benign OCR typos still pass.

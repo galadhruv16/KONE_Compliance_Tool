@@ -25,6 +25,9 @@ describe('Health Check API', () => {
     assert.strictEqual(typeof res.body.data.checks?.pythonReady, 'boolean');
     assert.strictEqual(typeof res.body.data.checks?.rapidOcrReady, 'boolean');
     assert.strictEqual(typeof res.body.data.checks?.odaReady, 'boolean');
+    assert.strictEqual(typeof res.body.data.checks?.autocadReady, 'boolean');
+    assert.strictEqual(typeof res.body.data.checks?.dwgConverterReady, 'boolean');
+    assert.ok(['oda', 'autocad', 'none'].includes(res.body.data.checks?.dwgConverterBackend));
     assert.strictEqual(typeof res.body.data.checks?.diskOk, 'boolean');
     assert.strictEqual(res.headers['x-content-type-options'], 'nosniff');
     assert.strictEqual(res.headers['x-frame-options'], 'DENY');
