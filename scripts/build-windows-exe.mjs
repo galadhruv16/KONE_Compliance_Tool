@@ -3,6 +3,10 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import {
+  computeBackendDepsSha256,
+  computePythonReqsSha256,
+} from './runtime-fingerprint.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.resolve(__dirname, '..');
@@ -300,6 +304,7 @@ function main() {
     const manifestEntries = [
       PORTABLE_ZIP,
       path.join(PORTABLE_DIR, 'Start_KONE_Compliance_Tool.cmd'),
+      path.join(PORTABLE_DIR, 'Apply_Update.cmd'),
       path.join(PORTABLE_DIR, 'runtime', 'node.exe'),
       path.join(PORTABLE_DIR, 'runtime', 'python', 'python.exe'),
     ];
@@ -358,6 +363,27 @@ function main() {
     path.join(ROOT_DIR, 'scripts', 'create-shortcut.vbs'),
     path.join(scriptsOut, 'create-shortcut.vbs')
   );
+  fs.copyFileSync(
+    path.join(ROOT_DIR, 'scripts', 'runtime-fingerprint.mjs'),
+    path.join(scriptsOut, 'runtime-fingerprint.mjs')
+  );
+  fs.copyFileSync(
+    path.join(ROOT_DIR, 'scripts', 'apply-patch.mjs'),
+    path.join(scriptsOut, 'apply-patch.mjs')
+  );
+
+  // Record runtime dependency fingerprints so Apply_Update.cmd can safely validate small patches
+  const runtimeManifest = {
+    formatVersion: 1,
+    builtAt: new Date().toISOString(),
+    backendDepsSha256: computeBackendDepsSha256(BACKEND_DIR),
+    pythonReqsSha256: computePythonReqsSha256(path.join(BACKEND_DIR, 'python')),
+  };
+  fs.writeFileSync(
+    path.join(PORTABLE_DIR, 'runtime-manifest.json'),
+    JSON.stringify(runtimeManifest, null, 2),
+    'utf8'
+  );
 
   const startCmd = [
     '@echo off',
@@ -369,6 +395,16 @@ function main() {
   ].join('\r\n');
   fs.writeFileSync(path.join(PORTABLE_DIR, 'Start_KONE_Compliance_Tool.cmd'), startCmd, 'utf8');
 
+  const applyUpdateCmd = [
+    '@echo off',
+    'setlocal',
+    'cd /d "%~dp0"',
+    '"%~dp0runtime\\node.exe" "%~dp0scripts\\apply-patch.mjs" %*',
+    'if errorlevel 1 pause',
+    '',
+  ].join('\r\n');
+  fs.writeFileSync(path.join(PORTABLE_DIR, 'Apply_Update.cmd'), applyUpdateCmd, 'utf8');
+
   // 6. Always emit Portable ZIP (works standalone or via IT deployment tools)
   log('Creating KONE_Compliance_Tool_Portable.zip...');
   run('tar.exe', ['-a', '-cf', PORTABLE_ZIP, '-C', RELEASE_DIR, 'KONE_Compliance_Tool']);
@@ -376,6 +412,7 @@ function main() {
   const manifestEntries = [
     PORTABLE_ZIP,
     path.join(PORTABLE_DIR, 'Start_KONE_Compliance_Tool.cmd'),
+    path.join(PORTABLE_DIR, 'Apply_Update.cmd'),
     path.join(PORTABLE_DIR, 'runtime', 'node.exe'),
     path.join(PORTABLE_DIR, 'runtime', 'python', 'python.exe'),
   ];
