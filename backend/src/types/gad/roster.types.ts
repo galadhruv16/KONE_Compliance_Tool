@@ -61,6 +61,8 @@ export interface GadConfirmedElevatorEntry {
   canonicalId: string;
   declaredName: string | null;
   aliases: string[];
+  slAliases?: string[];
+  approvedAliases?: string[];
   sapNumbers: string[];
   inSlGSheet: boolean;
   inApprovedGSheet: boolean;

@@ -751,7 +751,7 @@ def ingest_cad_slot(config: Dict[str, Any]) -> Dict[str, Any]:
                         "frameSource": "PENDING",
                         "healthStatus": "CONVERSION_FAILED" if conversion_failed else "EXPLODED_OR_RASTER_UNREADABLE",
                         "healthWarnings": (
-                            ["DWG converter (AutoCAD/ODA) failed to convert this DWG sheet to DXF."]
+                            ["DWG converter (AutoCAD/progeCAD/ODA) failed to convert this DWG sheet to DXF."]
                             if conversion_failed
                             else ["CAD inspection produced no readable sheet layout."]
                         ),

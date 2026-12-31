@@ -79,7 +79,10 @@ describe('GAD-F7 Python Spec, Dimension, Floor-Chart & Digital Annotation Extrac
     const slPdfPath = path.join(tmpDir, 'sl_specs.pdf');
     const appPdfPath = path.join(tmpDir, 'approved_specs.pdf');
 
-    const pyExe = path.resolve(process.cwd(), 'python/.venv/Scripts/python.exe');
+    const pyExe = path.resolve(
+      process.cwd(),
+      process.platform === 'win32' ? 'python/.venv/Scripts/python.exe' : 'python/.venv/bin/python'
+    );
     const pyScript = `
 import fitz, sys
 
@@ -271,7 +274,10 @@ app.save(app_path)
     const slPdfPath = path.join(tmpDir, 'sl_msl.pdf');
     const appPdfPath = path.join(tmpDir, 'app_msl.pdf');
 
-    const pyExe = path.resolve(process.cwd(), 'python/.venv/Scripts/python.exe');
+    const pyExe = path.resolve(
+      process.cwd(),
+      process.platform === 'win32' ? 'python/.venv/Scripts/python.exe' : 'python/.venv/bin/python'
+    );
     const pyScript = `
 import fitz, json, pathlib, sys
 sys.path.insert(0, ${JSON.stringify(path.resolve(process.cwd(), 'python'))})
@@ -372,7 +378,10 @@ assert any(s["canonicalKey"] == "item_10_access_card_reader" and "Not included" 
     const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'kone-f7-asym-'));
     tempRoots.push(tmpDir);
     const pdfPath = path.join(tmpDir, 'asymmetric_entities.pdf');
-    const pyExe = path.resolve(process.cwd(), 'python/.venv/Scripts/python.exe');
+    const pyExe = path.resolve(
+      process.cwd(),
+      process.platform === 'win32' ? 'python/.venv/Scripts/python.exe' : 'python/.venv/bin/python'
+    );
 
     const pyScript = `
 import fitz, sys, os, json
@@ -519,7 +528,10 @@ assert len(fc_list[0]["elevatorIds"]) == 6, fc_list
   });
 
   it('repairs OCR angle digits, Car vs CWT DBG, CH bounds, Floor Chart device codes, and 2-lift Similar-To primary direction', async () => {
-    const pyExe = path.resolve(process.cwd(), 'python/.venv/Scripts/python.exe');
+    const pyExe = path.resolve(
+      process.cwd(),
+      process.platform === 'win32' ? 'python/.venv/Scripts/python.exe' : 'python/.venv/bin/python'
+    );
     const pyScript = `
 import os, sys
 sys.path.insert(0, os.path.abspath("python"))
@@ -678,7 +690,10 @@ assert stopG["floorMark"] == "G" and stopG["floorDistanceMm"] == 4100, stopG
     const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'kone-f7-dynfc-'));
     tempRoots.push(tmpDir);
     const scanPdfPath = path.join(tmpDir, 'bottom_right_fc_scan.pdf');
-    const pyExe = path.resolve(process.cwd(), 'python/.venv/Scripts/python.exe');
+    const pyExe = path.resolve(
+      process.cwd(),
+      process.platform === 'win32' ? 'python/.venv/Scripts/python.exe' : 'python/.venv/bin/python'
+    );
     const pyScript = `
 import fitz, sys, os
 sys.path.insert(0, os.path.abspath("python"))
@@ -750,7 +765,10 @@ assert fcs[0]["stops"][2]["floorMark"] == "G" and fcs[0]["stops"][2]["floorDista
     tempRoots.push(tmpDir);
     const pdfPath = path.join(tmpDir, 'bb_dd_travel.pdf');
 
-    const pyExe = path.resolve(process.cwd(), 'python/.venv/Scripts/python.exe');
+    const pyExe = path.resolve(
+      process.cwd(),
+      process.platform === 'win32' ? 'python/.venv/Scripts/python.exe' : 'python/.venv/bin/python'
+    );
     const pyScript = `
 import fitz, sys
 sys.path.insert(0, ${JSON.stringify(path.resolve(process.cwd(), 'python'))})
@@ -811,7 +829,10 @@ doc.close()
     tempRoots.push(tmpDir);
     const pdfPath = path.join(tmpDir, 'shx_vector_dims.pdf');
 
-    const pyExe = path.resolve(process.cwd(), 'python/.venv/Scripts/python.exe');
+    const pyExe = path.resolve(
+      process.cwd(),
+      process.platform === 'win32' ? 'python/.venv/Scripts/python.exe' : 'python/.venv/bin/python'
+    );
     const pyScript = `
 import fitz, sys
 sys.path.insert(0, ${JSON.stringify(path.resolve(process.cwd(), 'python'))})
@@ -875,7 +896,10 @@ assert dims.get("car_depth_dd") == 1600.0, dims
     tempRoots.push(tmpDir);
     const pdfPath = path.join(tmpDir, 'single_col_gsheet.pdf');
 
-    const pyExe = path.resolve(process.cwd(), 'python/.venv/Scripts/python.exe');
+    const pyExe = path.resolve(
+      process.cwd(),
+      process.platform === 'win32' ? 'python/.venv/Scripts/python.exe' : 'python/.venv/bin/python'
+    );
     const pyScript = `
 import fitz, sys, numpy as np
 sys.path.insert(0, ${JSON.stringify(path.resolve(process.cwd(), 'python'))})
@@ -975,7 +999,10 @@ doc.close()
     tempRoots.push(tmpDir);
     const pdfPath = path.join(tmpDir, 'i_sheet_bb_dd.pdf');
 
-    const pyExe = path.resolve(process.cwd(), 'python/.venv/Scripts/python.exe');
+    const pyExe = path.resolve(
+      process.cwd(),
+      process.platform === 'win32' ? 'python/.venv/Scripts/python.exe' : 'python/.venv/bin/python'
+    );
     const pyScript = `
 import fitz, sys
 sys.path.insert(0, ${JSON.stringify(path.resolve(process.cwd(), 'python'))})
@@ -1019,7 +1046,10 @@ doc.close()
     tempRoots.push(tmpDir);
     const pdfPath = path.join(tmpDir, 'spec_table_review.pdf');
 
-    const pyExe = path.resolve(process.cwd(), 'python/.venv/Scripts/python.exe');
+    const pyExe = path.resolve(
+      process.cwd(),
+      process.platform === 'win32' ? 'python/.venv/Scripts/python.exe' : 'python/.venv/bin/python'
+    );
     const pyScript = `
 import fitz, sys, numpy as np, cv2
 sys.path.insert(0, ${JSON.stringify(path.resolve(process.cwd(), 'python'))})
@@ -1134,7 +1164,10 @@ doc.close()
     tempRoots.push(tmpDir);
     const pdfPath = path.join(tmpDir, 'shx_fc_and_mirrored_dd.pdf');
 
-    const pyExe = path.resolve(process.cwd(), 'python/.venv/Scripts/python.exe');
+    const pyExe = path.resolve(
+      process.cwd(),
+      process.platform === 'win32' ? 'python/.venv/Scripts/python.exe' : 'python/.venv/bin/python'
+    );
     const pyScript = `
 import fitz, sys
 sys.path.insert(0, ${JSON.stringify(path.resolve(process.cwd(), 'python'))})

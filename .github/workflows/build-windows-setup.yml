@@ -1,0 +1,124 @@
+name: Build Windows Setup EXE
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_tests:
+        description: 'Run GAD test suite before packaging'
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows-exe:
+    runs-on: windows-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Setup Python 3.13
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+
+      - name: Install dependencies & provision Python OCR runtime
+        shell: pwsh
+        run: npm run setup
+
+      - name: Build backend & frontend
+        shell: pwsh
+        run: |
+          npm run build
+          $hits = Select-String -Path "frontend/dist/assets/*.js" -Pattern "localhost:5050" -ErrorAction SilentlyContinue
+          if ($hits) {
+            Write-Error "Found hardcoded localhost:5050 in production frontend bundle:`n$($hits | Out-String)"
+            exit 1
+          }
+          Write-Host "Verified 0 occurrences of localhost:5050 in frontend/dist/assets/*.js"
+
+      - name: Run GAD test suite
+        if: ${{ inputs.run_tests }}
+        shell: pwsh
+        run: npm test
+
+      - name: Build Windows Setup EXE, Portable ZIP & Allowlist Manifest
+        shell: pwsh
+        run: node scripts/build-windows-exe.mjs --skip-build
+
+      - name: Build lightweight App Patch ZIP
+        shell: pwsh
+        run: node scripts/build-app-patch.mjs --skip-build
+
+      - name: Regenerate ALLOWLIST_MANIFEST.txt & write Job Summary
+        shell: pwsh
+        run: |
+          @'
+          const fs = require('node:fs');
+          const path = require('node:path');
+          const crypto = require('node:crypto');
+          const releaseDir = path.resolve('release');
+          const entries = [
+            path.join(releaseDir, 'KONE_Compliance_Tool_Setup.exe'),
+            path.join(releaseDir, 'KONE_Compliance_Tool_Portable.zip'),
+            path.join(releaseDir, 'KONE_Compliance_Tool_Patch.zip'),
+            path.join(releaseDir, 'KONE_Compliance_Tool', 'Start_KONE_Compliance_Tool.cmd'),
+            path.join(releaseDir, 'KONE_Compliance_Tool', 'Apply_Update.cmd'),
+            path.join(releaseDir, 'KONE_Compliance_Tool', 'runtime', 'node.exe'),
+            path.join(releaseDir, 'KONE_Compliance_Tool', 'runtime', 'python', 'python.exe'),
+          ];
+          function sha256(fp) {
+            const h = crypto.createHash('sha256');
+            const fd = fs.openSync(fp, 'r');
+            try {
+              const buf = Buffer.alloc(1024 * 1024);
+              let n = 0;
+              while ((n = fs.readSync(fd, buf, 0, buf.length, null)) > 0) {
+                h.update(n === buf.length ? buf : buf.subarray(0, n));
+              }
+              return h.digest('hex');
+            } finally {
+              fs.closeSync(fd);
+            }
+          }
+          const lines = [
+            'KONE Compliance Tool (Offline Desktop Edition) — IT Allowlist Manifest',
+            'Generated: ' + new Date().toISOString(),
+            'Runtime Mode: Strictly Offline (OFFLINE_STRICT=true, loopback 127.0.0.1 only)',
+            '',
+            'SHA-256  |  Size (MB)  |  Artifact',
+            '----------------------------------------------------------------------',
+          ];
+          for (const fp of entries) {
+            if (!fs.existsSync(fp)) continue;
+            const mb = (fs.statSync(fp).size / (1024 * 1024)).toFixed(2).padStart(8);
+            const rel = path.relative(releaseDir, fp).replaceAll('/', '\\');
+            lines.push(sha256(fp) + '  |  ' + mb + ' MB  |  ' + rel);
+          }
+          lines.push('');
+          fs.writeFileSync(path.join(releaseDir, 'ALLOWLIST_MANIFEST.txt'), lines.join('\r\n'), 'utf8');
+          '@ | node -
+          $manifest = Get-Content -Path "release/ALLOWLIST_MANIFEST.txt" -Raw
+          Write-Host $manifest
+          $fence = '```'
+          "### Windows Release Allowlist Manifest`n${fence}text`n$manifest${fence}" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+
+      - name: Upload Windows release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: KONE_Compliance_Tool_Windows_Release
+          retention-days: 30
+          path: |
+            release/KONE_Compliance_Tool_Setup.exe
+            release/KONE_Compliance_Tool_Portable.zip
+            release/KONE_Compliance_Tool_Patch.zip
+            release/ALLOWLIST_MANIFEST.txt

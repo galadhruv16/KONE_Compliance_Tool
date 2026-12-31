@@ -95,7 +95,7 @@ KONE_Compliance_Tool/
 │   │           ├── comparison/      # MS2 classifier, actionSummaryBuilder, spec/elevator-table/floor-chart/coverage diff modules
 │   │           ├── workspace.store.ts / comparisonEngine.service.ts  # Service facades
 │   │           └── ...              # Mapping proposal, triage, workers & checklist export
-│   └── tests/                       # Node test suite: npm test runs 27 active files / 32 suites / 240 tests (gad*.test.ts, dwg*.test.ts, health.test.ts)
+│   └── tests/                       # Node test suite: npm test runs 27 active files / 32 suites / 244 tests (gad*.test.ts, dwg*.test.ts, health.test.ts)
 └── frontend/
     └── src/
         ├── App.tsx                  # Client routes: /, /gads, /gads/projects/:id, /ktoc-tds, /ktoc-tds/projects/:id
@@ -187,6 +187,8 @@ node scripts/build-windows-exe.mjs --dry-run
 npm run package:exe
 ```
 
+On non-Windows hosts, trigger the manual **`Build Windows Setup EXE`** GitHub Actions workflow ([`.github/workflows/build-windows-setup.yml`](.github/workflows/build-windows-setup.yml), `workflow_dispatch` on `windows-latest`) to build `KONE_Compliance_Tool_Setup.exe`, `KONE_Compliance_Tool_Portable.zip`, `KONE_Compliance_Tool_Patch.zip`, and `ALLOWLIST_MANIFEST.txt` as downloadable release artifacts.
+
 ### Runtime Layout on Each User Laptop
 - **Application install folder:** `%LOCALAPPDATA%\KONE_Compliance_Tool\` (user-writable — **no admin rights required** once allowlisted)
 - **User workspace data folder:** `%LOCALAPPDATA%\KONE_Compliance_Tool_Data\` (`workspaces/` and `dwg_workspaces/`, kept separate from binaries)
@@ -205,7 +207,7 @@ Submit these items to IT security / endpoint control (AppLocker, Defender Applic
 3. **Patch updater script:** `%LOCALAPPDATA%\KONE_Compliance_Tool\Apply_Update.cmd`
 4. **Bundled Node runtime:** `%LOCALAPPDATA%\KONE_Compliance_Tool\runtime\node.exe`
 5. **Bundled Python OCR runtime:** `%LOCALAPPDATA%\KONE_Compliance_Tool\runtime\python\python.exe` (includes offline `PyMuPDF`, `OpenCV`, `ezdxf`, `RapidOCR`, and cached English PP-OCRv5 ONNX models)
-6. **Optional (only for `.dwg` mode; `.dxf` & `.pdf` work without it):** Auto-detects **full AutoCAD (`accoreconsole.exe`)** under `C:\Program Files\Autodesk\AutoCAD*\` automatically (`DEC-024`, zero extra installs on KONE laptops with AutoCAD!), or locally installed `ODAFileConverter.exe` (e.g., `C:\Program Files\ODA\ODAFileConverter 27.11.0\ODAFileConverter.exe`, or placed in `%LOCALAPPDATA%\KONE_Compliance_Tool\runtime\oda\ODAFileConverter.exe`). Override via `DWG_CONVERTER_BACKEND=auto|oda|autocad`, `DWG_AUTOCAD_CONSOLE_PATH`, or `DWG_ODA_CONVERTER_PATH`.
+6. **Optional (only for `.dwg` mode; `.dxf` & `.pdf` work without it):** Auto-detects **full AutoCAD (`accoreconsole.exe`)** under `C:\Program Files\Autodesk\AutoCAD*\` (`DEC-024`), **progeCAD (`OdCopyEx.exe`)** under `C:\Program Files*\PSOFT|progeSOFT|ProgeCAD\progeCAD*\` (`DEC-026`), or locally installed `ODAFileConverter.exe` (e.g., `C:\Program Files\ODA\ODAFileConverter 27.11.0\ODAFileConverter.exe`, or placed in `%LOCALAPPDATA%\KONE_Compliance_Tool\runtime\oda\ODAFileConverter.exe`). Override via `DWG_CONVERTER_BACKEND=auto|oda|autocad|progecad`, `DWG_AUTOCAD_CONSOLE_PATH`, `DWG_PROGECAD_CONVERTER_PATH`, or `DWG_ODA_CONVERTER_PATH`.
 
 ---
 
@@ -255,8 +257,8 @@ Submit these items to IT security / endpoint control (AppLocker, Defender Applic
 
 ## Verification Status
 
-- **`npm run build`:** Backend TypeScript (`tsc`) and Frontend (`tsc -b && vite build`, `90` modules, `dist/assets/index-Cx-zPW82.js 540.33 kB | gzip: 143.24 kB`) pass cleanly.
-- **`npm test`:** **`240 / 240` tests passing across `32 / 32` suites** in `27` test files (`fail 0`, `cancelled 0`, `skipped 0`, `todo 0`), covering **GAD comparison and shared health checks only** (`18` `gad*.test.ts`, `8` `dwg*.test.ts`, `1` `health.test.ts` — legacy Branch A test files were removed).
+- **`npm run build`:** Backend TypeScript (`tsc`) and Frontend (`tsc -b && vite build`, `90` modules, `dist/assets/index-BJ75nxsr.js 540.50 kB | gzip: 143.27 kB`) pass cleanly with `0` occurrences of `localhost:5050` in `frontend/dist/assets/*.js`.
+- **`npm test`:** **`244 / 244` tests passing across `32 / 32` suites** in `27` test files (`fail 0`, `cancelled 0`, `skipped 0`, `todo 0`, `duration_ms 539000.231651`), covering **GAD comparison and shared health checks only** (`18` `gad*.test.ts`, `8` `dwg*.test.ts`, `1` `health.test.ts` — legacy Branch A test files were removed).
 - **`npm run package:exe` & `npm run package:patch`:** Full offline installer (`KONE_Compliance_Tool_Setup.exe`, `216.33 MB`), portable archive (`KONE_Compliance_Tool_Portable.zip`, `222.36 MB`), and lightweight app patch (`KONE_Compliance_Tool_Patch.zip`, `0.56 MB`) verified locally with isolated portable smoke test (`PORTABLE_SMOKE_OK`).
 - **`npm run eval:corpus`:** Local corpus evaluation harness (`backend/scripts/evalCorpus.ts`) computes `FMR`, `Discrepancy Recall`, `Missing Rate`, `Verification Burden`, `Sheet Class Accuracy`, and runtime (exits `0` gracefully when no local `eval_corpus/` folder is present).
 - **Development Log:** See [`CHANGELOG.md`](CHANGELOG.md) for the complete chronological change history.

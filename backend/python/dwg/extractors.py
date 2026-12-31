@@ -6,8 +6,9 @@ import re
 import statistics
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
-from dwg.discovery import expand_dwg_lift_ranges
+from dwg.discovery import _build_confirmed_resolver, expand_dwg_lift_ranges
 from dwg.flattener import DwgDimensionAtom, DwgTextAtom, FlattenedDwgSheet
+from pdf_utils import canonicalize_lift_display, lift_canonical_key
 from rule_pack import (
     get_desc_item_matchers,
     get_dim_bounds,
@@ -519,12 +520,74 @@ def _locate_spec_table_region(
     }
 
 
+def _resolve_extracted_elevator_scope(
+    raw_ids: Sequence[str],
+    default_list: Sequence[str],
+    confirmed_roster: Optional[Sequence[Dict[str, Any]]] = None,
+    is_single_scope: bool = False,
+) -> List[str]:
+    clean_defaults = [canonicalize_lift_display(str(e)) for e in default_list if str(e).strip()]
+    clean_defaults = [e for e in clean_defaults if e]
+    default_set = set(clean_defaults)
+
+    default_by_compact: Dict[str, List[str]] = {}
+    default_by_core: Dict[str, List[str]] = {}
+    for did in clean_defaults:
+        info = lift_canonical_key(did)
+        if info["compactKey"]:
+            default_by_compact.setdefault(info["compactKey"], []).append(did)
+        if info["coreKey"]:
+            default_by_core.setdefault(info["coreKey"], []).append(did)
+
+    resolve_confirmed = None
+    if confirmed_roster:
+        _, resolve_confirmed = _build_confirmed_resolver(confirmed_roster)
+
+    resolved: List[str] = []
+    for raw in raw_ids:
+        raw_str = str(raw).strip()
+        if not raw_str:
+            continue
+        mapped: Optional[str] = None
+        if resolve_confirmed is not None:
+            mapped = resolve_confirmed(raw_str)
+        if mapped is None and clean_defaults:
+            canon = canonicalize_lift_display(raw_str)
+            if canon in default_set:
+                mapped = canon
+            else:
+                info = lift_canonical_key(canon)
+                c_matches = default_by_compact.get(info["compactKey"], [])
+                core_matches = default_by_core.get(info["coreKey"], [])
+                if len(c_matches) == 1:
+                    mapped = c_matches[0]
+                elif len(core_matches) == 1:
+                    mapped = core_matches[0]
+        if mapped is None:
+            if not clean_defaults:
+                canon = canonicalize_lift_display(raw_str) or raw_str
+                if canon not in resolved:
+                    resolved.append(canon)
+            continue
+        if mapped not in resolved:
+            resolved.append(mapped)
+
+    if is_single_scope and clean_defaults:
+        if not resolved or not any(r in default_set for r in resolved):
+            return list(clean_defaults)
+    elif not resolved and clean_defaults:
+        return list(clean_defaults)
+
+    return resolved
+
+
 def extract_dwg_spec_table(
     sheet: FlattenedDwgSheet,
     page_number: int,
     default_elevators: Sequence[str],
     sheet_category: str = "",
     sub_views: Optional[Sequence[str]] = None,
+    confirmed_roster: Optional[Sequence[Dict[str, Any]]] = None,
 ) -> List[Dict[str, Any]]:
     """Extract strict 15-field (+ equipment_number) N-column G-sheet technical spec table."""
     region = _locate_spec_table_region(sheet, sheet_category=sheet_category, sub_views=sub_views)
@@ -619,6 +682,15 @@ def extract_dwg_spec_table(
             col_elevators[ci] = list(remaining)
             if len(col_centers) > 1:
                 col_ambiguous[ci] = True
+
+    is_single_col = len(col_centers) == 1
+    for ci in range(len(col_centers)):
+        col_elevators[ci] = _resolve_extracted_elevator_scope(
+            col_elevators[ci],
+            default_list,
+            confirmed_roster=confirmed_roster,
+            is_single_scope=is_single_col,
+        )
 
     def _is_complete_unit_value(text: str) -> bool:
         match = _NUM_UNIT_RE.fullmatch(text.strip())
@@ -1017,6 +1089,7 @@ def extract_dwg_floor_charts(
     default_elevators: Sequence[str],
     sheet_category: str = "",
     sub_views: Optional[Sequence[str]] = None,
+    confirmed_roster: Optional[Sequence[Dict[str, Any]]] = None,
 ) -> List[Dict[str, Any]]:
     """Extract dynamic multi-strip Floor Chart schedules with strict LANDING NO left-edge isolation."""
     strips = _locate_floor_chart_strips(sheet, sheet_category=sheet_category, sub_views=sub_views)
@@ -1150,8 +1223,12 @@ def extract_dwg_floor_charts(
             for eid in expand_dwg_lift_ranges(a.text, trusted_slot=True):
                 if eid not in strip_elevators:
                     strip_elevators.append(eid)
-        if not strip_elevators:
-            strip_elevators = list(default_list)
+        strip_elevators = _resolve_extracted_elevator_scope(
+            strip_elevators,
+            default_list,
+            confirmed_roster=confirmed_roster,
+            is_single_scope=(len(strips) == 1),
+        )
 
         row_candidates = [
             a
@@ -1427,7 +1504,7 @@ def extract_dwg_dimensions(
                 break
         if re.search(r"\b(?:cwt|counterweight)\b", low):
             cwt_points.append((atom.nx, atom.ny))
-        if re.search(r"\b(?:car\s+dbg|\bbb\b|car\s+width)\b", low):
+        if re.search(r"\b(?:car\s+dbg|car\s+guide)\b", low):
             car_points.append((atom.nx, atom.ny))
 
     raw_hits: List[Dict[str, Any]] = []
@@ -1576,14 +1653,21 @@ def extract_dwg_dimensions(
     for hit in dbg_hits:
         min_cwt = min((math.hypot(hit["nx"] - x, hit["ny"] - y) for x, y in cwt_points), default=99.0)
         min_car = min((math.hypot(hit["nx"] - x, hit["ny"] - y) for x, y in car_points), default=99.0)
-        if min_cwt <= 0.12 and min_cwt < min_car:
+        if min_cwt <= 0.10 and min_cwt < min_car:
             hit["canonKey"] = "cwt_dbg"
             hit["needsVerif"] = False
-        elif min_car <= 0.12 and min_car < min_cwt:
+        elif (
+            min_car <= 0.10
+            and min_car < min_cwt
+            and (max_bb is None or hit["value"] >= max_bb * 0.92)
+        ):
             hit["canonKey"] = "car_dbg"
             hit["needsVerif"] = False
         elif len(distinct_dbg_vals) >= 2:
-            if hit["value"] == distinct_dbg_vals[-1]:
+            if (
+                hit["value"] == distinct_dbg_vals[-1]
+                and (max_bb is None or hit["value"] >= max_bb * 0.90)
+            ):
                 hit["canonKey"] = "car_dbg"
             else:
                 hit["canonKey"] = "cwt_dbg"

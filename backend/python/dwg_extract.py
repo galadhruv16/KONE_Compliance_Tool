@@ -113,6 +113,7 @@ def _extract_flattened_sheet(
     sheet_code = task.get("sheetCode")
     sub_views = [str(v) for v in (task.get("subViews") or [])]
     elevator_ids = [str(e) for e in (task.get("elevatorIds") or [])]
+    confirmed_roster = task.get("confirmedRoster")
 
     spec_params = extract_dwg_spec_table(
         flattened,
@@ -120,6 +121,7 @@ def _extract_flattened_sheet(
         elevator_ids,
         sheet_category=sheet_category,
         sub_views=sub_views,
+        confirmed_roster=confirmed_roster,
     )
     floor_charts = extract_dwg_floor_charts(
         flattened,
@@ -127,6 +129,7 @@ def _extract_flattened_sheet(
         elevator_ids,
         sheet_category=sheet_category,
         sub_views=sub_views,
+        confirmed_roster=confirmed_roster,
     )
     skip_dimensions = sheet_category in ("G_SHEET", "FLOOR_CHART") and not (
         set(sub_views) & _DIMENSIONAL_SUBVIEWS
@@ -281,10 +284,16 @@ def _extract_dxf_group(
 
 def extract_dwg_project(config: Dict[str, Any]) -> Dict[str, Any]:
     tasks: List[Dict[str, Any]] = []
-    for slot_key, cfg_key in (("sl", "slSheets"), ("approved", "approvedSheets")):
+    for slot_key, cfg_key, roster_key in (
+        ("sl", "slSheets", "slConfirmedRoster"),
+        ("approved", "approvedSheets", "approvedConfirmedRoster"),
+    ):
+        slot_roster = config.get(roster_key)
         for entry in config.get(cfg_key) or []:
             task = dict(entry)
             task["slotKey"] = slot_key
+            if slot_roster and not task.get("confirmedRoster"):
+                task["confirmedRoster"] = slot_roster
             tasks.append(task)
 
     # Group by (slotKey, dxfPath) so multi-layout DXFs open once per slot/file.

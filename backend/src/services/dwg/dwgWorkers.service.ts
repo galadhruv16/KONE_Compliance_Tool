@@ -93,6 +93,8 @@ export interface DwgExtractSheetInput {
 export interface DwgExtractInput {
   slSheets: DwgExtractSheetInput[];
   approvedSheets: DwgExtractSheetInput[];
+  slConfirmedRoster?: GadConfirmedElevatorEntry[];
+  approvedConfirmedRoster?: GadConfirmedElevatorEntry[];
 }
 
 export interface DwgExtractResult {

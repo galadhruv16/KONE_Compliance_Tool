@@ -20,7 +20,7 @@ export * from '../types/dwg.js';
 export { API_BASE_URL };
 
 export const ODA_UNAVAILABLE_PLAIN_MESSAGE =
-  'ODA File Converter is not installed. Install ODA File Converter to process .dwg files, or upload .dxf files directly.';
+  'No DWG converter found (AutoCAD, progeCAD, or ODA File Converter). Install AutoCAD, progeCAD, or ODA File Converter to process .dwg files, or upload .dxf files directly.';
 
 export function isOdaConverterUnavailable(
   code: string | null | undefined,

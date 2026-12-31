@@ -199,6 +199,46 @@ function detectAutoCadConsole() {
   return '';
 }
 
+function detectProgeCadConverter() {
+  const envPath = process.env.DWG_PROGECAD_CONVERTER_PATH?.trim();
+  if (envPath && fs.existsSync(envPath)) return envPath;
+  if (process.platform === 'win32') {
+    const matches = [];
+    for (const root of [
+      'C:\\Program Files\\PSOFT',
+      'C:\\Program Files\\progeSOFT',
+      'C:\\Program Files\\ProgeCAD',
+      'C:\\Program Files (x86)\\PSOFT',
+      'C:\\Program Files (x86)\\progeSOFT',
+      'C:\\Program Files (x86)\\ProgeCAD',
+    ]) {
+      try {
+        if (!fs.existsSync(root)) continue;
+        for (const entry of fs.readdirSync(root)) {
+          if (!/^progeCAD/i.test(entry)) continue;
+          for (const sub of [
+            path.join(root, entry, 'BimConverter', 'OdCopyEx.exe'),
+            path.join(root, entry, 'OdCopyEx.exe'),
+          ]) {
+            if (fs.existsSync(sub)) matches.push(sub);
+          }
+        }
+      } catch {
+        // Ignore inaccessible dirs
+      }
+    }
+    if (matches.length > 0) {
+      matches.sort((a, b) => {
+        const ya = Number((/progeCAD\s+(\d{4})/i.exec(a) || [])[1] || 0);
+        const yb = Number((/progeCAD\s+(\d{4})/i.exec(b) || [])[1] || 0);
+        return yb - ya || b.localeCompare(a);
+      });
+      return matches[0];
+    }
+  }
+  return '';
+}
+
 function detectOdaConverter(bundledOda) {
   if (fs.existsSync(bundledOda)) return bundledOda;
   const envPath = process.env.DWG_ODA_CONVERTER_PATH?.trim();
@@ -276,11 +316,14 @@ async function main() {
   const bundledOda = path.join(APP_ROOT, 'runtime', 'oda', 'ODAFileConverter.exe');
   const odaPath = detectOdaConverter(bundledOda);
   const acadPath = detectAutoCadConsole();
+  const progecadPath = detectProgeCadConverter();
   const dwgConvertLabel = odaPath
     ? 'ODA File Converter'
     : acadPath
       ? 'AutoCAD (accoreconsole)'
-      : '.dxf only (no AutoCAD/ODA found)';
+      : progecadPath
+        ? 'progeCAD (OdCopyEx)'
+        : '.dxf only (no AutoCAD/progeCAD/ODA found)';
 
   const env = {
     ...process.env,
@@ -293,6 +336,7 @@ async function main() {
     KONE_PARENT_PID: String(process.pid),
     REQUEST_TIMEOUT_MS: '1800000',
     OFFLINE_STRICT: 'true',
+    CORS_ORIGIN: `http://127.0.0.1:${port},http://localhost:${port}`,
     ...(pythonPath ? { GAD_PYTHON_PATH: pythonPath } : {}),
     ...(fs.existsSync(bundledOda) ? { DWG_ODA_CONVERTER_PATH: bundledOda } : {}),
   };

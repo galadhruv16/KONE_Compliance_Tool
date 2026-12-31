@@ -40,6 +40,7 @@ import { PythonWorkerError, sanitizeWorkerText } from '../gads/pythonWorker.js';
 import {
   buildConfirmedRosterFromDecisions,
   reconcileDeclaredRoster,
+  scopeConfirmedRosterForSlot,
 } from '../gads/rosterReconciliation.js';
 import {
   InvalidWorkspaceIdError,
@@ -226,13 +227,10 @@ function buildExtractionInputsForSlot(
     .map((sheet) => {
       const disc = discByPage.get(sheet.pageNumber);
       const mappedLifts = mappedLiftMap.get(sheet.pageNumber) ?? [];
-      const isMslSheet = MSL_EXTRACT_CATEGORIES.has(disc?.sheetCategory ?? '');
       const liftIds =
-        isMslSheet && mappedLifts.length > 0
+        mappedLifts.length > 0
           ? mappedLifts
-          : disc && disc.elevatorIds.length > 0
-            ? disc.elevatorIds
-            : mappedLifts;
+          : disc?.elevatorIds ?? [];
       return {
         pageNumber: sheet.pageNumber,
         sheetCategory: disc?.sheetCategory ?? 'UNKNOWN_NEEDS_REVIEW',
@@ -956,7 +954,11 @@ export class DwgWorkspaceStore {
 
       try {
         const slRes = await discoveryWorker.discover(
-          { mode: 'FULL', sheets: slInputs, confirmedRoster },
+          {
+            mode: 'FULL',
+            sheets: slInputs,
+            confirmedRoster: scopeConfirmedRosterForSlot(confirmedRoster, 'sl'),
+          },
           (evt) => {
             this.progressTracker.update(projectId, {
               phase: evt.phase,
@@ -970,7 +972,11 @@ export class DwgWorkspaceStore {
           }
         );
         const appRes = await discoveryWorker.discover(
-          { mode: 'FULL', sheets: appInputs, confirmedRoster },
+          {
+            mode: 'FULL',
+            sheets: appInputs,
+            confirmedRoster: scopeConfirmedRosterForSlot(confirmedRoster, 'approved'),
+          },
           (evt) => {
             this.progressTracker.update(projectId, {
               phase: evt.phase,
@@ -1213,6 +1219,10 @@ export class DwgWorkspaceStore {
 
       const slSheets = buildExtractionInputsForSlot(projectDir, 'slDwg', slMeta, mapping);
       const appSheets = buildExtractionInputsForSlot(projectDir, 'approvedDwg', appMeta, mapping);
+      const confirmedRoster: GadConfirmedElevatorEntry[] | undefined =
+        workspace.rosterVerification?.status === 'CONFIRMED'
+          ? workspace.rosterVerification.confirmedRoster
+          : undefined;
 
       this.progressTracker.start(
         projectId,
@@ -1224,7 +1234,12 @@ export class DwgWorkspaceStore {
 
       try {
         const extracted = await extractionWorker.extract(
-          { slSheets, approvedSheets: appSheets },
+          {
+            slSheets,
+            approvedSheets: appSheets,
+            slConfirmedRoster: scopeConfirmedRosterForSlot(confirmedRoster, 'sl'),
+            approvedConfirmedRoster: scopeConfirmedRosterForSlot(confirmedRoster, 'approved'),
+          },
           (evt) => {
             this.progressTracker.update(projectId, {
               phase: evt.phase,

@@ -14,8 +14,9 @@ interface DiagnosticsPayload {
     rapidOcrReady: boolean;
     odaReady: boolean;
     autocadReady?: boolean;
+    progecadReady?: boolean;
     dwgConverterReady?: boolean;
-    dwgConverterBackend?: 'oda' | 'autocad' | 'none';
+    dwgConverterBackend?: 'oda' | 'autocad' | 'progecad' | 'none';
     modelCached: boolean;
     missingModules: string[];
     pythonVersion: string | null;
@@ -34,8 +35,17 @@ interface DiagnosticsModalProps {
 }
 
 function formatDwgConverterLabel(checks: DiagnosticsPayload['checks']): string {
-  const backend = checks.dwgConverterBackend ?? (checks.odaReady ? 'oda' : checks.autocadReady ? 'autocad' : 'none');
+  const backend =
+    checks.dwgConverterBackend ??
+    (checks.odaReady
+      ? 'oda'
+      : checks.autocadReady
+        ? 'autocad'
+        : checks.progecadReady
+          ? 'progecad'
+          : 'none');
   if (backend === 'autocad') return 'AutoCAD (accoreconsole)';
+  if (backend === 'progecad') return 'progeCAD (OdCopyEx)';
   if (backend === 'oda') return 'ODA File Converter';
   return 'Not Detected (.dxf OK)';
 }

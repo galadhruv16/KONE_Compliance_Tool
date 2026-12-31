@@ -164,14 +164,49 @@ function main() {
     fs.mkdirSync(path.dirname(outPath), { recursive: true });
     fs.rmSync(outPath, { force: true });
 
-    const tarCmd = process.platform === 'win32' ? 'tar.exe' : 'tar';
-    const tarArgs =
-      process.platform === 'win32'
-        ? ['-a', '-cf', outPath, '-C', stageDir, 'app', 'scripts', 'patch-manifest.json']
-        : ['-czf', outPath, '-C', stageDir, 'app', 'scripts', 'patch-manifest.json'];
-    const tarRes = spawnSync(tarCmd, tarArgs, { stdio: 'inherit', windowsHide: true });
-    if (tarRes.status !== 0 || !fs.existsSync(outPath)) {
-      throw new Error(`Failed to create patch archive (exit=${tarRes.status}).`);
+    if (process.platform === 'win32') {
+      const tarRes = spawnSync(
+        'tar.exe',
+        ['-a', '-cf', outPath, '-C', stageDir, 'app', 'scripts', 'patch-manifest.json'],
+        { stdio: 'inherit', windowsHide: true }
+      );
+      if (tarRes.status !== 0 || !fs.existsSync(outPath)) {
+        throw new Error(`Failed to create patch archive (exit=${tarRes.status}).`);
+      }
+    } else {
+      const zipRes = spawnSync(
+        'zip',
+        ['-r', '-q', outPath, 'app', 'scripts', 'patch-manifest.json'],
+        { cwd: stageDir, stdio: 'inherit', windowsHide: true }
+      );
+      if (zipRes.error?.code === 'ENOENT') {
+        const pyScript = [
+          'import os, sys, zipfile',
+          'stage_dir, out_path = sys.argv[1], sys.argv[2]',
+          'roots = sys.argv[3:]',
+          'with zipfile.ZipFile(out_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:',
+          '    for root_name in roots:',
+          '        full_root = os.path.join(stage_dir, root_name)',
+          '        if os.path.isfile(full_root):',
+          '            zf.write(full_root, arcname=root_name.replace(os.sep, "/"))',
+          '        elif os.path.isdir(full_root):',
+          '            for dirpath, _dirnames, filenames in os.walk(full_root):',
+          '                for fname in sorted(filenames):',
+          '                    fpath = os.path.join(dirpath, fname)',
+          '                    rel = os.path.relpath(fpath, stage_dir).replace(os.sep, "/")',
+          '                    zf.write(fpath, arcname=rel)',
+        ].join('\n');
+        const pyRes = spawnSync(
+          'python3',
+          ['-c', pyScript, stageDir, outPath, 'app', 'scripts', 'patch-manifest.json'],
+          { stdio: 'inherit', windowsHide: true }
+        );
+        if (pyRes.status !== 0 || !fs.existsSync(outPath)) {
+          throw new Error(`Failed to create patch archive via python3 zipfile (exit=${pyRes.status}).`);
+        }
+      } else if (zipRes.status !== 0 || !fs.existsSync(outPath)) {
+        throw new Error(`Failed to create patch archive via zip (exit=${zipRes.status}).`);
+      }
     }
 
     const sizeMb = (fs.statSync(outPath).size / (1024 * 1024)).toFixed(2);

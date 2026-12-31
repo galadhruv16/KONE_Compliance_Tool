@@ -1478,4 +1478,110 @@ print(json.dumps(overrides))
     assert.equal(overrides[0].measuredValue, 2100);
     assert.equal(overrides[0].deltaMm, 400);
   });
+
+  it('splits 950 DBG near 1500 BB into car_dbg/cwt_dbg and canonicalizes single-column G-sheet scope', async () => {
+    const pyScript = `
+import json, sys
+sys.path.insert(0, ${JSON.stringify(PYTHON_DIR)})
+from dwg.flattener import DwgTextAtom, FlattenedDwgSheet
+from dwg.extractors import extract_dwg_dimensions, extract_dwg_spec_table
+
+# 1. DBG disambiguation: 950 DBG placed within 0.11 of 1500 BB must stay cwt_dbg, not car_dbg.
+def mk_atom(text, nx, ny):
+    return DwgTextAtom(
+        text=text, raw_text=text, source="TEXT",
+        x=nx * 1000.0, y=(1.0 - ny) * 700.0, nx=nx, ny=ny,
+        height_norm=0.01, rotation_deg=0.0, layer="0",
+        block_path="", in_frame=True,
+    )
+
+dim_sheet = FlattenedDwgSheet(
+    dxf_path="i2.dxf",
+    dwg_version="AC1032",
+    insunits=4,
+    layout_names=["Model"],
+    frame_bbox=(0.0, 0.0, 1000.0, 700.0),
+    frame_source="BLOCK:Border",
+    text_atoms=[
+        mk_atom("CAR AND SHAFT PLAN", 0.2, 0.05),
+        mk_atom("1500 BB", 0.18, 0.08),
+        mk_atom("1630 DBG", 0.18, 0.065),
+        mk_atom("950 DBG", 0.24, 0.15),
+    ],
+    paper_space_texts=[],
+    lines=[],
+    dimensions=[],
+    insert_blocks=[],
+    revclouds=[],
+    off_sheet_entity_count=0,
+    raster_underlay_count=0,
+    unresolved_xrefs=[],
+    health_status="HEALTHY",
+    health_warnings=[],
+)
+dims = extract_dwg_dimensions(dim_sheet, 6, ["B-FL1"], sheet_category="I_SHEET", sub_views=["CAR_SHAFT_PLAN"])
+dbg_out = sorted([(d["canonicalKey"], d["numericValue"]) for d in dims if "dbg" in d["canonicalKey"]])
+
+# 2. Single-column G-sheet with header "FL2" and mapped/roster lift "B-FL1" emits ["B-FL1"] on all specs.
+g_sheet = FlattenedDwgSheet(
+    dxf_path="g1.dxf",
+    dwg_version="AC1032",
+    insunits=4,
+    layout_names=["Model"],
+    frame_bbox=(0.0, 0.0, 1000.0, 700.0),
+    frame_source="BLOCK:Border",
+    text_atoms=[
+        mk_atom("TECHNICAL SPECIFICATION", 0.10, 0.04),
+        mk_atom("Equipment number", 0.08, 0.07),
+        mk_atom("FL2", 0.30, 0.07),
+        mk_atom("Safety code", 0.08, 0.10),
+        mk_atom("IS 17900", 0.30, 0.10),
+        mk_atom("Rated load", 0.08, 0.13),
+        mk_atom("1632 kg", 0.30, 0.13),
+    ],
+    paper_space_texts=[],
+    lines=[],
+    dimensions=[],
+    insert_blocks=[],
+    revclouds=[],
+    off_sheet_entity_count=0,
+    raster_underlay_count=0,
+    unresolved_xrefs=[],
+    health_status="HEALTHY",
+    health_warnings=[],
+)
+specs = extract_dwg_spec_table(
+    g_sheet,
+    5,
+    ["B-FL1"],
+    sheet_category="G_SHEET",
+    sub_views=["TECH_SPEC_TABLE"],
+    confirmed_roster=[
+        {"canonicalId": "B-FL1", "declaredName": "B-FL1", "aliases": ["B-FL1", "FL2"], "sapNumbers": ["45909970"]},
+        {"canonicalId": "B-FL2", "declaredName": "B-FL2", "aliases": ["B-FL2", "FL1"], "sapNumbers": ["45909971"]},
+    ],
+)
+print(json.dumps({
+    "dbg": dbg_out,
+    "specScopes": [(s["canonicalKey"], s["elevatorScope"]) for s in specs],
+}))
+`;
+    const { stdout } = await execFileAsync(pythonExe, ['-E', '-s', '-c', pyScript], {
+      cwd: PYTHON_DIR,
+      env: { ...process.env, PYTHONUNBUFFERED: '1' },
+      windowsHide: true,
+    });
+    const parsed = JSON.parse(String(stdout).trim()) as {
+      dbg: Array<[string, number]>;
+      specScopes: Array<[string, string[]]>;
+    };
+    assert.deepEqual(parsed.dbg, [
+      ['car_dbg', 1630],
+      ['cwt_dbg', 950],
+    ]);
+    assert.ok(parsed.specScopes.length >= 2, 'Expected G-sheet specs to be extracted');
+    for (const [key, scope] of parsed.specScopes) {
+      assert.deepEqual(scope, ['B-FL1'], `Expected canonical scope ['B-FL1'] for ${key}`);
+    }
+  });
 });

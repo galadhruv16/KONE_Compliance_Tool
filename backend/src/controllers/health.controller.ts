@@ -105,36 +105,91 @@ function checkAutoCadReady(): boolean {
   return false;
 }
 
-type DwgConverterBackend = 'oda' | 'autocad' | 'none';
+function checkProgeCadReady(): boolean {
+  const envPcad = process.env.DWG_PROGECAD_CONVERTER_PATH?.trim();
+  if (envPcad && fs.existsSync(envPcad)) return true;
+  if (process.platform === 'win32') {
+    for (const root of [
+      'C:\\Program Files\\PSOFT',
+      'C:\\Program Files\\progeSOFT',
+      'C:\\Program Files\\ProgeCAD',
+      'C:\\Program Files (x86)\\PSOFT',
+      'C:\\Program Files (x86)\\progeSOFT',
+      'C:\\Program Files (x86)\\ProgeCAD',
+    ]) {
+      try {
+        if (!fs.existsSync(root)) continue;
+        for (const entry of fs.readdirSync(root)) {
+          if (!/^progeCAD/i.test(entry)) continue;
+          if (
+            fs.existsSync(path.join(root, entry, 'BimConverter', 'OdCopyEx.exe')) ||
+            fs.existsSync(path.join(root, entry, 'OdCopyEx.exe'))
+          ) {
+            return true;
+          }
+        }
+      } catch {
+        // Ignore inaccessible dirs
+      }
+    }
+  }
+  const pathEntries = (process.env.PATH || '').split(path.delimiter).filter(Boolean);
+  for (const dir of pathEntries) {
+    for (const exe of process.platform === 'win32'
+      ? ['OdCopyEx.exe', 'OdCopyEx']
+      : ['OdCopyEx']) {
+      try {
+        if (fs.statSync(path.join(dir, exe)).isFile()) return true;
+      } catch {
+        // Continue
+      }
+    }
+  }
+  return false;
+}
+
+type DwgConverterBackend = 'oda' | 'autocad' | 'progecad' | 'none';
 
 function resolveDwgConverterStatus(): {
   odaReady: boolean;
   autocadReady: boolean;
+  progecadReady: boolean;
   dwgConverterReady: boolean;
   dwgConverterBackend: DwgConverterBackend;
 } {
   const odaReady = checkOdaReady();
   const autocadReady = checkAutoCadReady();
+  const progecadReady = checkProgeCadReady();
   const pref = (process.env.DWG_CONVERTER_BACKEND ?? 'auto').trim().toLowerCase();
-  const explicitAcad = Boolean(process.env.DWG_AUTOCAD_CONSOLE_PATH?.trim());
   const explicitOda = Boolean(process.env.DWG_ODA_CONVERTER_PATH?.trim());
+  const explicitAcad = Boolean(process.env.DWG_AUTOCAD_CONSOLE_PATH?.trim());
+  const explicitPcad = Boolean(process.env.DWG_PROGECAD_CONVERTER_PATH?.trim());
 
   let dwgConverterBackend: DwgConverterBackend = 'none';
-  if (pref === 'autocad') {
+  if (pref === 'progecad') {
+    dwgConverterBackend = progecadReady ? 'progecad' : 'none';
+  } else if (pref === 'autocad') {
     dwgConverterBackend = autocadReady ? 'autocad' : 'none';
   } else if (pref === 'oda') {
     dwgConverterBackend = odaReady ? 'oda' : 'none';
-  } else if (explicitAcad && !explicitOda && autocadReady) {
+  } else if (explicitOda && !explicitAcad && !explicitPcad && odaReady) {
+    dwgConverterBackend = 'oda';
+  } else if (explicitAcad && !explicitOda && !explicitPcad && autocadReady) {
     dwgConverterBackend = 'autocad';
+  } else if (explicitPcad && !explicitOda && !explicitAcad && progecadReady) {
+    dwgConverterBackend = 'progecad';
   } else if (odaReady) {
     dwgConverterBackend = 'oda';
   } else if (autocadReady) {
     dwgConverterBackend = 'autocad';
+  } else if (progecadReady) {
+    dwgConverterBackend = 'progecad';
   }
 
   return {
     odaReady,
     autocadReady,
+    progecadReady,
     dwgConverterReady: dwgConverterBackend !== 'none',
     dwgConverterBackend,
   };
@@ -145,6 +200,7 @@ export interface EngineHealthProbe {
   rapidOcrReady: boolean;
   odaReady: boolean;
   autocadReady: boolean;
+  progecadReady: boolean;
   dwgConverterReady: boolean;
   dwgConverterBackend: DwgConverterBackend;
   modelCached: boolean;
@@ -251,11 +307,11 @@ export function probeEngineHealth(forceRefresh = false): EngineHealthProbe {
     }
   }
 
-  const { odaReady, autocadReady, dwgConverterReady, dwgConverterBackend } =
+  const { odaReady, autocadReady, progecadReady, dwgConverterReady, dwgConverterBackend } =
     resolveDwgConverterStatus();
   if (!dwgConverterReady) {
     issues.push(
-      'No DWG converter detected (AutoCAD or ODA) — .dxf works; .dwg requires full AutoCAD or ODA.'
+      'No DWG converter detected (AutoCAD, progeCAD, or ODA) — .dxf works; .dwg requires AutoCAD, progeCAD, or ODA.'
     );
   }
 
@@ -269,6 +325,7 @@ export function probeEngineHealth(forceRefresh = false): EngineHealthProbe {
     rapidOcrReady,
     odaReady,
     autocadReady,
+    progecadReady,
     dwgConverterReady,
     dwgConverterBackend,
     modelCached,
@@ -304,6 +361,7 @@ export function getHealth(req: Request, res: Response): void {
         rapidOcrReady: boolean;
         odaReady: boolean;
         autocadReady: boolean;
+        progecadReady: boolean;
         dwgConverterReady: boolean;
         dwgConverterBackend: DwgConverterBackend;
         diskFreeMb: number | null;
@@ -323,6 +381,7 @@ export function getHealth(req: Request, res: Response): void {
         rapidOcrReady: probe.rapidOcrReady,
         odaReady: probe.odaReady,
         autocadReady: probe.autocadReady,
+        progecadReady: probe.progecadReady,
         dwgConverterReady: probe.dwgConverterReady,
         dwgConverterBackend: probe.dwgConverterBackend,
         diskFreeMb: probe.diskFreeMb,

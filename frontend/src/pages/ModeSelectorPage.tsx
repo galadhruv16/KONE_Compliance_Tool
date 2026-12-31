@@ -19,8 +19,9 @@ type HealthState =
       rapidOcrReady?: boolean;
       odaReady?: boolean;
       autocadReady?: boolean;
+      progecadReady?: boolean;
       dwgConverterReady?: boolean;
-      dwgConverterBackend?: 'oda' | 'autocad' | 'none';
+      dwgConverterBackend?: 'oda' | 'autocad' | 'progecad' | 'none';
       diskOk?: boolean;
     }
   | { status: 'down' };
@@ -49,6 +50,7 @@ export const ModeSelectorPage: React.FC<ModeSelectorPageProps> = ({
             rapidOcrReady: checks?.rapidOcrReady,
             odaReady: checks?.odaReady,
             autocadReady: checks?.autocadReady,
+            progecadReady: checks?.progecadReady,
             dwgConverterReady: checks?.dwgConverterReady ?? checks?.odaReady,
             dwgConverterBackend: checks?.dwgConverterBackend,
             diskOk: checks?.diskOk,
@@ -310,8 +312,8 @@ export const ModeSelectorPage: React.FC<ModeSelectorPageProps> = ({
               </div>
               {health.status === 'up' && health.dwgConverterReady === false && (
                 <div style={styles.odaHint}>
-                  No DWG converter detected (AutoCAD or ODA) — .dxf works immediately; full AutoCAD
-                  or ODA is required for .dwg files.
+                  No DWG converter detected (AutoCAD, progeCAD, or ODA) — .dxf works immediately;
+                  AutoCAD, progeCAD, or ODA is required for .dwg files.
                 </div>
               )}
             </button>

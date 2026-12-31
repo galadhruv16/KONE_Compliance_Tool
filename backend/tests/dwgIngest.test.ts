@@ -869,4 +869,170 @@ print(json.dumps({
       await fs.rm(workDir, { recursive: true, force: true });
     }
   });
+
+  it('auto-falls back to progeCAD OdCopyEx.exe after ODA/AutoCAD, retries ACAD2013 on 0-byte DXF, and honors backend overrides', async () => {
+    const workDir = await fs.mkdtemp(path.join(os.tmpdir(), 'kone-dwg-progecad-conv-'));
+    try {
+      const script = `
+import json, os, subprocess, sys
+from pathlib import Path
+sys.path.insert(0, ${JSON.stringify(PYTHON_DIR)})
+from dwg import converter
+
+work = Path(sys.argv[1])
+in_dir = work / "in with space"
+out_dir = work / "out with space"
+bim_dir = work / "progeCAD 2026 Professional ENG" / "BimConverter"
+in_dir.mkdir()
+out_dir.mkdir()
+bim_dir.mkdir(parents=True)
+fake_pcad = bim_dir / "OdCopyEx.exe"
+fake_pcad.write_bytes(b"fake")
+(in_dir / "good.dwg").write_bytes(b"AC1024good")
+(in_dir / "retry.dwg").write_bytes(b"AC1024retry")
+
+orig_env_pcad = os.environ.get("DWG_PROGECAD_CONVERTER_PATH")
+orig_env_acad = os.environ.get("DWG_AUTOCAD_CONSOLE_PATH")
+orig_env_oda = os.environ.get("DWG_ODA_CONVERTER_PATH")
+orig_env_backend = os.environ.get("DWG_CONVERTER_BACKEND")
+orig_find_oda = converter.find_oda_converter
+orig_find_acad = converter.find_autocad_console
+orig_run = subprocess.run
+
+calls = []
+def fake_run(cmd, **kwargs):
+    dwg_arg = Path(cmd[1])
+    out_dxf = Path(cmd[2])
+    out_ver = cmd[3]
+    out_type = cmd[4]
+    calls.append({
+        "exe": Path(cmd[0]).name,
+        "dwg": dwg_arg.name,
+        "outVer": out_ver,
+        "outType": out_type,
+        "input": kwargs.get("input"),
+        "cwdMatchesParent": Path(kwargs.get("cwd", "")).resolve() == bim_dir.resolve(),
+    })
+    if dwg_arg.name == "good.dwg":
+        out_dxf.write_text("0\\nSECTION\\n2\\nEOF\\n", encoding="utf-8")
+    elif dwg_arg.name == "retry.dwg":
+        if out_ver == "ACAD2018":
+            out_dxf.write_bytes(b"")  # 0-byte DXF must trigger ACAD2013 retry
+        else:
+            out_dxf.write_text("0\\nSECTION\\n2\\nEOF\\n", encoding="utf-8")
+    return subprocess.CompletedProcess(cmd, 0)
+
+try:
+    os.environ["DWG_PROGECAD_CONVERTER_PATH"] = str(fake_pcad)
+    os.environ.pop("DWG_AUTOCAD_CONSOLE_PATH", None)
+    os.environ.pop("DWG_ODA_CONVERTER_PATH", None)
+    os.environ.pop("DWG_CONVERTER_BACKEND", None)
+    converter.find_oda_converter = lambda: None
+    converter.find_autocad_console = lambda: None
+    subprocess.run = fake_run
+
+    found_pcad = converter.find_progecad_converter()
+    backend_auto, _ = converter.resolve_dwg_converter()
+    res = converter.convert_dwg_dir_to_dxf(in_dir, out_dir)
+
+    # Precedence test: ODA > AutoCAD > progeCAD when no explicit env path is set
+    os.environ.pop("DWG_PROGECAD_CONVERTER_PATH", None)
+    orig_find_pcad = converter.find_progecad_converter
+    converter.find_progecad_converter = lambda: str(fake_pcad)
+    converter.find_oda_converter = lambda: "fake_oda.exe"
+    converter.find_autocad_console = lambda: "fake_acad.exe"
+    b_oda, _ = converter.resolve_dwg_converter()
+    converter.find_oda_converter = lambda: None
+    b_acad, _ = converter.resolve_dwg_converter()
+    converter.find_autocad_console = lambda: None
+    b_pcad, _ = converter.resolve_dwg_converter()
+
+    # Explicit backend override tests
+    converter.find_oda_converter = lambda: "fake_oda.exe"
+    converter.find_autocad_console = lambda: "fake_acad.exe"
+    os.environ["DWG_CONVERTER_BACKEND"] = "progecad"
+    o_pcad, _ = converter.resolve_dwg_converter()
+    os.environ["DWG_CONVERTER_BACKEND"] = "autocad"
+    o_acad, _ = converter.resolve_dwg_converter()
+    os.environ["DWG_CONVERTER_BACKEND"] = "oda"
+    o_oda, _ = converter.resolve_dwg_converter()
+    converter.find_progecad_converter = orig_find_pcad
+finally:
+    converter.find_oda_converter = orig_find_oda
+    converter.find_autocad_console = orig_find_acad
+    subprocess.run = orig_run
+    for k, v in (
+        ("DWG_PROGECAD_CONVERTER_PATH", orig_env_pcad),
+        ("DWG_AUTOCAD_CONSOLE_PATH", orig_env_acad),
+        ("DWG_ODA_CONVERTER_PATH", orig_env_oda),
+        ("DWG_CONVERTER_BACKEND", orig_env_backend),
+    ):
+        if v is None:
+            os.environ.pop(k, None)
+        else:
+            os.environ[k] = v
+
+print(json.dumps({
+    "found_pcad": found_pcad == str(fake_pcad),
+    "backend_auto": backend_auto,
+    "precedence": [b_oda, b_acad, b_pcad],
+    "overrides": [o_pcad, o_acad, o_oda],
+    "keys": sorted(res.keys()),
+    "calls": calls,
+}))
+`;
+      const { stdout } = await execFileAsync(pythonExe, ['-E', '-s', '-c', script, workDir], {
+        cwd: PYTHON_DIR,
+        windowsHide: true,
+      });
+      const parsed = JSON.parse(stdout.trim()) as {
+        found_pcad: boolean;
+        backend_auto: string;
+        precedence: string[];
+        overrides: string[];
+        keys: string[];
+        calls: Array<{
+          exe: string;
+          dwg: string;
+          outVer: string;
+          outType: string;
+          input: string;
+          cwdMatchesParent: boolean;
+        }>;
+      };
+      assert.equal(parsed.found_pcad, true);
+      assert.equal(parsed.backend_auto, 'progecad');
+      assert.deepEqual(parsed.precedence, ['oda', 'autocad', 'progecad']);
+      assert.deepEqual(parsed.overrides, ['progecad', 'autocad', 'oda']);
+      assert.deepEqual(parsed.keys, ['good.dwg', 'retry.dwg']);
+      assert.deepEqual(parsed.calls, [
+        {
+          exe: 'OdCopyEx.exe',
+          dwg: 'good.dwg',
+          outVer: 'ACAD2018',
+          outType: 'DXF',
+          input: '\r\n',
+          cwdMatchesParent: true,
+        },
+        {
+          exe: 'OdCopyEx.exe',
+          dwg: 'retry.dwg',
+          outVer: 'ACAD2018',
+          outType: 'DXF',
+          input: '\r\n',
+          cwdMatchesParent: true,
+        },
+        {
+          exe: 'OdCopyEx.exe',
+          dwg: 'retry.dwg',
+          outVer: 'ACAD2013',
+          outType: 'DXF',
+          input: '\r\n',
+          cwdMatchesParent: true,
+        },
+      ]);
+    } finally {
+      await fs.rm(workDir, { recursive: true, force: true });
+    }
+  });
 });

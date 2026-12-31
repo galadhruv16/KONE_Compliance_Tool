@@ -5196,4 +5196,156 @@ describe('GAD-F9 Comparison REST API (/api/v1/gads/projects/:id/compare)', () =>
       'Standard structural dim still rejects < 400 bare value'
     );
   });
+
+  it('keeps I_SHEET Tier 1 ahead of LAYOUT_A_SHEET carrying LIFT_SECTION_VIEW with zero false SH conflict', () => {
+    const slPages = [
+      {
+        slot: 'slPdf' as const,
+        pageNumber: 5,
+        sheetCategory: 'I_SHEET' as const,
+        sheetCode: 'I-1',
+        extractionMethod: 'NATIVE_TEXT' as const,
+        specParams: [],
+        dimensionCallouts: [
+          {
+            parameterName: 'Headroom Height (SH)',
+            canonicalKey: 'shaft_headroom_sh',
+            component: 'Shaft Headroom',
+            elevatorScope: ['B-FL1'],
+            rawValue: '6325 SH',
+            numericValue: 6325,
+            unit: 'mm',
+            sourcePage: 5,
+            sourceRegion: 'DIMENSION_CALLOUT' as const,
+            extractionMethod: 'NATIVE_TEXT' as const,
+            confidence: 1,
+            sourceView: 'LIFT_SECTION_VIEW' as const,
+            verificationStatus: 'VERIFIED' as const,
+          },
+        ],
+        floorCharts: [],
+        digitalAnnotations: [],
+        warnings: [],
+      },
+      {
+        slot: 'slPdf' as const,
+        pageNumber: 7,
+        sheetCategory: 'LAYOUT_A_SHEET' as const,
+        sheetCode: 'A-1',
+        extractionMethod: 'NATIVE_TEXT' as const,
+        specParams: [],
+        dimensionCallouts: [
+          {
+            parameterName: 'Headroom Height (SH)',
+            canonicalKey: 'shaft_headroom_sh',
+            component: 'Shaft Headroom',
+            elevatorScope: ['B-FL1'],
+            rawValue: '5500 SH',
+            numericValue: 5500,
+            unit: 'mm',
+            sourcePage: 7,
+            sourceRegion: 'DIMENSION_CALLOUT' as const,
+            extractionMethod: 'NATIVE_TEXT' as const,
+            confidence: 1,
+            sourceView: 'LIFT_SECTION_VIEW' as const,
+            verificationStatus: 'VERIFIED' as const,
+          },
+        ],
+        floorCharts: [],
+        digitalAnnotations: [],
+        warnings: [],
+      },
+    ];
+    const appPages = [
+      {
+        ...slPages[0]!,
+        slot: 'approvedPdf' as const,
+        pageNumber: 8,
+        dimensionCallouts: [{ ...slPages[0]!.dimensionCallouts[0]!, sourcePage: 8 }],
+      },
+      {
+        ...slPages[1]!,
+        slot: 'approvedPdf' as const,
+        pageNumber: 9,
+        dimensionCallouts: [
+          {
+            ...slPages[1]!.dimensionCallouts[0]!,
+            sourcePage: 9,
+            rawValue: '6325 SH',
+            numericValue: 6325,
+          },
+        ],
+      },
+    ];
+    const result = runDeterministicComparison({
+      mapping: {
+        version: 1,
+        locked: true,
+        generatedAt: '2026-12-29T00:00:00.000Z',
+        lockedAt: '2026-12-29T00:00:00.000Z',
+        elevators: [
+          {
+            elevatorId: 'B-FL1',
+            inSl: true,
+            inApproved: true,
+            status: 'MATCHED',
+            similarToElevatorId: null,
+            notes: '',
+          },
+        ],
+        sheetPairs: [
+          {
+            pairId: 'pair-i1',
+            pairKind: 'EXACT_MATCH',
+            sheetCategory: 'I_SHEET',
+            label: 'I-1',
+            slPageNumbers: [5],
+            approvedPageNumbers: [8],
+            coveredElevators: ['B-FL1'],
+            resolutionStatus: 'CONFIRMED',
+            notes: '',
+          },
+          {
+            pairId: 'pair-a1',
+            pairKind: 'EXACT_MATCH',
+            sheetCategory: 'LAYOUT_A_SHEET',
+            label: 'A-1',
+            slPageNumbers: [7],
+            approvedPageNumbers: [9],
+            coveredElevators: ['B-FL1'],
+            resolutionStatus: 'CONFIRMED',
+            notes: '',
+          },
+        ],
+      },
+      extraction: {
+        extractedAt: '2026-12-29T00:00:00.000Z',
+        visionMode: 'OFFLINE_STRICT',
+        slPages,
+        approvedPages: appPages,
+        summary: {
+          slPagesExtracted: 2,
+          approvedPagesExtracted: 2,
+          specParamCount: 0,
+          dimensionCalloutCount: 4,
+          floorChartCount: 0,
+          digitalAnnotationCount: 0,
+        },
+      },
+      redlines: null,
+      slDiscovery: [],
+      approvedDiscovery: [],
+    });
+    const shRow = result.elevatorTables?.[0]?.rows.find(
+      (r) => r.section === 'STRUCTURAL_DIM' && r.parameterKey === 'shaft_headroom_sh'
+    );
+    assert.strictEqual(shRow?.status, 'MATCH');
+    assert.strictEqual(shRow?.slValue, '6325 SH');
+    assert.strictEqual(shRow?.approvedValue, '6325 SH');
+    assert.strictEqual(
+      result.findings.some((f) => f.parameterKey === 'shaft_headroom_sh'),
+      false,
+      'LAYOUT_A_SHEET 5500 SH must not conflict with I_SHEET 6325 SH'
+    );
+  });
 });

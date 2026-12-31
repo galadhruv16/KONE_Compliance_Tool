@@ -973,6 +973,14 @@ export function buildConfirmedRosterFromDecisions(
         item.slDetectedName,
         item.approvedDetectedName,
       ]),
+      slAliases: buildAliasesForEntry(canonicalId, [
+        item.declaredName,
+        item.slDetectedName,
+      ]),
+      approvedAliases: buildAliasesForEntry(canonicalId, [
+        item.declaredName,
+        item.approvedDetectedName,
+      ]),
       sapNumbers: uniqStrings([item.slSapNumber, item.approvedSapNumber]),
       inSlGSheet: Boolean(item.slDetectedName),
       inApprovedGSheet: Boolean(item.approvedDetectedName),
@@ -987,4 +995,24 @@ export function buildConfirmedRosterFromDecisions(
   }
 
   return { confirmedRoster, resolvedItems };
+}
+
+/**
+ * Scope a confirmed roster's alias list to a single upload slot so swapped
+ * SL vs. Approved aliases sharing a SAP equipment ID cannot hijack each other
+ * during full discovery or extraction.
+ */
+export function scopeConfirmedRosterForSlot(
+  confirmedRoster: GadConfirmedElevatorEntry[] | undefined,
+  slot: 'sl' | 'approved'
+): GadConfirmedElevatorEntry[] | undefined {
+  if (!confirmedRoster || confirmedRoster.length === 0) return confirmedRoster;
+  return confirmedRoster.map((entry) => {
+    const slotAliases = slot === 'sl' ? entry.slAliases : entry.approvedAliases;
+    if (!slotAliases || slotAliases.length === 0) return entry;
+    return {
+      ...entry,
+      aliases: [...slotAliases],
+    };
+  });
 }

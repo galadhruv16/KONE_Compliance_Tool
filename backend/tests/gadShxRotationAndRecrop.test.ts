@@ -12,7 +12,10 @@ describe('OPT-01: SHX rotated coordinates and non-numeric G-sheet cell re-crop',
   it('transforms SHX annotation coordinates consistently for 90, 180, and 270 degree rotations', async () => {
     const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'kone-opt01-shx-'));
     try {
-      const pyExe = path.resolve(process.cwd(), 'python/.venv/Scripts/python.exe');
+      const pyExe = path.resolve(
+      process.cwd(),
+      process.platform === 'win32' ? 'python/.venv/Scripts/python.exe' : 'python/.venv/bin/python'
+    );
       const pyDir = path.resolve(process.cwd(), 'python');
       const script = `
 import json, sys
@@ -119,7 +122,10 @@ print(json.dumps(results))
   });
 
   it('recovers non-numeric safety_code via G-sheet cell re-crop while rejecting non-numeric rated_load', async () => {
-    const pyExe = path.resolve(process.cwd(), 'python/.venv/Scripts/python.exe');
+    const pyExe = path.resolve(
+      process.cwd(),
+      process.platform === 'win32' ? 'python/.venv/Scripts/python.exe' : 'python/.venv/bin/python'
+    );
     const pyDir = path.resolve(process.cwd(), 'python');
     const script = `
 import json, sys, types

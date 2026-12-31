@@ -12,6 +12,7 @@ import {
   parseLiftCanonicalParts,
   reconcileDeclaredRoster,
   RosterReconciliationError,
+  scopeConfirmedRosterForSlot,
 } from '../src/services/gads/rosterReconciliation.js';
 import { GadGSheetScanSlotResult } from '../src/types/gad.js';
 
@@ -584,5 +585,37 @@ print(json.dumps(discover_pages(disc_spec)))
     assert.deepStrictEqual(parsed.dwg, ['CPL']);
     assert.strictEqual(parsed.canon.prefix, 'T1');
     assert.strictEqual(parsed.canon.coreKey, 'CPL');
+  });
+
+  it('isolates slAliases from approvedAliases via scopeConfirmedRosterForSlot when SL/Approved names swap', () => {
+    const now = '2026-12-29T00:00:00.000Z';
+    const state = reconcileDeclaredRoster(
+      { expectedCount: 2, declaredNames: ['B-FL1', 'B-FL2'], updatedAt: now },
+      makeScan(['B-FL1', 'B-FL2'], { 'B-FL1': '45909970', 'B-FL2': '45909971' }),
+      makeScan(['FL2', 'FL1'], { FL2: '45909970', FL1: '45909971' }),
+      now
+    );
+    const { confirmedRoster } = buildConfirmedRosterFromDecisions(
+      state,
+      state.items.map((item) => ({ itemId: item.itemId, decision: 'APPROVED_SCANNED' }))
+    );
+
+    const bfl1 = confirmedRoster.find((e) => e.canonicalId === 'B-FL1')!;
+    const bfl2 = confirmedRoster.find((e) => e.canonicalId === 'B-FL2')!;
+    assert.ok(bfl1.aliases.includes('FL2'));
+    assert.ok(bfl2.aliases.includes('FL1'));
+
+    const slRoster = scopeConfirmedRosterForSlot(confirmedRoster, 'sl')!;
+    const appRoster = scopeConfirmedRosterForSlot(confirmedRoster, 'approved')!;
+
+    assert.ok(slRoster.find((e) => e.canonicalId === 'B-FL1')!.aliases.includes('B-FL1'));
+    assert.strictEqual(slRoster.find((e) => e.canonicalId === 'B-FL1')!.aliases.includes('FL2'), false);
+    assert.ok(slRoster.find((e) => e.canonicalId === 'B-FL2')!.aliases.includes('B-FL2'));
+    assert.strictEqual(slRoster.find((e) => e.canonicalId === 'B-FL2')!.aliases.includes('FL1'), false);
+
+    assert.ok(appRoster.find((e) => e.canonicalId === 'B-FL1')!.aliases.includes('FL2'));
+    assert.strictEqual(appRoster.find((e) => e.canonicalId === 'B-FL1')!.aliases.includes('B-FL2'), false);
+    assert.ok(appRoster.find((e) => e.canonicalId === 'B-FL2')!.aliases.includes('FL1'));
+    assert.strictEqual(appRoster.find((e) => e.canonicalId === 'B-FL2')!.aliases.includes('B-FL1'), false);
   });
 });

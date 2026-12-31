@@ -10,6 +10,7 @@ import {
   proposeProjectMapping,
 } from '../mappingProposal.service.js';
 import { PdfValidationError } from '../pdfInventory.service.js';
+import { scopeConfirmedRosterForSlot } from '../rosterReconciliation.js';
 import { SheetDiscoveryWorker } from '../sheetDiscovery.service.js';
 import { ProjectNotFoundError } from './errors.js';
 import { WorkspaceFilesystem } from './filesystem.js';
@@ -149,7 +150,7 @@ export async function runSheetDiscoveryStage(
         pdfPath: path.join(filesDir, workspace.files.slPdf.storedFilename),
         originalName: workspace.files.slPdf.originalName,
         pages: slActivePages,
-        confirmedRoster,
+        confirmedRoster: scopeConfirmedRosterForSlot(confirmedRoster, 'sl'),
       },
       (evt) => {
         tracker?.update(projectId, {
@@ -168,7 +169,7 @@ export async function runSheetDiscoveryStage(
         pdfPath: path.join(filesDir, workspace.files.approvedPdf.storedFilename),
         originalName: workspace.files.approvedPdf.originalName,
         pages: approvedActivePages,
-        confirmedRoster,
+        confirmedRoster: scopeConfirmedRosterForSlot(confirmedRoster, 'approved'),
       },
       (evt) => {
         tracker?.update(projectId, {

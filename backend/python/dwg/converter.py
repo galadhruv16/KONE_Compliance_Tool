@@ -9,8 +9,8 @@ from typing import Dict, List, Optional, Tuple
 
 
 ODA_UNAVAILABLE_MESSAGE = (
-    "No DWG converter found (AutoCAD accoreconsole.exe or ODA File Converter). "
-    "Install full AutoCAD or ODA File Converter to process .dwg files, or upload .dxf files directly."
+    "No DWG converter found (AutoCAD accoreconsole.exe, progeCAD OdCopyEx.exe, or ODA File Converter). "
+    "Install full AutoCAD, progeCAD, or ODA File Converter to process .dwg files, or upload .dxf files directly."
 )
 
 
@@ -45,7 +45,7 @@ def find_oda_converter() -> Optional[str]:
 
 
 def _extract_year_sort_key(exe_path: str) -> Tuple[int, str]:
-    match = re.search(r"AutoCAD\s+(\d{4})", exe_path, re.IGNORECASE)
+    match = re.search(r"(?:AutoCAD|progeCAD)\s+(\d{4})", exe_path, re.IGNORECASE)
     year = int(match.group(1)) if match else 0
     return (year, exe_path.lower())
 
@@ -73,8 +73,44 @@ def find_autocad_console() -> Optional[str]:
     return shutil.which("accoreconsole.exe") or shutil.which("accoreconsole")
 
 
+def find_progecad_converter() -> Optional[str]:
+    env_path = os.environ.get("DWG_PROGECAD_CONVERTER_PATH")
+    if env_path:
+        try:
+            if Path(env_path).is_file():
+                return env_path
+        except OSError:
+            pass
+
+    patterns = [
+        r"C:\Program Files\PSOFT\progeCAD*\BimConverter\OdCopyEx.exe",
+        r"C:\Program Files\PSOFT\progeCAD*\OdCopyEx.exe",
+        r"C:\Program Files\progeSOFT\progeCAD*\BimConverter\OdCopyEx.exe",
+        r"C:\Program Files\progeSOFT\progeCAD*\OdCopyEx.exe",
+        r"C:\Program Files\ProgeCAD\progeCAD*\BimConverter\OdCopyEx.exe",
+        r"C:\Program Files\ProgeCAD\progeCAD*\OdCopyEx.exe",
+        r"C:\Program Files (x86)\PSOFT\progeCAD*\BimConverter\OdCopyEx.exe",
+        r"C:\Program Files (x86)\PSOFT\progeCAD*\OdCopyEx.exe",
+        r"C:\Program Files (x86)\progeSOFT\progeCAD*\BimConverter\OdCopyEx.exe",
+        r"C:\Program Files (x86)\progeSOFT\progeCAD*\OdCopyEx.exe",
+        r"C:\Program Files (x86)\ProgeCAD\progeCAD*\BimConverter\OdCopyEx.exe",
+        r"C:\Program Files (x86)\ProgeCAD\progeCAD*\OdCopyEx.exe",
+    ]
+    matches: List[str] = []
+    for pattern in patterns:
+        matches.extend(glob.glob(pattern))
+    for match in sorted(matches, key=_extract_year_sort_key, reverse=True):
+        if os.path.isfile(match):
+            return match
+
+    return shutil.which("OdCopyEx.exe") or shutil.which("OdCopyEx")
+
+
 def resolve_dwg_converter() -> Tuple[Optional[str], Optional[str]]:
     pref = os.environ.get("DWG_CONVERTER_BACKEND", "auto").strip().lower()
+    if pref == "progecad":
+        pcad = find_progecad_converter()
+        return ("progecad", pcad) if pcad else (None, None)
     if pref == "autocad":
         acad = find_autocad_console()
         return ("autocad", acad) if acad else (None, None)
@@ -82,12 +118,21 @@ def resolve_dwg_converter() -> Tuple[Optional[str], Optional[str]]:
         oda = find_oda_converter()
         return ("oda", oda) if oda else (None, None)
 
-    explicit_acad = os.environ.get("DWG_AUTOCAD_CONSOLE_PATH", "").strip()
     explicit_oda = os.environ.get("DWG_ODA_CONVERTER_PATH", "").strip()
-    if explicit_acad and not explicit_oda:
+    explicit_acad = os.environ.get("DWG_AUTOCAD_CONSOLE_PATH", "").strip()
+    explicit_pcad = os.environ.get("DWG_PROGECAD_CONVERTER_PATH", "").strip()
+    if explicit_oda and not explicit_acad and not explicit_pcad:
+        oda = find_oda_converter()
+        if oda:
+            return ("oda", oda)
+    if explicit_acad and not explicit_oda and not explicit_pcad:
         acad = find_autocad_console()
         if acad:
             return ("autocad", acad)
+    if explicit_pcad and not explicit_oda and not explicit_acad:
+        pcad = find_progecad_converter()
+        if pcad:
+            return ("progecad", pcad)
 
     oda = find_oda_converter()
     if oda:
@@ -97,7 +142,119 @@ def resolve_dwg_converter() -> Tuple[Optional[str], Optional[str]]:
     if acad:
         return ("autocad", acad)
 
+    pcad = find_progecad_converter()
+    if pcad:
+        return ("progecad", pcad)
+
     return (None, None)
+
+
+def _convert_dwg_dir_via_progecad(
+    odcopy_exe: str,
+    input_files: List[Path],
+    output_dir: Path,
+    audit: bool = False,
+    timeout_sec: int = 90,
+    on_batch_progress=None,
+) -> Dict[str, Path]:
+    results: Dict[str, Path] = {}
+    timed_out_count = 0
+    os_error: Optional[OSError] = None
+    per_file_timeout = max(45, int(timeout_sec))
+    creationflags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+    total = len(input_files)
+    exe_parent = Path(odcopy_exe).parent
+    run_cwd = str(exe_parent) if exe_parent.is_dir() else None
+
+    for idx, dwg in enumerate(input_files):
+        if callable(on_batch_progress):
+            try:
+                on_batch_progress(idx + 1, total, 1)
+            except Exception:
+                pass
+
+        target_dxf = output_dir / f"{dwg.stem}.dxf"
+        try:
+            subprocess.run(
+                [
+                    odcopy_exe,
+                    str(dwg.resolve()),
+                    str(target_dxf.resolve()),
+                    "ACAD2018",
+                    "DXF",
+                ],
+                input="\r\n",
+                capture_output=True,
+                text=True,
+                timeout=per_file_timeout,
+                cwd=run_cwd,
+                creationflags=creationflags,
+            )
+        except subprocess.TimeoutExpired:
+            timed_out_count += 1
+        except OSError as exc:
+            os_error = exc
+
+        produced_ok = False
+        try:
+            produced_ok = target_dxf.is_file() and target_dxf.stat().st_size > 0
+        except OSError:
+            produced_ok = False
+
+        if produced_ok:
+            results[dwg.name] = target_dxf
+            continue
+
+        if not audit:
+            try:
+                if target_dxf.is_file() and target_dxf.stat().st_size == 0:
+                    target_dxf.unlink()
+            except OSError:
+                pass
+
+            retry_timeout = max(90, per_file_timeout)
+            try:
+                subprocess.run(
+                    [
+                        odcopy_exe,
+                        str(dwg.resolve()),
+                        str(target_dxf.resolve()),
+                        "ACAD2013",
+                        "DXF",
+                    ],
+                    input="\r\n",
+                    capture_output=True,
+                    text=True,
+                    timeout=retry_timeout,
+                    cwd=run_cwd,
+                    creationflags=creationflags,
+                )
+            except subprocess.TimeoutExpired:
+                timed_out_count += 1
+            except OSError as exc:
+                os_error = exc
+
+            try:
+                if target_dxf.is_file() and target_dxf.stat().st_size > 0:
+                    results[dwg.name] = target_dxf
+            except OSError:
+                pass
+
+    if len(results) == 0 and timed_out_count > 0:
+        raise OdaConverterError(
+            "ODA_CONVERSION_TIMEOUT",
+            f"progeCAD OdCopyEx timed out after {per_file_timeout}s per drawing.",
+        )
+    if len(results) == 0 and os_error is not None:
+        raise OdaConverterError(
+            "ODA_CONVERSION_FAILED",
+            f"Failed to launch progeCAD OdCopyEx ({type(os_error).__name__}).",
+        )
+
+    ordered_input_names = [item.name for item in input_files]
+    return {
+        name: results[name] for name in ordered_input_names if name in results
+    }
 
 
 def _build_autocad_dxfout_script(out_dxf_path: Path, audit: bool = False) -> str:
@@ -310,6 +467,16 @@ def convert_dwg_dir_to_dxf(
 
     if backend == "autocad":
         return _convert_dwg_dir_via_autocad(
+            converter_exe,
+            input_files,
+            output_dir,
+            audit=audit,
+            timeout_sec=timeout_sec if audit else min(timeout_sec, 90),
+            on_batch_progress=on_batch_progress,
+        )
+
+    if backend == "progecad":
+        return _convert_dwg_dir_via_progecad(
             converter_exe,
             input_files,
             output_dir,

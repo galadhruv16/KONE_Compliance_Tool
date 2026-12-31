@@ -85,7 +85,10 @@ describe('GAD-F8 Python OpenCV Redline Hunter & Noise Masker', () => {
     const appPdfPath = path.join(tmpDir, 'app_redline_marked.pdf');
     const cropsDir = path.join(tmpDir, 'crops');
 
-    const pyExe = path.resolve(process.cwd(), 'python/.venv/Scripts/python.exe');
+    const pyExe = path.resolve(
+      process.cwd(),
+      process.platform === 'win32' ? 'python/.venv/Scripts/python.exe' : 'python/.venv/bin/python'
+    );
     const pyScript = `
 import fitz, sys
 
@@ -199,7 +202,10 @@ app.save(app_path)
     const appPdfPath = path.join(tmpDir, 'app_shared.pdf');
     const cropsDir = path.join(tmpDir, 'crops');
 
-    const pyExe = path.resolve(process.cwd(), 'python/.venv/Scripts/python.exe');
+    const pyExe = path.resolve(
+      process.cwd(),
+      process.platform === 'win32' ? 'python/.venv/Scripts/python.exe' : 'python/.venv/bin/python'
+    );
     const pyScript = `
 import fitz, sys
 
@@ -265,7 +271,10 @@ app.save(app_path)
   });
 
   it('vectorized CC filter helper applies min/max geometry bounds without losing valid components', async () => {
-    const pyExe = path.resolve(process.cwd(), 'python/.venv/Scripts/python.exe');
+    const pyExe = path.resolve(
+      process.cwd(),
+      process.platform === 'win32' ? 'python/.venv/Scripts/python.exe' : 'python/.venv/bin/python'
+    );
     const pyDir = path.resolve(process.cwd(), 'python');
     const pyCheck = `
 import sys, numpy as np
@@ -290,7 +299,10 @@ print("cc_filter_ok=True")
   });
 
   it('rejects clean CAD geometry and uniform printed text while detecting black-ink handwriting and computing 3x3 locationLabel', async () => {
-    const pyExe = path.resolve(process.cwd(), 'python/.venv/Scripts/python.exe');
+    const pyExe = path.resolve(
+      process.cwd(),
+      process.platform === 'win32' ? 'python/.venv/Scripts/python.exe' : 'python/.venv/bin/python'
+    );
     const pyScript = `
 import os, sys, cv2, numpy as np
 sys.path.insert(0, os.path.abspath("python"))
@@ -325,7 +337,10 @@ assert len(bw_boxes) >= 1, "Expected bold black-ink cross-out to be detected"
     const appPdfPath = path.join(tmpDir, 'app_stamps.pdf');
     const cropsDir = path.join(tmpDir, 'crops');
 
-    const pyExe = path.resolve(process.cwd(), 'python/.venv/Scripts/python.exe');
+    const pyExe = path.resolve(
+      process.cwd(),
+      process.platform === 'win32' ? 'python/.venv/Scripts/python.exe' : 'python/.venv/bin/python'
+    );
     const pyScript = `
 import fitz, sys
 app_path = sys.argv[1]

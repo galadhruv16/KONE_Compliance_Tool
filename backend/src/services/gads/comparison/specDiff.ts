@@ -214,27 +214,31 @@ export function isMslSheetPair(
   return false;
 }
 
-/** Rank a structural dimension entry into Tiers 1-4 by sourceView first, then sheetCategory. */
+/** Rank a structural dimension entry into Tiers 1-4 by sourceView first, then sheetCategory floor. */
 function resolveStructuralCandidateTier(
   pg: GadPageExtractionResult,
   item: GadSpecParamEntry
 ): 1 | 2 | 3 | 4 {
   const sv = item.sourceView ?? null;
+  let viewTier: 1 | 2 | 3 | 4 | null = null;
   if (sv) {
-    if (TIER1_VIEWS.has(sv)) return 1;
-    if (TIER2_VIEWS.has(sv)) return 2;
-    if (TIER3_VIEWS.has(sv)) return 3;
-    if (NON_STRUCTURAL_OVERRIDE_VIEWS.has(sv)) return 4;
+    if (TIER1_VIEWS.has(sv)) viewTier = 1;
+    else if (TIER2_VIEWS.has(sv)) viewTier = 2;
+    else if (TIER3_VIEWS.has(sv)) viewTier = 3;
+    else if (NON_STRUCTURAL_OVERRIDE_VIEWS.has(sv)) viewTier = 4;
   }
-  if (pg.sheetCategory === 'I_SHEET') return 1;
-  if (pg.sheetCategory === 'LAYOUT_A_SHEET') return 2;
+  if (pg.sheetCategory === 'LAYOUT_A_SHEET') {
+    return (viewTier !== null ? Math.max(2, viewTier) : 2) as 1 | 2 | 3 | 4;
+  }
   if (
     pg.sheetCategory === 'LAYOUT_B_SHEET' ||
     pg.sheetCategory === 'LANDING_DRAWING' ||
     pg.sheetCategory === 'FLOOR_CHART'
   ) {
-    return 3;
+    return (viewTier !== null ? Math.max(3, viewTier) : 3) as 1 | 2 | 3 | 4;
   }
+  if (viewTier !== null) return viewTier;
+  if (pg.sheetCategory === 'I_SHEET') return 1;
   return 4;
 }
 
@@ -535,12 +539,32 @@ export function collectHierarchicalStructuralDimsForLift(
 export function collectGCoreSpecMapForLift(
   pages: GadPageExtractionResult[],
   targetLift: string,
-  inheritedFromLift: string | null
+  inheritedFromLift: string | null,
+  options?: { allowSingleScopeFallback?: boolean }
 ): Map<string, GadSpecParamEntry> {
   const bestByKey = new Map<
     string,
     { item: GadSpecParamEntry; scopeTier: number; regionRank: number; scopeSpecificity: number }
   >();
+  const singleScopeFallbackPages = new Set<number>();
+  if (options?.allowSingleScopeFallback) {
+    for (const pg of pages) {
+      const scopes = new Set<string>();
+      for (const item of pg.specParams) {
+        if (
+          !item.canonicalKey ||
+          !G_SHEET_CORE_KEYS.has(item.canonicalKey) ||
+          item.sourceRegion !== 'SPEC_TABLE'
+        ) {
+          continue;
+        }
+        scopes.add(JSON.stringify(item.elevatorScope.map((s) => s.trim().toUpperCase()).sort()));
+      }
+      if (scopes.size === 1) {
+        singleScopeFallbackPages.add(pg.pageNumber);
+      }
+    }
+  }
 
   for (const pg of pages) {
     for (const item of pg.specParams) {
@@ -555,10 +579,16 @@ export function collectGCoreSpecMapForLift(
       const scope = item.elevatorScope;
       let scopeTier = -1;
       if (scope.includes(targetLift)) {
-        scopeTier = 2;
+        scopeTier = 3;
       } else if (inheritedFromLift && scope.includes(inheritedFromLift)) {
-        scopeTier = 1;
+        scopeTier = 2;
       } else if (scope.length === 0) {
+        scopeTier = 1;
+      } else if (
+        options?.allowSingleScopeFallback &&
+        item.sourceRegion === 'SPEC_TABLE' &&
+        singleScopeFallbackPages.has(pg.pageNumber)
+      ) {
         scopeTier = 0;
       } else {
         continue;
@@ -891,8 +921,13 @@ export function buildLayer1SpecDiffs(params: {
 
       // Pass A: G-Sheet Core Technical Specification (from G_SHEET or any page hosting SPEC_TABLE)
       if (pairHasGTable) {
-        const slGSpecs = collectGCoreSpecMapForLift(slPairPages, liftId, inheritedFrom);
-        const appGSpecs = collectGCoreSpecMapForLift(appPairPages, liftId, inheritedFrom);
+        const allowSingleScopeFallback = pairLifts.length === 1;
+        const slGSpecs = collectGCoreSpecMapForLift(slPairPages, liftId, inheritedFrom, {
+          allowSingleScopeFallback,
+        });
+        const appGSpecs = collectGCoreSpecMapForLift(appPairPages, liftId, inheritedFrom, {
+          allowSingleScopeFallback,
+        });
         const slFc = selectFloorChartForLift(extraction.slPages, liftId, inheritedFrom);
         const appFc = selectFloorChartForLift(extraction.approvedPages, liftId, inheritedFrom);
         const slFallbackDims = collectHierarchicalStructuralDimsForLift(

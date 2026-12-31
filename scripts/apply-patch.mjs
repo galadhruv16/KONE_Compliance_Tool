@@ -133,13 +133,33 @@ function renameSyncWithRetry(src, dest) {
 }
 
 function extractPatchZip(zipPath, destDir) {
-  const tarCmd = process.platform === 'win32' ? 'tar.exe' : 'tar';
-  const res = spawnSync(tarCmd, ['-xf', zipPath, '-C', destDir], {
+  if (process.platform === 'win32') {
+    const res = spawnSync('tar.exe', ['-xf', zipPath, '-C', destDir], {
+      stdio: 'inherit',
+      windowsHide: true,
+    });
+    if (res.status !== 0) {
+      throw new Error(`Failed to extract patch archive (exit=${res.status}).`);
+    }
+    return;
+  }
+
+  const unzipRes = spawnSync('unzip', ['-q', '-o', zipPath, '-d', destDir], {
     stdio: 'inherit',
     windowsHide: true,
   });
-  if (res.status !== 0) {
-    throw new Error(`Failed to extract patch archive (exit=${res.status}).`);
+  if (unzipRes.error?.code === 'ENOENT') {
+    const pyRes = spawnSync('python3', ['-m', 'zipfile', '-e', zipPath, destDir], {
+      stdio: 'inherit',
+      windowsHide: true,
+    });
+    if (pyRes.status !== 0) {
+      throw new Error(`Failed to extract patch archive via python3 zipfile (exit=${pyRes.status}).`);
+    }
+    return;
+  }
+  if (unzipRes.status !== 0) {
+    throw new Error(`Failed to extract patch archive via unzip (exit=${unzipRes.status}).`);
   }
 }
 

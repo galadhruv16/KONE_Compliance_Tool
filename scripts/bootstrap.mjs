@@ -449,24 +449,93 @@ function findAutoCadConsoleExecutable() {
   return null;
 }
 
+function findProgeCadConverterExecutable() {
+  const envPath =
+    process.env.DWG_PROGECAD_CONVERTER_PATH?.trim() || readBackendEnvVar('DWG_PROGECAD_CONVERTER_PATH');
+  if (envPath) {
+    try {
+      if (fs.statSync(envPath).isFile()) return envPath;
+    } catch {
+      // Continue scanning default install locations
+    }
+  }
+
+  const roots = [
+    'C:\\Program Files\\PSOFT',
+    'C:\\Program Files\\progeSOFT',
+    'C:\\Program Files\\ProgeCAD',
+    'C:\\Program Files (x86)\\PSOFT',
+    'C:\\Program Files (x86)\\progeSOFT',
+    'C:\\Program Files (x86)\\ProgeCAD',
+  ];
+  const matches = [];
+  for (const root of roots) {
+    let entries;
+    try {
+      entries = fs.readdirSync(root, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      if (!entry.isDirectory() || !/^progeCAD/i.test(entry.name)) continue;
+      for (const candidate of [
+        path.join(root, entry.name, 'BimConverter', 'OdCopyEx.exe'),
+        path.join(root, entry.name, 'OdCopyEx.exe'),
+      ]) {
+        try {
+          if (fs.statSync(candidate).isFile()) matches.push(candidate);
+        } catch {
+          // Continue
+        }
+      }
+    }
+  }
+
+  if (matches.length > 0) {
+    matches.sort((a, b) => {
+      const ya = Number((/progeCAD\s+(\d{4})/i.exec(a) || [])[1] || 0);
+      const yb = Number((/progeCAD\s+(\d{4})/i.exec(b) || [])[1] || 0);
+      return yb - ya || b.localeCompare(a);
+    });
+    return matches[0];
+  }
+
+  const pathEntries = (process.env.PATH || '').split(path.delimiter).filter(Boolean);
+  for (const dir of pathEntries) {
+    for (const exeName of IS_WIN ? ['OdCopyEx.exe', 'OdCopyEx'] : ['OdCopyEx']) {
+      const candidate = path.join(dir, exeName);
+      try {
+        if (fs.statSync(candidate).isFile()) return candidate;
+      } catch {
+        // Continue
+      }
+    }
+  }
+  return null;
+}
+
 function logOdaConverterStatus() {
   try {
     const odaPath = findOdaConverterExecutable();
     const acadPath = findAutoCadConsoleExecutable();
+    const progecadPath = findProgeCadConverterExecutable();
     if (odaPath) {
       logStep(`ODA File Converter found: ${odaPath}`);
     }
     if (acadPath) {
       logStep(`AutoCAD Core Console found: ${acadPath}`);
     }
-    if (!odaPath && !acadPath) {
+    if (progecadPath) {
+      logStep(`progeCAD OdCopyEx found: ${progecadPath}`);
+    }
+    if (!odaPath && !acadPath && !progecadPath) {
       logWarn(
-        'Warning: No DWG converter detected (.dxf uploads still work; install full AutoCAD or ODA File Converter for .dwg conversion)'
+        'Warning: No DWG converter detected (.dxf uploads still work; install AutoCAD, progeCAD, or ODA File Converter for .dwg conversion)'
       );
     }
   } catch {
     logWarn(
-      'Warning: No DWG converter detected (.dxf uploads still work; install full AutoCAD or ODA File Converter for .dwg conversion)'
+      'Warning: No DWG converter detected (.dxf uploads still work; install AutoCAD, progeCAD, or ODA File Converter for .dwg conversion)'
     );
   }
 }
@@ -645,6 +714,7 @@ async function main() {
         HOST: '127.0.0.1',
         PORT: String(backendPort),
         KONE_SERVE_FRONTEND: 'true',
+        CORS_ORIGIN: `http://127.0.0.1:${backendPort},http://localhost:${backendPort}`,
       },
     });
 

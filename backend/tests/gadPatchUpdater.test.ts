@@ -29,14 +29,26 @@ describe('Lightweight App Patch Builder & Atomic Updater (DEC-025)', () => {
         zipStat.size < 15 * 1024 * 1024,
         `Patch ZIP should stay compact (< 15 MB), got ${(zipStat.size / (1024 * 1024)).toFixed(2)} MB`
       );
+      const fh = await fs.open(patchZip, 'r');
+      const magic = Buffer.alloc(4);
+      try {
+        await fh.read(magic, 0, 4, 0);
+      } finally {
+        await fh.close();
+      }
+      assert.deepEqual(
+        magic,
+        Buffer.from([0x50, 0x4b, 0x03, 0x04]),
+        'Patch archive must be a genuine PKZIP file (PK\\x03\\x04)'
+      );
 
       // Extract manifest to read matching runtime fingerprints
       const inspectDir = path.join(tmpRoot, 'inspect');
       await fs.mkdir(inspectDir, { recursive: true });
-      const tarCmd = process.platform === 'win32' ? 'tar.exe' : 'tar';
-      const extRes = spawnSync(tarCmd, ['-xf', patchZip, '-C', inspectDir], {
-        windowsHide: true,
-      });
+      const extRes =
+        process.platform === 'win32'
+          ? spawnSync('tar.exe', ['-xf', patchZip, '-C', inspectDir], { windowsHide: true })
+          : spawnSync('unzip', ['-q', '-o', patchZip, '-d', inspectDir], { windowsHide: true });
       assert.equal(extRes.status, 0, 'Patch ZIP should extract cleanly');
       const manifest = JSON.parse(
         await fs.readFile(path.join(inspectDir, 'patch-manifest.json'), 'utf8')
@@ -116,6 +128,17 @@ describe('Lightweight App Patch Builder & Atomic Updater (DEC-025)', () => {
           .then(() => true)
           .catch(() => false)
       );
+      const assetsDir = path.join(mockInstall, 'app', 'frontend', 'dist', 'assets');
+      const assetFiles = (await fs.readdir(assetsDir)).filter((name) => name.endsWith('.js'));
+      assert.ok(assetFiles.length > 0, 'Expected at least one built frontend JS bundle');
+      for (const fileName of assetFiles) {
+        const bundleText = await fs.readFile(path.join(assetsDir, fileName), 'utf8');
+        assert.equal(
+          bundleText.includes('http://localhost:5050'),
+          false,
+          `Production bundle ${fileName} must not hardcode http://localhost:5050`
+        );
+      }
       const versionInfo = JSON.parse(
         await fs.readFile(path.join(mockInstall, 'app-version.json'), 'utf8')
       ) as { appVersion: string; rulePackVersion: string };
@@ -130,11 +153,18 @@ describe('Lightweight App Patch Builder & Atomic Updater (DEC-025)', () => {
         '{"tampered":true}'
       );
       const tamperedZip = path.join(tmpRoot, 'tampered.zip');
-      const tarArgs =
+      const rezipRes =
         process.platform === 'win32'
-          ? ['-a', '-cf', tamperedZip, '-C', tamperedDir, 'app', 'scripts', 'patch-manifest.json']
-          : ['-czf', tamperedZip, '-C', tamperedDir, 'app', 'scripts', 'patch-manifest.json'];
-      const rezipRes = spawnSync(tarCmd, tarArgs, { windowsHide: true });
+          ? spawnSync(
+              'tar.exe',
+              ['-a', '-cf', tamperedZip, '-C', tamperedDir, 'app', 'scripts', 'patch-manifest.json'],
+              { windowsHide: true }
+            )
+          : spawnSync(
+              'zip',
+              ['-r', '-q', tamperedZip, 'app', 'scripts', 'patch-manifest.json'],
+              { cwd: tamperedDir, windowsHide: true }
+            );
       assert.equal(rezipRes.status, 0);
 
       const originalPkg = await fs.readFile(
