@@ -39,8 +39,17 @@ export interface PreviewModalState {
   pageNumber: number;
 }
 
-export function useGadProjectWorkspace(projectId: string) {
+export function useGadProjectWorkspace(
+  projectId: string,
+  onWorkspaceMutated?: () => void
+) {
+  const onWorkspaceMutatedRef = useRef(onWorkspaceMutated);
+  onWorkspaceMutatedRef.current = onWorkspaceMutated;
   const [project, setProject] = useState<GadProjectWorkspace | null>(null);
+  const applyMutatedProject = (updated: GadProjectWorkspace) => {
+    setProject(updated);
+    onWorkspaceMutatedRef.current?.();
+  };
   const [isLoading, setIsLoading] = useState(true);
   const [pageError, setPageError] = useState<string | null>(null);
 
@@ -82,7 +91,7 @@ export function useGadProjectWorkspace(projectId: string) {
   }, [projectId]);
 
   const handleProjectRosterUpdated = (updated: GadProjectWorkspace) => {
-    setProject(updated);
+    applyMutatedProject(updated);
     setMapping(null);
     setExtraction(null);
     setRedlines(null);
@@ -198,7 +207,7 @@ export function useGadProjectWorkspace(projectId: string) {
         }
       );
       if (!isCurrent(targetId)) return;
-      setProject(updated);
+      applyMutatedProject(updated);
       setMapping(null);
       setExtraction(null);
       setRedlines(null);
@@ -226,7 +235,7 @@ export function useGadProjectWorkspace(projectId: string) {
     try {
       const updated = await runGadPageTriage(targetId);
       if (!isCurrent(targetId)) return;
-      setProject(updated);
+      applyMutatedProject(updated);
       setMapping(null);
       setExtraction(null);
       setRedlines(null);
@@ -249,7 +258,7 @@ export function useGadProjectWorkspace(projectId: string) {
     try {
       const updated = await scanGadGSheetsForRoster(targetId);
       if (!isCurrent(targetId)) return null;
-      setProject(updated);
+      applyMutatedProject(updated);
       setMapping(null);
       setExtraction(null);
       setRedlines(null);
@@ -282,7 +291,7 @@ export function useGadProjectWorkspace(projectId: string) {
       setIsDiscoveringAndProposing(true);
       const res = await discoverAndProposeGadMapping(targetId);
       if (!isCurrent(targetId)) return null;
-      setProject(res.project);
+      applyMutatedProject(res.project);
       setMapping(res.mapping);
       setExtraction(null);
       setRedlines(null);
@@ -316,7 +325,7 @@ export function useGadProjectWorkspace(projectId: string) {
     try {
       const res = await discoverAndProposeGadMapping(targetId);
       if (!isCurrent(targetId)) return null;
-      setProject(res.project);
+      applyMutatedProject(res.project);
       setMapping(res.mapping);
       setExtraction(null);
       setRedlines(null);
@@ -342,7 +351,7 @@ export function useGadProjectWorkspace(projectId: string) {
     try {
       const updated = await discoverGadSheets(targetId);
       if (!isCurrent(targetId)) return;
-      setProject(updated);
+      applyMutatedProject(updated);
       setMapping(null);
       setExtraction(null);
       setRedlines(null);
@@ -366,7 +375,7 @@ export function useGadProjectWorkspace(projectId: string) {
     try {
       const res = await proposeGadMapping(targetId);
       if (!isCurrent(targetId)) return;
-      setProject(res.project);
+      applyMutatedProject(res.project);
       setMapping(res.mapping);
       setExtraction(null);
       setRedlines(null);
@@ -394,7 +403,7 @@ export function useGadProjectWorkspace(projectId: string) {
     try {
       const res = await saveGadMapping(targetId, { elevators, sheetPairs, lock });
       if (!isCurrent(targetId)) return null;
-      setProject(res.project);
+      applyMutatedProject(res.project);
       setMapping(res.mapping);
       if (!res.project.extractionSummary) setExtraction(null);
       if (!res.project.redlineSummary) setRedlines(null);
@@ -418,7 +427,7 @@ export function useGadProjectWorkspace(projectId: string) {
     try {
       const res = await analyzeGadProject(targetId);
       if (!isCurrent(targetId)) return null;
-      setProject(res.project);
+      applyMutatedProject(res.project);
       setExtraction(res.extraction);
       setResults(res.results);
       setRedlines(null);
@@ -447,7 +456,7 @@ export function useGadProjectWorkspace(projectId: string) {
     try {
       const res = await extractGadProjectSpecs(targetId);
       if (!isCurrent(targetId)) return;
-      setProject(res.project);
+      applyMutatedProject(res.project);
       setExtraction(res.extraction);
       setRedlines(null);
       setResults(null);
@@ -470,7 +479,7 @@ export function useGadProjectWorkspace(projectId: string) {
     try {
       const res = await huntGadProjectRedlines(targetId);
       if (!isCurrent(targetId)) return;
-      setProject(res.project);
+      applyMutatedProject(res.project);
       setRedlines(res.redlines);
       setResults(null);
     } catch (err) {
@@ -492,7 +501,7 @@ export function useGadProjectWorkspace(projectId: string) {
     try {
       const res = await runGadProjectComparison(targetId);
       if (!isCurrent(targetId)) return;
-      setProject(res.project);
+      applyMutatedProject(res.project);
       setResults(res.results);
     } catch (err) {
       if (!isCurrent(targetId)) return;
@@ -514,7 +523,7 @@ export function useGadProjectWorkspace(projectId: string) {
     try {
       const res = await signOffGadFinding(targetId, findingId, { decision, comment });
       if (!isCurrent(targetId)) return;
-      setProject(res.project);
+      applyMutatedProject(res.project);
       setResults(res.results);
     } catch (err) {
       if (isCurrent(targetId)) {
@@ -538,7 +547,7 @@ export function useGadProjectWorkspace(projectId: string) {
     try {
       const res = await verifyGadTableRow(targetId, rowId, input);
       if (!isCurrent(targetId)) return;
-      setProject(res.project);
+      applyMutatedProject(res.project);
       setResults(res.results);
     } catch (err) {
       if (isCurrent(targetId)) {
@@ -563,7 +572,7 @@ export function useGadProjectWorkspace(projectId: string) {
         manualOverride: skip ? 'SKIP' : 'INCLUDE',
       });
       if (!isCurrent(targetId)) return;
-      setProject(updated);
+      applyMutatedProject(updated);
       if (!updated.discoverySummary) {
         setMapping(null);
         setExtraction(null);
@@ -595,7 +604,7 @@ export function useGadProjectWorkspace(projectId: string) {
         rotationDeg,
       });
       if (!isCurrent(targetId)) return;
-      setProject(updated);
+      applyMutatedProject(updated);
       if (!updated.discoverySummary) {
         setMapping(null);
         setExtraction(null);

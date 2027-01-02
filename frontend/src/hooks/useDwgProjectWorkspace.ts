@@ -37,8 +37,17 @@ export interface DwgPreviewModalState {
   pageNumber: number;
 }
 
-export function useDwgProjectWorkspace(projectId: string) {
+export function useDwgProjectWorkspace(
+  projectId: string,
+  onWorkspaceMutated?: () => void
+) {
+  const onWorkspaceMutatedRef = useRef(onWorkspaceMutated);
+  onWorkspaceMutatedRef.current = onWorkspaceMutated;
   const [project, setProject] = useState<DwgProjectWorkspace | null>(null);
+  const applyMutatedProject = (updated: DwgProjectWorkspace) => {
+    setProject(updated);
+    onWorkspaceMutatedRef.current?.();
+  };
   const [isLoading, setIsLoading] = useState(true);
   const [pageError, setPageError] = useState<string | null>(null);
 
@@ -77,7 +86,7 @@ export function useDwgProjectWorkspace(projectId: string) {
   }, []);
 
   const handleProjectRosterUpdated = (updated: DwgProjectWorkspace) => {
-    setProject(updated);
+    applyMutatedProject(updated);
     setMapping(null);
     setExtraction(null);
     setResults(null);
@@ -222,7 +231,7 @@ export function useDwgProjectWorkspace(projectId: string) {
       );
       if (!isCurrent(targetId)) return null;
       setSlotErrors((prev) => ({ ...prev, [slot]: null }));
-      setProject(updated);
+      applyMutatedProject(updated);
       setMapping(null);
       setExtraction(null);
       setResults(null);
@@ -274,7 +283,7 @@ export function useDwgProjectWorkspace(projectId: string) {
         manualOverride: skip ? 'SKIP' : 'INCLUDE',
       });
       if (!isCurrent(targetId)) return;
-      setProject(updated);
+      applyMutatedProject(updated);
       if (!updated.discoverySummary) {
         setMapping(null);
         setExtraction(null);
@@ -297,7 +306,7 @@ export function useDwgProjectWorkspace(projectId: string) {
     try {
       const updated = await scanDwgGSheetsForRoster(targetId);
       if (!isCurrent(targetId)) return null;
-      setProject(updated);
+      applyMutatedProject(updated);
       setMapping(null);
       setExtraction(null);
       setResults(null);
@@ -329,7 +338,7 @@ export function useDwgProjectWorkspace(projectId: string) {
       setIsDiscoveringAndProposing(true);
       const res = await discoverAndProposeDwgMapping(targetId);
       if (!isCurrent(targetId)) return null;
-      setProject(res.project);
+      applyMutatedProject(res.project);
       setMapping(res.mapping);
       setExtraction(null);
       setResults(null);
@@ -362,7 +371,7 @@ export function useDwgProjectWorkspace(projectId: string) {
     try {
       const res = await discoverAndProposeDwgMapping(targetId);
       if (!isCurrent(targetId)) return null;
-      setProject(res.project);
+      applyMutatedProject(res.project);
       setMapping(res.mapping);
       setExtraction(null);
       setResults(null);
@@ -391,7 +400,7 @@ export function useDwgProjectWorkspace(projectId: string) {
     try {
       const res = await saveDwgMapping(targetId, { elevators, sheetPairs, lock });
       if (!isCurrent(targetId)) return null;
-      setProject(res.project);
+      applyMutatedProject(res.project);
       setMapping(res.mapping);
       if (!res.project.extractionSummary) setExtraction(null);
       if (res.project.stage !== 'COMPARED') setResults(null);
@@ -414,7 +423,7 @@ export function useDwgProjectWorkspace(projectId: string) {
     try {
       const res = await analyzeDwgProject(targetId);
       if (!isCurrent(targetId)) return null;
-      setProject(res.project);
+      applyMutatedProject(res.project);
       setExtraction(res.extraction);
       setResults(res.results);
       return res.results;
@@ -443,7 +452,7 @@ export function useDwgProjectWorkspace(projectId: string) {
     try {
       const res = await signOffDwgFinding(targetId, findingId, { decision, comment });
       if (!isCurrent(targetId)) return;
-      setProject(res.project);
+      applyMutatedProject(res.project);
       setResults(res.results);
     } catch (err) {
       if (isCurrent(targetId)) {
@@ -467,7 +476,7 @@ export function useDwgProjectWorkspace(projectId: string) {
     try {
       const res = await verifyDwgTableRow(targetId, rowId, input);
       if (!isCurrent(targetId)) return;
-      setProject(res.project);
+      applyMutatedProject(res.project);
       setResults(res.results);
     } catch (err) {
       if (isCurrent(targetId)) {

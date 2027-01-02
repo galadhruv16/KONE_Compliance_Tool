@@ -3,10 +3,10 @@ import type { GadProjectStep } from '../../../types/gad.js';
 
 const WIZARD_STEPS: Array<{ step: GadProjectStep; num: number; title: string; desc: string }> = [
   { step: 'setup', num: 1, title: 'Project & Roster', desc: 'Count & G-sheet names' },
-  { step: 'upload', num: 2, title: 'Upload & Cleanup', desc: 'SL + Approved PDFs' },
+  { step: 'upload', num: 2, title: 'Upload & Cleanup', desc: 'SL + Approved drawings' },
   { step: 'roster', num: 3, title: 'Verify Elevators', desc: 'G-sheet conflict check' },
   { step: 'mapping', num: 4, title: 'Map Sheets', desc: 'Pair drawings & lock' },
-  { step: 'processing', num: 5, title: 'Live Analysis', desc: 'OCR & comparison' },
+  { step: 'processing', num: 5, title: 'Live Analysis', desc: 'Extract & compare' },
   { step: 'results', num: 6, title: 'MS2 Results', desc: 'Action summary & export' },
 ];
 

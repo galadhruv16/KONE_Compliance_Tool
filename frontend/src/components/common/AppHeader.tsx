@@ -4,6 +4,8 @@ interface AppHeaderProps {
   title: string;
   subtitle: string;
   onSwitchMode?: () => void;
+  switchModeLabel?: string;
+  switchModeTitle?: string;
   rightContent?: React.ReactNode;
   disabled?: boolean;
 }
@@ -12,6 +14,8 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
   title,
   subtitle,
   onSwitchMode,
+  switchModeLabel = 'All Workflows',
+  switchModeTitle = 'Back to workflow selection',
   rightContent,
   disabled = false,
 }) => {
@@ -24,7 +28,7 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
               type="button"
               disabled={disabled}
               onClick={disabled ? undefined : onSwitchMode}
-              title="Back to workflow selection"
+              title={switchModeTitle}
               style={{
                 ...styles.logoBtn,
                 opacity: disabled ? 0.55 : 1,
@@ -66,7 +70,7 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
               >
                 <polyline points="15 18 9 12 15 6" />
               </svg>
-              <span>All Workflows</span>
+              <span>{switchModeLabel}</span>
             </button>
           )}
         </div>

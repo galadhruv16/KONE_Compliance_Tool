@@ -289,6 +289,7 @@ export function runDwgDeterministicComparison(input: {
 
   const slExtras = extraction.slCadExtras ?? [];
   const approvedExtras = extraction.approvedCadExtras ?? [];
+  const isHybridPair = (slSheets.length > 0) !== (approvedSheets.length > 0);
 
   const dimensionOverrides: DwgDimensionOverrideSignal[] = [];
   const revClouds: DwgRevCloudSignal[] = [];
@@ -334,8 +335,12 @@ export function runDwgDeterministicComparison(input: {
   }
 
   for (const extra of slExtras) {
-    dimensionOverrides.push(...extra.dimensionOverrides.filter(isMajorDimensionOverride));
-    revClouds.push(...extra.revClouds);
+    // On hybrid CAD<->PDF pairs, SL-side baseline CAD overrides/revclouds have no CAD counterpart
+    // to cancel them against, so suppress them as false-positive uncancelled diffs (REV-016).
+    if (!isHybridPair) {
+      dimensionOverrides.push(...extra.dimensionOverrides.filter(isMajorDimensionOverride));
+      revClouds.push(...extra.revClouds);
+    }
     const sheet = slSheets.find((s) => s.pageNumber === extra.pageNumber);
     addHealthAlert(
       'sl',

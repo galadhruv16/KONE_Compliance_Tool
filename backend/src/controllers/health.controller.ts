@@ -1,9 +1,13 @@
-import { spawnSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { promisify } from 'node:util';
 import { Request, Response } from 'express';
+
+const execFileAsync = promisify(execFile);
 import { getLogFilePath, getRecentLogs } from '../logging/logger.js';
 import { getRulePack } from '../services/gads/rulePack.js';
+import { resolveVisionRuntimeStatus } from '../services/gads/visionConfig.js';
 import {
   getMinFreeDiskBytes,
   resolveDefaultWorkspacesDir,
@@ -213,14 +217,25 @@ export interface EngineHealthProbe {
 }
 
 let cachedProbe: { value: EngineHealthProbe; expiresAt: number } | null = null;
+let pendingProbe: Promise<EngineHealthProbe> | null = null;
 
 export function resetEngineHealthCache(): void {
   cachedProbe = null;
+  pendingProbe = null;
 }
 
-function checkDiskSpace(): { diskFreeMb: number | null; diskOk: boolean } {
+function resolveDefaultProjectsDirForHealth(): string {
+  if (process.env.KONE_PROJECTS_DIR?.trim()) {
+    return path.resolve(process.env.KONE_PROJECTS_DIR.trim());
+  }
+  if (process.env.KONE_APP_DATA_DIR?.trim()) {
+    return path.resolve(process.env.KONE_APP_DATA_DIR.trim(), 'projects');
+  }
+  return path.resolve(__dirname, '../../../projects');
+}
+
+function checkDirFreeSpace(targetDir: string): { diskFreeMb: number | null; diskOk: boolean } {
   try {
-    const targetDir = resolveDefaultWorkspacesDir();
     fs.mkdirSync(targetDir, { recursive: true });
     const stats = fs.statfsSync(targetDir);
     const freeBytes = Number(stats.bavail) * Number(stats.bsize);
@@ -235,115 +250,139 @@ function checkDiskSpace(): { diskFreeMb: number | null; diskOk: boolean } {
   }
 }
 
-export function probeEngineHealth(forceRefresh = false): EngineHealthProbe {
+function checkDiskSpace(): { diskFreeMb: number | null; diskOk: boolean } {
+  const ws = checkDirFreeSpace(resolveDefaultWorkspacesDir());
+  const prj = checkDirFreeSpace(resolveDefaultProjectsDirForHealth());
+  const freeCandidates = [ws.diskFreeMb, prj.diskFreeMb].filter(
+    (v): v is number => v !== null
+  );
+  return {
+    diskFreeMb: freeCandidates.length > 0 ? Math.min(...freeCandidates) : null,
+    diskOk: ws.diskOk && prj.diskOk,
+  };
+}
+
+export async function probeEngineHealth(forceRefresh = false): Promise<EngineHealthProbe> {
   const now = Date.now();
   if (!forceRefresh && cachedProbe && now < cachedProbe.expiresAt) {
     return cachedProbe.value;
   }
+  if (!forceRefresh && pendingProbe) {
+    return pendingProbe;
+  }
 
-  const issues: string[] = [];
-  const pythonExe = resolvePythonPath();
-  let pythonReady = false;
-  let rapidOcrReady = false;
-  let modelCached = false;
-  let missingModules: string[] = [];
-  let pythonVersion: string | null = null;
+  const runProbe = async (): Promise<EngineHealthProbe> => {
+    const issues: string[] = [];
+    const pythonExe = resolvePythonPath();
+    let pythonReady = false;
+    let rapidOcrReady = false;
+    let modelCached = false;
+    let missingModules: string[] = [];
+    let pythonVersion: string | null = null;
 
-  if (!pythonExe) {
-    issues.push('Local Python OCR runtime was not found.');
-  } else {
-    const probeScript = [
-      'import importlib.util, json, sys',
-      'from pathlib import Path',
-      `mods = ${JSON.stringify(REQUIRED_PY_MODULES)}`,
-      'missing = [m for m in mods if importlib.util.find_spec(m) is None]',
-      'model_cached = False',
-      'if "rapidocr" not in missing:',
-      '    import rapidocr as r',
-      '    models_dir = Path(r.__file__).resolve().parent / "models"',
-      '    model_cached = bool(list(models_dir.glob("*en_PP-OCR*rec*.onnx")))',
-      'print(json.dumps({"py": sys.version.split()[0], "missing": missing, "modelCached": model_cached}))',
-    ].join('\n');
+    if (!pythonExe) {
+      issues.push('Local Python OCR runtime was not found.');
+    } else {
+      const probeScript = [
+        'import importlib.util, json, sys',
+        'from pathlib import Path',
+        `mods = ${JSON.stringify(REQUIRED_PY_MODULES)}`,
+        'missing = [m for m in mods if importlib.util.find_spec(m) is None]',
+        'model_cached = False',
+        'if "rapidocr" not in missing:',
+        '    import rapidocr as r',
+        '    models_dir = Path(r.__file__).resolve().parent / "models"',
+        '    model_cached = bool(list(models_dir.glob("*en_PP-OCR*rec*.onnx")))',
+        'print(json.dumps({"py": sys.version.split()[0], "missing": missing, "modelCached": model_cached}))',
+      ].join('\n');
 
-    const childEnv: NodeJS.ProcessEnv = {
-      ...process.env,
-      PYTHONNOUSERSITE: '1',
-      PYTHONUTF8: '1',
-    };
-    delete childEnv.PYTHONPATH;
-    delete childEnv.PYTHONHOME;
+      const childEnv: NodeJS.ProcessEnv = {
+        ...process.env,
+        PYTHONNOUSERSITE: '1',
+        PYTHONUTF8: '1',
+      };
+      delete childEnv.PYTHONPATH;
+      delete childEnv.PYTHONHOME;
 
-    const res = spawnSync(pythonExe, ['-E', '-s', '-c', probeScript], {
-      encoding: 'utf8',
-      timeout: 15_000,
-      windowsHide: true,
-      env: childEnv,
-    });
-
-    if (res.status === 0 && res.stdout) {
       try {
-        const parsed = JSON.parse(res.stdout.trim()) as {
-          py?: string;
-          missing?: string[];
-          modelCached?: boolean;
-        };
-        pythonReady = true;
-        pythonVersion = typeof parsed.py === 'string' ? parsed.py : null;
-        missingModules = Array.isArray(parsed.missing) ? parsed.missing : [];
-        modelCached = Boolean(parsed.modelCached);
-        rapidOcrReady = missingModules.length === 0 && modelCached;
+        const { stdout } = await execFileAsync(pythonExe, ['-E', '-s', '-c', probeScript], {
+          encoding: 'utf8',
+          timeout: 15_000,
+          windowsHide: true,
+          env: childEnv,
+        });
+        if (stdout) {
+          const parsed = JSON.parse(stdout.trim()) as {
+            py?: string;
+            missing?: string[];
+            modelCached?: boolean;
+          };
+          pythonReady = true;
+          pythonVersion = typeof parsed.py === 'string' ? parsed.py : null;
+          missingModules = Array.isArray(parsed.missing) ? parsed.missing : [];
+          modelCached = Boolean(parsed.modelCached);
+          rapidOcrReady = missingModules.length === 0 && modelCached;
 
-        if (missingModules.length > 0) {
-          issues.push(`Missing Python packages: ${missingModules.join(', ')}.`);
-        }
-        if (!modelCached) {
-          issues.push('RapidOCR English PP-OCRv5 model is not cached offline.');
+          if (missingModules.length > 0) {
+            issues.push(`Missing Python packages: ${missingModules.join(', ')}.`);
+          }
+          if (!modelCached) {
+            issues.push('RapidOCR English PP-OCRv5 model is not cached offline.');
+          }
+        } else {
+          issues.push('Python runtime probe returned invalid output.');
         }
       } catch {
-        issues.push('Python runtime probe returned invalid output.');
+        issues.push('Python runtime failed to execute health probe.');
       }
-    } else {
-      issues.push('Python runtime failed to execute health probe.');
     }
-  }
 
-  const { odaReady, autocadReady, progecadReady, dwgConverterReady, dwgConverterBackend } =
-    resolveDwgConverterStatus();
-  if (!dwgConverterReady) {
-    issues.push(
-      'No DWG converter detected (AutoCAD, progeCAD, or ODA) — .dxf works; .dwg requires AutoCAD, progeCAD, or ODA.'
-    );
-  }
+    const { odaReady, autocadReady, progecadReady, dwgConverterReady, dwgConverterBackend } =
+      resolveDwgConverterStatus();
+    if (!dwgConverterReady) {
+      issues.push(
+        'No DWG converter detected (AutoCAD, progeCAD, or ODA) — .dxf works; .dwg requires AutoCAD, progeCAD, or ODA.'
+      );
+    }
 
-  const { diskFreeMb, diskOk } = checkDiskSpace();
-  if (!diskOk) {
-    issues.push(`Low free disk space (${diskFreeMb ?? 0} MB available).`);
-  }
+    const { diskFreeMb, diskOk } = checkDiskSpace();
+    if (!diskOk) {
+      issues.push(`Low free disk space (${diskFreeMb ?? 0} MB available).`);
+    }
 
-  const value: EngineHealthProbe = {
-    pythonReady,
-    rapidOcrReady,
-    odaReady,
-    autocadReady,
-    progecadReady,
-    dwgConverterReady,
-    dwgConverterBackend,
-    modelCached,
-    missingModules,
-    pythonVersion,
-    diskFreeMb,
-    diskOk,
-    issues,
-    probedAt: new Date(now).toISOString(),
+    const probedAt = Date.now();
+    const value: EngineHealthProbe = {
+      pythonReady,
+      rapidOcrReady,
+      odaReady,
+      autocadReady,
+      progecadReady,
+      dwgConverterReady,
+      dwgConverterBackend,
+      modelCached,
+      missingModules,
+      pythonVersion,
+      diskFreeMb,
+      diskOk,
+      issues,
+      probedAt: new Date(probedAt).toISOString(),
+    };
+
+    cachedProbe = { value, expiresAt: probedAt + PROBE_CACHE_TTL_MS };
+    return value;
   };
 
-  cachedProbe = { value, expiresAt: now + PROBE_CACHE_TTL_MS };
-  return value;
+  pendingProbe = runProbe();
+  try {
+    return await pendingProbe;
+  } finally {
+    pendingProbe = null;
+  }
 }
 
-export function getHealth(req: Request, res: Response): void {
+export async function getHealth(req: Request, res: Response): Promise<void> {
   const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
-  const probe = probeEngineHealth(forceRefresh);
+  const probe = await probeEngineHealth(forceRefresh);
 
   let rulePackVersion = 'unknown';
   try {
@@ -351,6 +390,7 @@ export function getHealth(req: Request, res: Response): void {
   } catch {
     rulePackVersion = 'unavailable';
   }
+  const visionStatus = resolveVisionRuntimeStatus();
 
   const response: ApiResponse<
     HealthResponse & {
@@ -366,6 +406,9 @@ export function getHealth(req: Request, res: Response): void {
         dwgConverterBackend: DwgConverterBackend;
         diskFreeMb: number | null;
         diskOk: boolean;
+        visionMode: 'hybrid' | 'offline_only';
+        visionProvider: string;
+        visionFallbackProvider: string | null;
       };
       issues: string[];
     }
@@ -386,6 +429,9 @@ export function getHealth(req: Request, res: Response): void {
         dwgConverterBackend: probe.dwgConverterBackend,
         diskFreeMb: probe.diskFreeMb,
         diskOk: probe.diskOk,
+        visionMode: visionStatus.mode,
+        visionProvider: visionStatus.primaryProvider,
+        visionFallbackProvider: visionStatus.fallbackProvider,
       },
       issues: probe.issues,
     },
@@ -394,9 +440,9 @@ export function getHealth(req: Request, res: Response): void {
   res.status(200).json(response);
 }
 
-export function getDiagnostics(req: Request, res: Response): void {
+export async function getDiagnostics(req: Request, res: Response): Promise<void> {
   const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
-  const probe = probeEngineHealth(forceRefresh);
+  const probe = await probeEngineHealth(forceRefresh);
 
   let rulePackVersion = 'unknown';
   try {
@@ -404,6 +450,7 @@ export function getDiagnostics(req: Request, res: Response): void {
   } catch {
     rulePackVersion = 'unavailable';
   }
+  const visionStatus = resolveVisionRuntimeStatus();
 
   const response: ApiResponse<{
     appVersion: string;
@@ -413,6 +460,9 @@ export function getDiagnostics(req: Request, res: Response): void {
     arch: string;
     uptimeSec: number;
     offlineStrict: boolean;
+    visionMode: 'hybrid' | 'offline_only';
+    visionProvider: string;
+    visionFallbackProvider: string | null;
     checks: EngineHealthProbe;
     issues: string[];
     logFileConfigured: boolean;
@@ -427,6 +477,9 @@ export function getDiagnostics(req: Request, res: Response): void {
       arch: process.arch,
       uptimeSec: Math.round(process.uptime()),
       offlineStrict: process.env.OFFLINE_STRICT !== 'false',
+      visionMode: visionStatus.mode,
+      visionProvider: visionStatus.primaryProvider,
+      visionFallbackProvider: visionStatus.fallbackProvider,
       checks: probe,
       issues: probe.issues,
       logFileConfigured: Boolean(getLogFilePath()),

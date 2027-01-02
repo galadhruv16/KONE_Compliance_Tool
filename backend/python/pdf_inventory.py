@@ -20,6 +20,10 @@ except ValueError:
     MAX_PDF_PAGES = 250
 
 
+def _sanitize_utf8_text(val: Any) -> str:
+    return str(val or "").encode("utf-8", "replace").decode("utf-8", "replace").strip()
+
+
 def classify_page_encoding(
     producer: str,
     text_chars: int,
@@ -31,6 +35,17 @@ def classify_page_encoding(
     producer_lower = producer.lower()
     if has_shx:
         return "AUTOCAD_SHX"
+    if (
+        ("acme cad" in producer_lower or "varipdm" in producer_lower)
+        and text_chars < 400
+        and vector_paths >= 500
+    ):
+        return "VARIPDM_VECTOR_STROKES"
+    if text_chars < 40 and image_count == 0 and (
+        vector_paths >= 100
+        or ("oda pdf export" in producer_lower and vector_paths >= 80)
+    ):
+        return "VARIPDM_VECTOR_STROKES"
     if has_adobe_markups and text_chars > 0:
         return "ADOBE_ANNOTATED_TEXT"
     if (
@@ -99,8 +114,8 @@ def inspect_and_render(pdf_path: Path, thumbs_dir: Path) -> Dict[str, Any]:
             }
 
         metadata = doc.metadata or {}
-        producer = str(metadata.get("producer") or "").strip()
-        creator = str(metadata.get("creator") or "").strip()
+        producer = _sanitize_utf8_text(metadata.get("producer"))
+        creator = _sanitize_utf8_text(metadata.get("creator"))
 
         thumbs_dir.mkdir(parents=True, exist_ok=True)
         pages_meta: List[Dict[str, Any]] = []

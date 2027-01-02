@@ -25,6 +25,7 @@ export interface GadSpecParamEntry {
   rectNorm?: [number, number, number, number];
   verificationStatus?: 'VERIFIED' | 'NEEDS_VERIFICATION';
   verificationNote?: string;
+  markupLocked?: boolean;
   alternateValues?: string[];
   fallbackSource?: 'G_SHEET' | 'A_SHEET' | 'B_SHEET' | null;
   sourceView?: GadSubViewTag | null;
@@ -83,6 +84,23 @@ export interface GadLandingEquipmentCount {
   sourcePage: number;
 }
 
+export interface GadVisualMarkupSignal {
+  markupId: string;
+  pageNumber: number;
+  kind: 'COLOR_INK' | 'ADOBE_INK_CLUSTER' | 'ADOBE_SHAPE';
+  inkColor: string;
+  rectNorm: [number, number, number, number];
+  locationLabel: string;
+  overlappingParamKeys: string[];
+  visionTranscription: string | null;
+  markupAction: string | null;
+  printedText: string | null;
+  revisedText: string | null;
+  affectedElevators: string[];
+  confidence: number;
+  source: 'OPENCV_GATE' | 'VISION_API';
+}
+
 export interface GadPageExtractionResult {
   slot: GadPdfSlot;
   pageNumber: number;
@@ -93,6 +111,7 @@ export interface GadPageExtractionResult {
   dimensionCallouts: GadSpecParamEntry[];
   floorCharts: GadFloorChartSchedule[];
   digitalAnnotations: GadDigitalAnnotationRecord[];
+  visualMarkups?: GadVisualMarkupSignal[];
   landingEquipmentInventory?: GadLandingEquipmentCount[];
   warnings: string[];
   dimOcrFallbackUsed?: boolean;

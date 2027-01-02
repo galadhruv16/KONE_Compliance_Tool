@@ -11,6 +11,7 @@ import {
   GadSubViewTag,
 } from '../../../types/gad.js';
 import { classifySpecKeyMs2 } from './ms2Classifier.js';
+import { hasHardReviewLock } from './elevatorTableBuilder.js';
 import { computeTravelSumMm, selectFloorChartForLift } from './floorChartDiff.js';
 import {
   areSpecValuesEquivalent,
@@ -90,6 +91,7 @@ export const STRUCTURAL_DIM_KEYS = new Set<string>([
   'door_clear_height_hh',
   'door_raw_height_hr',
   'shaft_width_ww',
+  'total_shaft_width_ww',
   'shaft_depth_wd',
   'car_dbg',
   'cwt_dbg',
@@ -119,6 +121,7 @@ export const B_SHEET_FALLBACK_KEYS = new Set<string>([
 export const TIER3_B_FALLBACK_KEYS = new Set<string>([
   ...B_SHEET_FALLBACK_KEYS,
   'shaft_width_ww',
+  'total_shaft_width_ww',
   'shaft_depth_wd',
   'shaft_headroom_sh',
   'pit_depth_ph',
@@ -858,10 +861,16 @@ export function buildLayer1SpecDiffs(params: {
       } = opts;
       // Policy A (DEC-022): Compare values straight up first so clean matches never trigger review noise.
       if (areSpecValuesEquivalent(canonKey, slParam, appParam)) {
-        if (
-          (slParam.alternateValues && slParam.alternateValues.length > 0) ||
-          (appParam.alternateValues && appParam.alternateValues.length > 0)
-        ) {
+        if (hasHardReviewLock(slParam) || hasHardReviewLock(appParam)) {
+          const hasAlternates =
+            Boolean(slParam.alternateValues && slParam.alternateValues.length > 0) ||
+            Boolean(appParam.alternateValues && appParam.alternateValues.length > 0);
+          const lockTitle = hasAlternates
+            ? `${slParam.parameterName} Conflicting Values on Sheet`
+            : `${slParam.parameterName} Visual Markup / Override — Verify`;
+          const lockRationale = hasAlternates
+            ? `${slParam.parameterName} matched "${slParam.rawValue}" vs "${appParam.rawValue}", but conflicting values exist on the same sheet tier.`
+            : `${slParam.parameterName} printed values matched "${slParam.rawValue}" vs "${appParam.rawValue}", but a visual markup or handwritten override lock requires manual verification.`;
           pushSpecBucket(
             `conflict|${pair.pairId}|${canonKey}|${slParam.sourcePage}|${appParam.sourcePage}|${slParam.rawValue}|${(slParam.alternateValues ?? []).join(',')}|${(appParam.alternateValues ?? []).join(',')}`,
             {
@@ -872,15 +881,11 @@ export function buildLayer1SpecDiffs(params: {
               slPageNumber: slParam.sourcePage,
               approvedPageNumber: appParam.sourcePage,
               parameterKey: canonKey,
-              title: `${slParam.parameterName} Conflicting Values on Sheet`,
+              title: lockTitle,
               slValue: slParam.rawValue,
               approvedValue: appParam.rawValue,
               classification: 'REQUIRES_ENGINEERING_REVIEW',
-              rationale: appendVerificationNote(
-                `${slParam.parameterName} matched "${slParam.rawValue}" vs "${appParam.rawValue}", but conflicting values exist on the same sheet tier.`,
-                slParam,
-                appParam
-              ),
+              rationale: appendVerificationNote(lockRationale, slParam, appParam),
             }
           );
         }
@@ -1273,10 +1278,7 @@ export function buildLayer1SpecDiffs(params: {
               rationale: appendVerificationNote(baseRationale, slParam, appParam),
             }
           );
-        } else if (
-          (slParam.alternateValues && slParam.alternateValues.length > 0) ||
-          (appParam.alternateValues && appParam.alternateValues.length > 0)
-        ) {
+        } else if (hasHardReviewLock(slParam) || hasHardReviewLock(appParam)) {
           const slPg = slPagesByNo.get(slParam.sourcePage);
           const appPg = appPagesByNo.get(appParam.sourcePage);
           const dimSheetCode =
@@ -1284,7 +1286,15 @@ export function buildLayer1SpecDiffs(params: {
               ? `${slPg.sheetCode} ↔ ${appPg.sheetCode}`
               : (appPg?.sheetCode ?? slPg?.sheetCode ?? null);
           const compTag = slParam.component ?? appParam.component ?? '';
-          const baseRationale = `${slParam.parameterName}${compTag ? ` (${compTag})` : ''} matched "${slParam.rawValue}" vs "${appParam.rawValue}", but conflicting values exist on the same sheet tier.`;
+          const hasAlternates =
+            Boolean(slParam.alternateValues && slParam.alternateValues.length > 0) ||
+            Boolean(appParam.alternateValues && appParam.alternateValues.length > 0);
+          const lockTitle = hasAlternates
+            ? `${slParam.parameterName} Conflicting Values on Sheet`
+            : `${slParam.parameterName} Visual Markup / Override — Verify`;
+          const baseRationale = hasAlternates
+            ? `${slParam.parameterName}${compTag ? ` (${compTag})` : ''} matched "${slParam.rawValue}" vs "${appParam.rawValue}", but conflicting values exist on the same sheet tier.`
+            : `${slParam.parameterName}${compTag ? ` (${compTag})` : ''} printed values matched "${slParam.rawValue}" vs "${appParam.rawValue}", but a visual markup or handwritten override lock requires manual verification.`;
           pushSpecBucket(
             `conflict|hier|${canonKey}|${slParam.sourcePage}|${appParam.sourcePage}|${slParam.rawValue}|${(slParam.alternateValues ?? []).join(',')}|${(appParam.alternateValues ?? []).join(',')}`,
             {
@@ -1295,7 +1305,7 @@ export function buildLayer1SpecDiffs(params: {
               slPageNumber: slParam.sourcePage,
               approvedPageNumber: appParam.sourcePage,
               parameterKey: canonKey,
-              title: `${slParam.parameterName} Conflicting Values on Sheet`,
+              title: lockTitle,
               slValue: slParam.rawValue,
               approvedValue: appParam.rawValue,
               classification: 'REQUIRES_ENGINEERING_REVIEW',

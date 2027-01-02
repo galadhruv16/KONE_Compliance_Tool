@@ -118,6 +118,7 @@ export interface GadElevatorComparisonRow {
   slRectNorm?: [number, number, number, number] | null;
   approvedRectNorm?: [number, number, number, number] | null;
   linkedFindingId: string | null;
+  linkedPhysicsFindingIds?: string[];
   override: GadRowVerificationOverride | null;
 }
 

@@ -280,29 +280,51 @@ async function main() {
 
   fs.mkdirSync(path.join(appDataDir, 'workspaces'), { recursive: true });
   fs.mkdirSync(path.join(appDataDir, 'dwg_workspaces'), { recursive: true });
+  fs.mkdirSync(path.join(appDataDir, 'projects'), { recursive: true });
   fs.mkdirSync(logsDir, { recursive: true });
 
-  // Single-instance check: reuse an already-running healthy local instance
-  // so two processes never race on the same data directory.
-  const existingLock = readLockFile(lockPath);
-  if (existingLock) {
-    const existingUrl = `http://127.0.0.1:${existingLock.port}`;
-    const health = await probeHealthJson(`${existingUrl}/api/v1/health`, 1500);
-    if (
-      health?.success &&
-      health?.data?.status === 'UP' &&
-      health?.data?.service === 'kone-compliance-checker'
-    ) {
-      console.log('==============================================================');
-      console.log('  KONE Compliance Tool is already running.');
-      console.log(`  Opening browser to ${existingUrl}`);
-      console.log('==============================================================');
-      if (!process.argv.includes('--no-browser')) {
-        openBrowser(existingUrl);
+  // Single-instance check with atomic O_EXCL lock acquisition to avoid TOCTOU races.
+  let lockAcquired = false;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      const fd = fs.openSync(lockPath, 'wx');
+      try {
+        fs.writeFileSync(
+          fd,
+          JSON.stringify({ pid: process.pid, serverPid: null, port: null, startedAt: new Date().toISOString() }, null, 2),
+          'utf8'
+        );
+      } finally {
+        fs.closeSync(fd);
       }
-      return;
+      lockAcquired = true;
+      break;
+    } catch (err) {
+      if (err && err.code !== 'EEXIST') throw err;
+      const existingLock = readLockFile(lockPath);
+      if (existingLock && existingLock.port) {
+        const existingUrl = `http://127.0.0.1:${existingLock.port}`;
+        const health = await probeHealthJson(`${existingUrl}/api/v1/health`, 1500);
+        if (
+          health?.success &&
+          health?.data?.status === 'UP' &&
+          health?.data?.service === 'kone-compliance-checker'
+        ) {
+          console.log('==============================================================');
+          console.log('  KONE Compliance Tool is already running.');
+          console.log(`  Opening browser to ${existingUrl}`);
+          console.log('==============================================================');
+          if (!process.argv.includes('--no-browser')) {
+            openBrowser(existingUrl);
+          }
+          return;
+        }
+      }
+      fs.rmSync(lockPath, { force: true });
     }
-    fs.rmSync(lockPath, { force: true });
+  }
+  if (!lockAcquired) {
+    throw new Error('Could not acquire single-instance lock file. Close other instances and retry.');
   }
 
   if (!hasVcRuntime()) {
@@ -383,7 +405,13 @@ async function main() {
   });
 
   const appUrl = `http://127.0.0.1:${port}`;
-  await waitForHealth(`${appUrl}/api/v1/health`, 45000);
+  try {
+    await waitForHealth(`${appUrl}/api/v1/health`, 45000);
+  } catch (err) {
+    killTree(serverChild);
+    removeOwnLock(lockPath, process.pid);
+    throw err;
+  }
   console.log(`\nApp is READY at ${appUrl}`);
   console.log('Keep this window open while using the app. Press Ctrl+C to stop.\n');
 

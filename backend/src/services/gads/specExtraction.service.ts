@@ -2,7 +2,12 @@ import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { GadPageExtractionResult, GadSheetCategory, GadSubViewTag } from '../../types/gad.js';
+import {
+  GadConfirmedElevatorEntry,
+  GadPageExtractionResult,
+  GadSheetCategory,
+  GadSubViewTag,
+} from '../../types/gad.js';
 import { PdfValidationError } from './pdfInventory.service.js';
 import {
   PythonWorkerError,
@@ -26,6 +31,8 @@ export interface SpecExtractionInput {
   approvedPdfPath: string;
   slPages: SpecExtractionPageInput[];
   approvedPages: SpecExtractionPageInput[];
+  slConfirmedRoster?: GadConfirmedElevatorEntry[];
+  approvedConfirmedRoster?: GadConfirmedElevatorEntry[];
 }
 
 export interface SpecExtractionOutput {

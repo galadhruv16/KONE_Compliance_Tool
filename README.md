@@ -8,6 +8,8 @@ From the root landing selector (`/` — *"What do you want to do?"*), active eng
 2. **Branch B — Compare GADs (`/gads`):** End-to-end visual and structured comparison between a compiled **Supply-Line Drawing PDF** (VariPDM vector strokes / AutoCAD SHX / text) and a **Customer-Approved Drawing PDF** (native text, Adobe markups, or scanned red-pen PDFs) inside isolated local project workspaces (`backend/workspaces/<projectId>/`).
 3. **Branch C — KTOC ↔ AutoCAD Group PDFs *(Deferred / Future Phase 9)*:** Direct KTOC-to-AutoCAD drawing verification, deferred until Branch B validation is complete.
 
+> **Phase 2 Project-Centric Workspace (`DEC-027`, 2027-01-02 — Implemented):** `/` is now **Projects Home** listing Unified Projects (`backend/projects/`) plus read-only adopted legacy PDF (`backend/workspaces/`) and DWG (`backend/dwg_workspaces/`) workspaces. Entering a project opens an exclusive workspace (`/projects/:projectId`) with a slim top nav (`Dashboard` | `Elevators & Specs` | `Compare GADs` | `TDS & KTOC`), unified **Compare GADs** accepting **CAD (`.dwg`/`.dxf`) or PDF** (single, multi-PDF, folder, or ZIP via `pdf_bundle_ingest.py`) independently per slot (including `SL DWG ↔ Approved PDF`), progressive **Elevator Specs** (4-section **Supply-Line Drawings** latest-revision view with disclaimer + verified SL overrides + Hi-Res Proof Viewer, and a separate schema-ready **Supply-Line Order Form** view driven by `order-form-specs.json`), and a clean pending-merge integration slot for frozen Branch A (see local `Docs/PROJECT_WORKSPACE_REVAMP_PLAN.md` and `Docs/BRANCH_A_MERGE_CONTRACT.md`). Legacy `/gads/*`, `/dwg-gads/*`, and frozen `/ktoc-tds/*` routes remain intact.
+
 ---
 
 ## Key Features

@@ -9,6 +9,9 @@ interface DiagnosticsPayload {
   arch: string;
   uptimeSec: number;
   offlineStrict: boolean;
+  visionMode?: 'hybrid' | 'offline_only';
+  visionProvider?: string;
+  visionFallbackProvider?: string | null;
   checks: {
     pythonReady: boolean;
     rapidOcrReady: boolean;
@@ -58,6 +61,11 @@ function formatSupportReport(diag: DiagnosticsPayload): string {
     `Rule Pack        : ${diag.rulePackVersion}`,
     `Runtime          : Node ${diag.nodeVersion} (${diag.platform}/${diag.arch})`,
     `Offline Strict   : ${diag.offlineStrict ? 'true' : 'false'}`,
+    `Vision Engine    : ${
+      diag.visionMode === 'hybrid'
+        ? `Hybrid (${diag.visionProvider ?? 'configured'}${diag.visionFallbackProvider ? `, fallback: ${diag.visionFallbackProvider}` : ''})`
+        : 'Offline CPU Only'
+    }`,
     `Uptime           : ${diag.uptimeSec}s`,
     `Python Ready     : ${diag.checks.pythonReady ? `YES (${diag.checks.pythonVersion ?? 'unknown'})` : 'NO'}`,
     `RapidOCR Ready   : ${diag.checks.rapidOcrReady ? 'YES (model cached)' : 'NO'}`,
@@ -81,18 +89,27 @@ export const DiagnosticsModal: React.FC<DiagnosticsModalProps> = ({ open, onClos
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  const abortRef = React.useRef<AbortController | null>(null);
+  const copyTimerRef = React.useRef<number | null>(null);
 
   const loadDiagnostics = async (refresh = false) => {
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
     setLoading(true);
     setError(null);
     try {
-      const res = await fetch(`${API_BASE_URL}/diagnostics${refresh ? '?refresh=1' : ''}`);
+      const res = await fetch(`${API_BASE_URL}/diagnostics${refresh ? '?refresh=1' : ''}`, {
+        signal: controller.signal,
+      });
       const data = await parseApiJson<DiagnosticsPayload>(res);
+      if (controller.signal.aborted) return;
       setDiag(data);
     } catch (err) {
+      if (controller.signal.aborted) return;
       setError(err instanceof Error ? err.message : 'Unable to load diagnostics.');
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted) setLoading(false);
     }
   };
 
@@ -100,6 +117,13 @@ export const DiagnosticsModal: React.FC<DiagnosticsModalProps> = ({ open, onClos
     if (!open) return;
     setCopied(false);
     void loadDiagnostics(false);
+    return () => {
+      abortRef.current?.abort();
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+    };
   }, [open]);
 
   useEffect(() => {
@@ -119,7 +143,8 @@ export const DiagnosticsModal: React.FC<DiagnosticsModalProps> = ({ open, onClos
     try {
       await navigator.clipboard.writeText(text);
       setCopied(true);
-      window.setTimeout(() => setCopied(false), 2500);
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = window.setTimeout(() => setCopied(false), 2500);
     } catch {
       setError('Clipboard access was denied. Try copying manually.');
     }
@@ -163,6 +188,15 @@ export const DiagnosticsModal: React.FC<DiagnosticsModalProps> = ({ open, onClos
                   label="RapidOCR (PP-OCRv5)"
                   value={diag.checks.rapidOcrReady ? 'Ready (Offline)' : 'Missing / Incomplete'}
                   ok={diag.checks.rapidOcrReady}
+                />
+                <StatusTile
+                  label="PDF Vision Engine"
+                  value={
+                    diag.visionMode === 'hybrid'
+                      ? `Hybrid (${diag.visionProvider ?? 'configured'})`
+                      : 'Offline CPU Only'
+                  }
+                  ok
                 />
                 <StatusTile
                   label="DWG Converter (.dwg)"

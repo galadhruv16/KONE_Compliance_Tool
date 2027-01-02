@@ -234,14 +234,22 @@ export const GadMs2DashboardPanel: React.FC<GadMs2DashboardPanelProps> = ({
   };
 
   const nativeAnnotationFindings = useMemo(
-    () => results.findings.filter((f) => f.parameterKey === 'adobe_digital_annotation'),
+    () =>
+      results.findings.filter(
+        (f) =>
+          f.parameterKey === 'adobe_digital_annotation' ||
+          f.parameterKey === 'visual_markup_change'
+      ),
     [results.findings]
   );
 
   const coverageFindings = useMemo(
     () =>
       results.findings.filter(
-        (f) => f.layer === 'MARKUP_OR_COVERAGE' && f.parameterKey !== 'adobe_digital_annotation'
+        (f) =>
+          f.layer === 'MARKUP_OR_COVERAGE' &&
+          f.parameterKey !== 'adobe_digital_annotation' &&
+          f.parameterKey !== 'visual_markup_change'
       ),
     [results.findings]
   );

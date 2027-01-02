@@ -31,7 +31,7 @@ import {
   normalizeUnitString,
 } from './specEquivalence.js';
 
-const G_SHEET_CORE_ORDER: Array<{ key: string; label: string; component: string }> = [
+export const G_SHEET_CORE_ORDER: Array<{ key: string; label: string; component: string }> = [
   { key: 'safety_code', label: 'Safety Code', component: 'Regulation' },
   { key: 'kone_product_type', label: 'KONE Product Type', component: 'Elevator System' },
   { key: 'rated_load', label: 'Rated Load', component: 'Capacity' },
@@ -49,8 +49,9 @@ const G_SHEET_CORE_ORDER: Array<{ key: string; label: string; component: string 
   { key: 'car_area', label: 'Car Area', component: 'Car' },
 ];
 
-const STRUCTURAL_DIM_ORDER: Array<{ key: string; label: string; component: string }> = [
+export const STRUCTURAL_DIM_ORDER: Array<{ key: string; label: string; component: string }> = [
   { key: 'shaft_width_ww', label: 'Shaft Width (WW)', component: 'Shaft' },
+  { key: 'total_shaft_width_ww', label: 'Total Shaft Width (Group WW)', component: 'Group Shaft' },
   { key: 'shaft_depth_wd', label: 'Shaft Depth (WD)', component: 'Shaft' },
   { key: 'shaft_headroom_sh', label: 'Shaft Headroom (SH)', component: 'Shaft' },
   { key: 'pit_depth_ph', label: 'Pit Depth (PH)', component: 'Shaft' },
@@ -70,7 +71,7 @@ const STRUCTURAL_DIM_ORDER: Array<{ key: string; label: string; component: strin
   { key: 'b_sheet_shaft_height', label: 'Shaft Height (B-Sheet)', component: 'Shaft' },
 ];
 
-function inferMslComponent(key: string, param?: GadSpecParamEntry): string {
+export function inferMslComponent(key: string, param?: GadSpecParamEntry): string {
   if (param?.component) return param.component;
   if (key.startsWith('cop_')) return 'COP';
   if (key.includes('handrail') || key.includes('mirror') || key.includes('skirting') || key.includes('wall') || key.includes('floor') || key.includes('roof') || key.includes('trap_door')) {
@@ -88,6 +89,22 @@ function makeRowId(elevatorId: string, section: GadTableRowSection, key: string,
     : `row--${cleanLift}--${section}--${cleanKey}`;
 }
 
+export function hasHardReviewLock(param: GadSpecParamEntry | undefined): boolean {
+  if (!param) return false;
+  if (param.markupLocked) return true;
+  if (param.alternateValues && param.alternateValues.length > 0) return true;
+  if (
+    param.verificationStatus === 'NEEDS_VERIFICATION' &&
+    param.verificationNote &&
+    /(?:pen\/ink markup|adobe ink|handwritten override|vision vs local ocr)/i.test(
+      param.verificationNote
+    )
+  ) {
+    return true;
+  }
+  return false;
+}
+
 function computeRowStatus(
   canonKey: string,
   slParam: GadSpecParamEntry | undefined,
@@ -95,11 +112,8 @@ function computeRowStatus(
 ): GadTableRowStatus {
   if (slParam && appParam) {
     if (areSpecValuesEquivalent(canonKey, slParam, appParam)) {
-      // Genuine same-tier conflicting values on the same drawing must never silently clear as MATCH.
-      if (
-        (slParam.alternateValues && slParam.alternateValues.length > 0) ||
-        (appParam.alternateValues && appParam.alternateValues.length > 0)
-      ) {
+      // Genuine same-tier conflicting values, markup locks, or handwritten overrides must never silently clear as MATCH.
+      if (hasHardReviewLock(slParam) || hasHardReviewLock(appParam)) {
         return 'VERIFY';
       }
       return 'MATCH';

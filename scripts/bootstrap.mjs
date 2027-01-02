@@ -706,7 +706,10 @@ async function main() {
     buildFrontend();
 
     logStep(`Starting single-port production server on http://127.0.0.1:${backendPort}...`);
-    const serverChild = spawn(process.execPath, [path.join(BACKEND_DIR, 'dist', 'server.js')], {
+    const serverChild = spawn(
+      process.execPath,
+      ['--env-file-if-exists=.env', path.join(BACKEND_DIR, 'dist', 'server.js')],
+      {
       cwd: BACKEND_DIR,
       stdio: 'inherit',
       env: {
@@ -735,7 +738,12 @@ async function main() {
 
     const appUrl = `http://127.0.0.1:${backendPort}`;
     const healthUrl = `${appUrl}/api/v1/health`;
-    await waitForReady([healthUrl], [{ name: 'server', child: serverChild }], 45000);
+    try {
+      await waitForReady([healthUrl], [{ name: 'server', child: serverChild }], 45000);
+    } catch (err) {
+      killChildTree(serverChild);
+      throw err;
+    }
 
     console.log('');
     console.log('\x1b[32m================================================================\x1b[0m');

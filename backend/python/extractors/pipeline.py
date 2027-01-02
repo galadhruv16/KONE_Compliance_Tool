@@ -22,6 +22,7 @@ from extractors.floor_chart import (
     locate_floor_chart_strip_boxes,
     parse_single_floor_chart_strip,
 )
+from extractors.markup_gate import scan_page_visual_markups
 from extractors.spec_tables import (
     parse_spec_table_from_tokens,
 )
@@ -30,12 +31,20 @@ from extractors.tokens import (
     SpatialToken,
     cluster_1d_centers,
     collect_native_and_annot_tokens,
+    is_garbled_text_layer,
     merge_ocr_tokens_without_native_overlap,
     ocr_bgr_dual_orientation,
     ocr_bgr_tiled_dual_orientation,
     ocr_bgr_to_tokens,
     ocr_flags,
     render_crop_bgr,
+)
+from extractors.vision_client import (
+    VisionClient,
+    resolve_vision_config,
+    transcribe_markup_crops,
+    verify_and_recover_dim_view,
+    verify_and_recover_gsheet_specs,
 )
 
 
@@ -80,6 +89,7 @@ def extract_page_structured(
     page_cfg: Dict[str, Any],
     slot: str,
     ocr_engine: Any,
+    vision_client: Optional[VisionClient] = None,
 ) -> Dict[str, Any]:
     page_number = int(page_cfg["pageNumber"])
     sheet_category = str(page_cfg.get("sheetCategory") or "UNKNOWN_NEEDS_REVIEW")
@@ -91,17 +101,24 @@ def extract_page_structured(
     rotation_deg = int(page_cfg.get("rotationDeg") or 0)
     skew_deg = float(page_cfg.get("skewDeg") or 0.0)
     default_elevators = [str(e) for e in (page_cfg.get("elevatorIds") or [])]
+    confirmed_roster = page_cfg.get("confirmedRoster")
 
     native_tokens, digital_annotations, bulk_cad_square = collect_native_and_annot_tokens(
         page, rotation_deg
     )
 
-    has_dense_cad_tokens = bulk_cad_square or len(native_tokens) >= 25
-    all_tokens = list(native_tokens)
+    garbled_text = is_garbled_text_layer(native_tokens)
+    has_dense_cad_tokens = (not garbled_text) and (bulk_cad_square or len(native_tokens) >= 25)
+    all_tokens = [] if garbled_text else list(native_tokens)
     spec_params: List[Dict[str, Any]] = []
     dimension_callouts: List[Dict[str, Any]] = []
     floor_charts: List[Dict[str, Any]] = []
     warnings: List[str] = []
+    if garbled_text:
+        warnings.append(
+            f"Page {page_number}: Garbled or corrupted native text layer detected — fell back to visual OCR."
+        )
+    gsheet_table_box: Optional[Tuple[float, float, float, float]] = None
 
     used_ocr = False
     full_page_ocr_done = False
@@ -122,6 +139,7 @@ def extract_page_structured(
                 spec_method,
                 warnings=warnings,
                 table_grid=spec_table_grid,
+                confirmed_roster=confirmed_roster,
             )
         if not spec_params:
             used_ocr = True
@@ -136,6 +154,7 @@ def extract_page_structured(
                 )
             else:
                 table_box = (0.015, 0.02, 0.52, 0.90)
+            gsheet_table_box = table_box
 
             table_bgr = render_crop_bgr(
                 page, table_box, rotation_deg, skew_deg, scale=3.4, max_side=2600
@@ -179,6 +198,7 @@ def extract_page_structured(
                 cell_recrop_ctx=(page, rotation_deg, skew_deg, ocr_engine),
                 warnings=warnings,
                 table_grid=spec_table_grid,
+                confirmed_roster=confirmed_roster,
             )
 
     if has_dense_cad_tokens:
@@ -355,6 +375,7 @@ def extract_page_structured(
             cell_recrop_ctx=(page, rotation_deg, skew_deg, ocr_engine) if used_ocr else None,
             warnings=warnings,
             table_grid=late_grid,
+            confirmed_roster=confirmed_roster,
         )
 
     if (
@@ -533,6 +554,56 @@ def extract_page_structured(
     else:
         page_method = "NATIVE_TEXT"
 
+    visual_markups: List[Dict[str, Any]] = []
+    if slot == "approvedPdf":
+        try:
+            visual_markups = scan_page_visual_markups(
+                page,
+                rotation_deg,
+                skew_deg,
+                page_number,
+                spec_params,
+                dimension_callouts,
+                slot=slot,
+            )
+        except Exception as exc:
+            warnings.append(
+                f"Page {page_number}: visual markup gate failed ({type(exc).__name__})."
+            )
+
+    if vision_client is not None and vision_client.enabled:
+        if visual_markups:
+            visual_markups = transcribe_markup_crops(
+                page, rotation_deg, skew_deg, visual_markups, default_elevators, vision_client
+            )
+        has_ink_overlap = any(bool(m.get("overlappingParamKeys")) for m in visual_markups)
+        is_gsheet_page = sheet_category == "G_SHEET" or "TECH_SPEC_TABLE" in sub_view_set
+        if is_gsheet_page and (not has_dense_cad_tokens or used_ocr):
+            v_box = gsheet_table_box or (0.015, 0.02, 0.52, 0.90)
+            spec_params = verify_and_recover_gsheet_specs(
+                page,
+                rotation_deg,
+                skew_deg,
+                v_box,
+                spec_params,
+                default_elevators,
+                page_number,
+                vision_client,
+                has_ink_overlap=has_ink_overlap,
+            )
+        is_dim_page = sheet_category in ("I_SHEET", "LAYOUT_A_SHEET") or has_non_fc_dim_view
+        if is_dim_page and (not has_dense_cad_tokens or used_ocr):
+            dimension_callouts = verify_and_recover_dim_view(
+                page,
+                rotation_deg,
+                skew_deg,
+                dimension_callouts,
+                default_elevators,
+                page_number,
+                vision_client,
+                has_ink_overlap=has_ink_overlap,
+            )
+
     if (sheet_category == "G_SHEET" or "TECH_SPEC_TABLE" in sub_view_set) and not any(
         p.get("sourceRegion") == "SPEC_TABLE" for p in spec_params
     ):
@@ -554,6 +625,7 @@ def extract_page_structured(
         "dimensionCallouts": dimension_callouts,
         "floorCharts": floor_charts,
         "digitalAnnotations": digital_annotations,
+        "visualMarkups": visual_markups,
         "landingEquipmentInventory": b_equip_inventory,
         "warnings": warnings,
         "dimOcrFallbackUsed": bool(needs_dim_ocr_fallback),
@@ -562,6 +634,8 @@ def extract_page_structured(
 
 def extract_project_specs(payload: Dict[str, Any]) -> Dict[str, Any]:
     ocr_engine = _LazyRapidOCR()
+    vision_cfg = resolve_vision_config(os.environ)
+    vision_client = VisionClient(vision_cfg) if vision_cfg.get("enabled") else None
 
     sl_pages_cfg = payload.get("slPages") or []
     app_pages_cfg = payload.get("approvedPages") or []
@@ -569,12 +643,13 @@ def extract_project_specs(payload: Dict[str, Any]) -> Dict[str, Any]:
     done_pages = 0
 
     results: Dict[str, List[Dict[str, Any]]] = {"slPages": [], "approvedPages": []}
-    for slot_key, pdf_key, out_key, label, phase in [
-        ("slPdf", "slPdfPath", "slPages", "Supply-Line", "EXTRACT_SL_PAGE"),
-        ("approvedPdf", "approvedPdfPath", "approvedPages", "Customer-Approved", "EXTRACT_APPROVED_PAGE"),
+    for slot_key, pdf_key, out_key, roster_key, label, phase in [
+        ("slPdf", "slPdfPath", "slPages", "slConfirmedRoster", "Supply-Line", "EXTRACT_SL_PAGE"),
+        ("approvedPdf", "approvedPdfPath", "approvedPages", "approvedConfirmedRoster", "Customer-Approved", "EXTRACT_APPROVED_PAGE"),
     ]:
         pdf_path = str(payload.get(pdf_key) or "")
         pages_cfg = payload.get(out_key) or []
+        slot_roster = payload.get(roster_key)
         if not pdf_path or not pages_cfg:
             continue
         doc = fitz.open(pdf_path)
@@ -584,7 +659,10 @@ def extract_project_specs(payload: Dict[str, Any]) -> Dict[str, Any]:
                 pno = int(p_cfg["pageNumber"])
                 if pno < 1 or pno > len(doc):
                     continue
-                sheet_code = p_cfg.get("sheetCode")
+                eff_cfg = dict(p_cfg)
+                if slot_roster and not eff_cfg.get("confirmedRoster"):
+                    eff_cfg["confirmedRoster"] = slot_roster
+                sheet_code = eff_cfg.get("sheetCode")
                 code_suffix = f" ({sheet_code})" if sheet_code else ""
                 emit_progress(
                     phase,
@@ -595,7 +673,9 @@ def extract_project_specs(payload: Dict[str, Any]) -> Dict[str, Any]:
                     sheet_code=sheet_code,
                 )
                 results[out_key].append(
-                    extract_page_structured(doc[pno - 1], p_cfg, slot_key, ocr_engine)
+                    extract_page_structured(
+                        doc[pno - 1], eff_cfg, slot_key, ocr_engine, vision_client=vision_client
+                    )
                 )
                 done_pages += 1
                 emit_progress(

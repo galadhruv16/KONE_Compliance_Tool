@@ -1221,7 +1221,7 @@ try:
     assert i_res.get("dimOcrFallbackUsed") is True
     by_key = {c["canonicalKey"]: c for c in i_res["dimensionCallouts"]}
     assert by_key["shaft_width_ww"]["confidence"] == 0.94, by_key["shaft_width_ww"]
-    assert by_key["pit_depth_ph"]["confidence"] == 0.88, by_key["pit_depth_ph"]
+    assert by_key["pit_depth_ph"]["confidence"] == 0.89, by_key["pit_depth_ph"]
 finally:
     pl.ocr_bgr_dual_orientation = orig_dual
     i_doc.close()

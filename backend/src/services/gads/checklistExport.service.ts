@@ -94,12 +94,16 @@ function collectSkippedAdminRows(workspace: GadProjectWorkspace) {
   return skipped;
 }
 
-function sanitizeExcelCellValue(val: unknown): unknown {
-  if (typeof val !== 'string') return val;
-  if (/^[=+@\t\r]/.test(val) || (/^-/.test(val) && !/^-\d+(?:\.\d+)?$/.test(val))) {
+function sanitizeFormulaValue(val: string): string {
+  if (/^\s*[=+@|\t\r\n]/.test(val) || (/^\s*-/.test(val) && !/^\s*-\d+(?:\.\d+)?\s*$/.test(val))) {
     return `'${val}`;
   }
   return val;
+}
+
+function sanitizeExcelCellValue(val: unknown): unknown {
+  if (typeof val !== 'string') return val;
+  return sanitizeFormulaValue(val);
 }
 
 function sanitizeWorkbookStrings(wb: ExcelJS.Workbook): void {
@@ -118,9 +122,7 @@ function sanitizeWorkbookStrings(wb: ExcelJS.Workbook): void {
 function csvEscape(val: unknown): string {
   let str = val === null || val === undefined ? '' : String(val);
   // Neutralize Excel/Sheets CSV formula injection while preserving plain negative numbers
-  if (/^[=+@\t\r]/.test(str) || (/^-/.test(str) && !/^-\d+(?:\.\d+)?$/.test(str))) {
-    str = `'${str}`;
-  }
+  str = sanitizeFormulaValue(str);
   if (/[",\r\n]/.test(str)) {
     return `"${str.replace(/"/g, '""')}"`;
   }
@@ -644,7 +646,7 @@ export async function buildGadChecklistWorkbookBuffer(
       fcSheet.addRow({
         lift: m.elevatorId,
         floorNo: 'SUM',
-        markSl: 'Travel Sum',
+        markSl: m.gSheetTravelMmSl != null ? `G-Sheet: ${m.gSheetTravelMmSl}mm` : 'Travel Sum',
         markApp: m.gSheetTravelMmApproved != null ? `G-Sheet: ${m.gSheetTravelMmApproved}mm` : '',
         sideSl: '',
         sideApp: '',

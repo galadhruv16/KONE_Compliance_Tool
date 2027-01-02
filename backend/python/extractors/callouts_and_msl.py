@@ -1,4 +1,5 @@
 import math
+import os
 import re
 from typing import Any, Dict, List, NamedTuple, Optional, Tuple
 
@@ -33,6 +34,17 @@ _DD_MIN_VERTICAL_SPAN = 0.12
 _DD_MAX_X_ALIGN_DELTA = 0.045
 _DD_Y_TOP_FRAC = 0.24
 _DD_Y_BOT_MARGIN_FRAC = 0.12
+
+
+def _get_ocr_verify_threshold() -> float:
+    raw = os.environ.get("GAD_OCR_VERIFY_THRESHOLD", "0.88").strip()
+    try:
+        val = float(raw)
+        if 0.0 < val <= 1.0:
+            return val
+    except ValueError:
+        pass
+    return 0.88
 _DD_X_INNER_SPAN_FRAC = 0.28
 _DD_X_OUTER_SPAN_FRAC = 0.58
 
@@ -705,6 +717,21 @@ def extract_dimension_and_hardware_callouts(
             seen.add(key)
             pname, comp = DIM_COMPONENT_META.get(canon, (f"{code} Dimension", "General CAD"))
             was_normalized = raw_code != code
+            tok_conf = float(getattr(tok, "confidence", 1.0))
+            real_conf = (
+                0.94
+                if is_native or extraction_method != "RAPIDOCR_CROP"
+                else round(max(0.0, min(0.99, tok_conf)), 3)
+            )
+            ocr_threshold = _get_ocr_verify_threshold()
+            low_ocr_conf = (
+                not is_native and extraction_method == "RAPIDOCR_CROP" and tok_conf < ocr_threshold
+            )
+            notes: List[str] = []
+            if was_normalized:
+                notes.append(f"Normalized OCR label '{raw_code}' -> '{code}'")
+            if low_ocr_conf:
+                notes.append(f"Low OCR confidence ({real_conf:.2f} < {ocr_threshold:.2f}) — verify")
             entry: Dict[str, Any] = {
                 "parameterName": pname,
                 "canonicalKey": canon,
@@ -717,12 +744,12 @@ def extract_dimension_and_hardware_callouts(
                 "sourceRegion": "DIMENSION_CALLOUT",
                 "sourceView": source_view,
                 "extractionMethod": tok.source if is_native else extraction_method,
-                "confidence": 0.94 if is_native or extraction_method != "RAPIDOCR_CROP" else 0.88,
+                "confidence": real_conf,
                 "rectNorm": [round(tok.x0, 4), round(tok.y0, 4), round(tok.x1, 4), round(tok.y1, 4)],
-                "verificationStatus": "NEEDS_VERIFICATION" if was_normalized else "VERIFIED",
+                "verificationStatus": "NEEDS_VERIFICATION" if (was_normalized or low_ocr_conf) else "VERIFIED",
             }
-            if was_normalized:
-                entry["verificationNote"] = f"Normalized OCR label '{raw_code}' -> '{code}'"
+            if notes:
+                entry["verificationNote"] = "; ".join(notes)
             callouts.append(entry)
             if is_native and (canon, tuple(scope), source_view) not in native_by_key_scope:
                 native_by_key_scope[(canon, tuple(scope), source_view)] = entry
@@ -784,7 +811,68 @@ def extract_dimension_and_hardware_callouts(
                 )
 
     _disambiguate_dbg_callouts(callouts, work_tokens)
+    _disambiguate_total_ww_callouts(callouts, work_tokens)
     return callouts
+
+
+_TOTAL_WW_CUE_RE = re.compile(r"\b(?:total|overall|combined|duplex|2x)\b", re.IGNORECASE)
+
+
+def _disambiguate_total_ww_callouts(
+    callouts: List[Dict[str, Any]],
+    tokens: List[SpatialToken],
+) -> None:
+    """
+    Separate duplex/group Total Shaft Width (e.g. 'Total WW 4100' or '4400 WW' paired with
+    single-car '2125 WW') into canonicalKey='total_shaft_width_ww' so it never collides
+    with single-car 'shaft_width_ww'.
+    """
+    ww_entries = [
+        c
+        for c in callouts
+        if c.get("canonicalKey") == "shaft_width_ww" and c.get("numericValue") is not None
+    ]
+    if not ww_entries:
+        return
+
+    # 1. Explicit cue check directly on or adjacent left/top of WW callout.
+    for entry in ww_entries:
+        rect = entry.get("rectNorm")
+        if not rect or len(rect) != 4:
+            continue
+        x0, y0, x1, y1 = rect
+        cx, cy = (x0 + x1) * 0.5, (y0 + y1) * 0.5
+        has_cue = False
+        for t in tokens:
+            if not _TOTAL_WW_CUE_RE.search(t.text):
+                continue
+            same_tok = abs(t.cx - cx) <= 0.025 and abs(t.cy - cy) <= 0.020
+            left_adj = 0.0 <= (x0 - t.x1) <= 0.06 and abs(t.cy - cy) <= 0.018
+            top_adj = 0.0 <= (y0 - t.y1) <= 0.03 and abs(t.cx - cx) <= 0.05
+            if same_tok or left_adj or top_adj:
+                has_cue = True
+                break
+        if has_cue:
+            entry["canonicalKey"] = "total_shaft_width_ww"
+            entry["parameterName"] = "Total Duplex/Group Shaft Width (Total WW)"
+            entry["component"] = "Group Shaft Well"
+
+    # 2. Geometric ratio check: if remaining WW entries include both single-car and >=1.8x total.
+    remaining_ww = [
+        c
+        for c in callouts
+        if c.get("canonicalKey") == "shaft_width_ww" and c.get("numericValue") is not None
+    ]
+    if len(remaining_ww) < 2:
+        return
+    min_ww = min(float(c["numericValue"]) for c in remaining_ww)
+    if min_ww <= 0:
+        return
+    for entry in remaining_ww:
+        if float(entry["numericValue"]) >= min_ww * 1.8:
+            entry["canonicalKey"] = "total_shaft_width_ww"
+            entry["parameterName"] = "Total Duplex/Group Shaft Width (Total WW)"
+            entry["component"] = "Group Shaft Well"
 
 
 def verify_and_recover_page_dimensions(

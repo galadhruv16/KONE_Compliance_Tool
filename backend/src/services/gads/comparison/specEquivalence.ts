@@ -127,6 +127,7 @@ const STRUCTURAL_MM_DIMENSION_KEYS = new Set<string>([
   'door_clear_height_hh',
   'door_raw_height_hr',
   'shaft_width_ww',
+  'total_shaft_width_ww',
   'shaft_depth_wd',
   'car_dbg',
   'cwt_dbg',

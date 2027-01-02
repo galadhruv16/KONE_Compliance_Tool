@@ -1,3 +1,4 @@
+import os
 import re
 from typing import Any, Dict, List, Optional, Set, Tuple
 
@@ -37,11 +38,64 @@ _OUT_OF_SCOPE_LABEL_RE = re.compile(
 _UNIT_END_RE = re.compile(r"(?:mm|kg|m/s[2²]?|m[2²]|m|deg|°|%)$", re.IGNORECASE)
 
 _G_SPEC_BOUNDS: Dict[str, Tuple[float, Optional[float]]] = get_g_spec_bounds()
+_GARBAGE_EQUIP_RE = re.compile(r"^\d+\.\s*[A-Za-z]$")
+_ACCEL_UNIT_NOISE_RE = re.compile(r"m/s\s*(?:\{\}\$|\^2|2\$|\$)", re.IGNORECASE)
+
+
+def _get_ocr_verify_threshold() -> float:
+    raw = os.environ.get("GAD_OCR_VERIFY_THRESHOLD", "0.88").strip()
+    try:
+        val = float(raw)
+        if 0.0 < val <= 1.0:
+            return val
+    except ValueError:
+        pass
+    return 0.88
+
+
+def _normalize_accel_value(raw_val: str) -> Tuple[str, bool]:
+    cleaned = _ACCEL_UNIT_NOISE_RE.sub("m/s²", raw_val)
+    return cleaned, cleaned != raw_val
+
+
+def _is_valid_equipment_number(raw_val: str) -> bool:
+    stripped = raw_val.strip()
+    if not stripped or _GARBAGE_EQUIP_RE.match(stripped):
+        return False
+    alnum_len = len(re.sub(r"[^A-Za-z0-9]", "", stripped))
+    return alnum_len >= 3
+
+
+def _build_roster_alias_map(
+    confirmed_roster: Optional[List[Dict[str, Any]]],
+) -> Tuple[Dict[str, str], Dict[str, str]]:
+    alias_to_canon: Dict[str, str] = {}
+    sap_to_canon: Dict[str, str] = {}
+    if not confirmed_roster:
+        return alias_to_canon, sap_to_canon
+    for entry in confirmed_roster:
+        if not isinstance(entry, dict):
+            continue
+        canon = str(entry.get("canonicalId") or "").strip().upper()
+        if not canon:
+            continue
+        alias_to_canon[re.sub(r"[^A-Z0-9]", "", canon)] = canon
+        for alias in entry.get("aliases") or []:
+            key = re.sub(r"[^A-Z0-9]", "", str(alias or "").upper())
+            if key:
+                alias_to_canon[key] = canon
+        for sap in entry.get("sapNumbers") or []:
+            s_key = re.sub(r"[^A-Z0-9]", "", str(sap or "").upper())
+            if s_key:
+                sap_to_canon[s_key] = canon
+    return alias_to_canon, sap_to_canon
 
 
 def _is_valid_g_spec_value(
     canon_key: str, raw_label: str, raw_val: str, num_val: Optional[float], unit: Optional[str]
 ) -> bool:
+    if canon_key == "equipment_number":
+        return _is_valid_equipment_number(raw_val)
     low_val = raw_val.lower()
     low_lbl = raw_label.lower()
     if canon_key == "rated_speed":
@@ -167,6 +221,7 @@ def parse_spec_table_from_tokens(
     cell_recrop_ctx: Optional[Tuple[Any, int, float, Any]] = None,
     warnings: Optional[List[str]] = None,
     table_grid: Optional[Dict[str, Any]] = None,
+    confirmed_roster: Optional[List[Dict[str, Any]]] = None,
 ) -> List[Dict[str, Any]]:
     """
     Parse KONE's TECHNICAL SPECIFICATION FOR ELEVATOR multi-column table dynamically.
@@ -428,6 +483,9 @@ def parse_spec_table_from_tokens(
     if not candidates:
         return []
 
+    alias_to_canon, sap_to_canon = _build_roster_alias_map(confirmed_roster)
+    ocr_verify_threshold = _get_ocr_verify_threshold()
+
     col_elevators_raw: List[List[str]] = [[] for _ in col_centers]
     for h_t in header_row_toks:
         if h_t.cx < label_x_max:
@@ -444,9 +502,17 @@ def parse_spec_table_from_tokens(
             nearest_i = min(range(len(col_centers)), key=lambda i: abs(h_t.cx - col_centers[i]))
             if abs(h_t.cx - col_centers[nearest_i]) > 0.048:
                 continue
+        compact_hdr = re.sub(r"[^A-Z0-9]", "", h_t.text.upper())
+        if compact_hdr and compact_hdr in alias_to_canon:
+            mapped_canon = alias_to_canon[compact_hdr]
+            if mapped_canon not in col_elevators_raw[nearest_i]:
+                col_elevators_raw[nearest_i].append(mapped_canon)
+            continue
         for l_id in extract_slot_lift_ids(h_t.text):
-            if l_id not in col_elevators_raw[nearest_i]:
-                col_elevators_raw[nearest_i].append(l_id)
+            l_compact = re.sub(r"[^A-Z0-9]", "", l_id.upper())
+            resolved_id = alias_to_canon.get(l_compact, l_id)
+            if resolved_id not in col_elevators_raw[nearest_i]:
+                col_elevators_raw[nearest_i].append(resolved_id)
 
     claimed_elsewhere = [set(c) for c in col_elevators_raw]
     col_elevators: List[List[str]] = []
@@ -456,7 +522,10 @@ def parse_spec_table_from_tokens(
         else:
             others = set().union(*(claimed_elsewhere[j] for j in range(len(col_centers)) if j != idx))
             rem = [d for d in default_elevators if d not in others]
-            col_elevators.append(rem if rem else list(default_elevators))
+            if not rem and len(col_centers) == 1 and len(default_elevators) == 1:
+                col_elevators.append(list(default_elevators))
+            else:
+                col_elevators.append(rem if rem else list(default_elevators))
 
     row_toks = sorted(
         [
@@ -525,18 +594,21 @@ def parse_spec_table_from_tokens(
             col_tok_buckets.setdefault(nearest_idx, []).append(val_tok)
 
         col_valid_tokens: Dict[
-            int, List[Tuple[str, Optional[float], Optional[str], Tuple[float, float, float, float], float, float]]
+            int, List[Tuple[str, Optional[float], Optional[str], Tuple[float, float, float, float], float, float, bool]]
         ] = {}
         for col_idx, bucket in col_tok_buckets.items():
             for raw_val, bbox, conf, cy in _merge_cell_line_fragments(bucket):
+                was_norm = False
                 if canon_key == "rated_speed":
                     raw_val = re.sub(r"\bm/s[A-Za-z]\b", "m/s", raw_val, flags=re.IGNORECASE)
+                elif canon_key == "accel_rate":
+                    raw_val, was_norm = _normalize_accel_value(raw_val)
                 num_val, unit = parse_numeric_and_unit(raw_val)
                 unit = _infer_unit_from_label(canon_key, raw_label, unit)
                 if not _is_valid_g_spec_value(canon_key, raw_label, raw_val, num_val, unit):
                     continue
                 col_valid_tokens.setdefault(col_idx, []).append(
-                    (raw_val, num_val, unit, bbox, conf, cy)
+                    (raw_val, num_val, unit, bbox, conf, cy, was_norm)
                 )
 
         matched_cols: Set[int] = set()
@@ -545,11 +617,11 @@ def parse_spec_table_from_tokens(
             scope = col_elevators[col_idx] or list(default_elevators)
 
             distinct_items: List[
-                Tuple[str, Optional[float], Optional[str], Tuple[float, float, float, float], float, float]
+                Tuple[str, Optional[float], Optional[str], Tuple[float, float, float, float], float, float, bool]
             ] = []
             distinct_sigs: List[Tuple[Optional[float], str]] = []
             for item in items:
-                rv, nv, _, _, _, _ = item
+                rv, nv, _, _, _, _, _ = item
                 compact = re.sub(r"\s+", "", rv.upper())
                 is_dup = any(
                     (
@@ -567,9 +639,9 @@ def parse_spec_table_from_tokens(
             has_conflict = len(distinct_items) > 1
             if has_conflict:
                 def _primary_rank(
-                    cand: Tuple[str, Optional[float], Optional[str], Tuple[float, float, float, float], float, float],
+                    cand: Tuple[str, Optional[float], Optional[str], Tuple[float, float, float, float], float, float, bool],
                 ) -> Tuple[int, float, float, float]:
-                    _, _, _, bbox, conf, cy = cand
+                    _, _, _, bbox, conf, cy, _ = cand
                     is_red = 0
                     if cell_recrop_ctx is not None:
                         page_obj, rot_deg, sk_deg, _ = cell_recrop_ctx
@@ -588,8 +660,13 @@ def parse_spec_table_from_tokens(
                 ordered_cands = distinct_items
                 primary_item = distinct_items[0]
 
-            primary_raw, primary_num, primary_unit, _, _, _ = primary_item
+            primary_raw, primary_num, primary_unit, primary_bbox, primary_conf, _, primary_norm = primary_item
             distinct_raws = [it[0] for it in ordered_cands]
+
+            if canon_key == "equipment_number" and sap_to_canon:
+                sap_compact = re.sub(r"[^A-Z0-9]", "", primary_raw.upper())
+                if sap_compact in sap_to_canon and not col_elevators_raw[col_idx]:
+                    scope = [sap_to_canon[sap_compact]]
 
             dedupe_key = (
                 (canon_key, tuple(scope), col_idx)
@@ -599,6 +676,25 @@ def parse_spec_table_from_tokens(
             if dedupe_key in seen_entries:
                 continue
             seen_entries.add(dedupe_key)
+
+            real_conf = (
+                round(max(0.0, min(0.99, float(primary_conf))), 3)
+                if extraction_method == "RAPIDOCR_CROP"
+                else 0.96
+            )
+            low_ocr_conf = (
+                extraction_method == "RAPIDOCR_CROP" and float(primary_conf) < ocr_verify_threshold
+            )
+            needs_verify = has_conflict or low_ocr_conf or primary_norm
+            note_parts: List[str] = []
+            if has_conflict:
+                note_parts.append(f"Multiple values detected in cell: {' | '.join(distinct_raws)}")
+            if primary_norm:
+                note_parts.append("Normalized OCR unit formatting")
+            if low_ocr_conf:
+                note_parts.append(
+                    f"Low OCR confidence ({real_conf:.2f} < {ocr_verify_threshold:.2f}) — verify"
+                )
 
             entry: Dict[str, Any] = {
                 "parameterName": raw_label,
@@ -611,11 +707,18 @@ def parse_spec_table_from_tokens(
                 "sourceRegion": "SPEC_TABLE",
                 "sourceView": "TECH_SPEC_TABLE",
                 "extractionMethod": extraction_method,
-                "confidence": 0.96 if extraction_method != "RAPIDOCR_CROP" else 0.86,
-                "verificationStatus": "NEEDS_VERIFICATION" if has_conflict else "VERIFIED",
+                "confidence": real_conf,
+                "rectNorm": [
+                    round(max(0.0, min(1.0, primary_bbox[0])), 4),
+                    round(max(0.0, min(1.0, primary_bbox[1])), 4),
+                    round(max(0.0, min(1.0, primary_bbox[2])), 4),
+                    round(max(0.0, min(1.0, primary_bbox[3])), 4),
+                ],
+                "verificationStatus": "NEEDS_VERIFICATION" if needs_verify else "VERIFIED",
             }
+            if note_parts:
+                entry["verificationNote"] = "; ".join(note_parts)
             if has_conflict:
-                entry["verificationNote"] = f"Multiple values detected in cell: {' | '.join(distinct_raws)}"
                 entry["alternateValues"] = [rv for rv in distinct_raws if rv != primary_raw]
             extracted.append(entry)
 
@@ -687,6 +790,8 @@ def parse_spec_table_from_tokens(
                         continue
                     if canon_key == "rated_speed":
                         rec_val = re.sub(r"\bm/s[A-Za-z]\b", "m/s", rec_val, flags=re.IGNORECASE)
+                    elif canon_key == "accel_rate":
+                        rec_val, _ = _normalize_accel_value(rec_val)
                     num_val, unit = parse_numeric_and_unit(rec_val)
                     unit = _infer_unit_from_label(canon_key, raw_label, unit)
                     if not _is_valid_g_spec_value(
@@ -717,7 +822,13 @@ def parse_spec_table_from_tokens(
                             "sourceRegion": "SPEC_TABLE",
                             "sourceView": "TECH_SPEC_TABLE",
                             "extractionMethod": "RAPIDOCR_CROP",
-                            "confidence": round(min(0.88, rec_score), 3),
+                            "confidence": round(min(0.95, rec_score), 3),
+                            "rectNorm": [
+                                round(max(0.0, min(1.0, cell_box[0])), 4),
+                                round(max(0.0, min(1.0, cell_box[1])), 4),
+                                round(max(0.0, min(1.0, cell_box[2])), 4),
+                                round(max(0.0, min(1.0, cell_box[3])), 4),
+                            ],
                             "verificationStatus": "NEEDS_VERIFICATION" if needs_verify else "VERIFIED",
                             "verificationNote": "Recovered via cell recognizer re-crop",
                         }

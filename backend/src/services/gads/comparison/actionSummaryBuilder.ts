@@ -449,7 +449,10 @@ function splitFindingSheetCodes(finding: GadComparisonFinding): {
 }
 
 function inferFindingSource(finding: GadComparisonFinding): GadActionSummarySource {
-  if (finding.parameterKey === 'adobe_digital_annotation') {
+  if (
+    finding.parameterKey === 'adobe_digital_annotation' ||
+    finding.parameterKey === 'visual_markup_change'
+  ) {
     return 'NATIVE_ANNOTATION';
   }
   if (finding.layer === 'MARKUP_OR_COVERAGE') {
@@ -515,6 +518,10 @@ function buildFindingActionItem(
     if (bucket === 'LOCAL_NOTE') {
       sentence = `${finding.title}${tag}: Local construction note — ${signOffComment || rationaleClean}.`;
       sigSentence = `${cleanTitle}${tag}: Local construction note — ${signOffComment || rationaleClean}.`;
+    } else if (finding.parameterKey === 'physics_invariant_audit') {
+      const notePart = signOffComment ? ` (Note: ${signOffComment})` : '';
+      sentence = `${finding.title}${tag}: ${rationaleClean}.${notePart}`;
+      sigSentence = `${cleanTitle}${tag}: ${rationaleClean}.${notePart}`;
     } else if (bucket === 'NEEDS_VERIFICATION') {
       const note = signOffComment || rationaleClean;
       const notePart = note ? ` (${note})` : '';
@@ -640,6 +647,10 @@ export function buildProjectActionSummary(
         representedLiftFindingKeys.add(`${row.elevatorId}::${row.linkedFindingId}`);
       } else if (row.status !== 'MATCH') {
         representedUnlinkedNonMatchLiftParamKeys.add(`${row.elevatorId}::${row.parameterKey}`);
+      }
+      for (const physId of row.linkedPhysicsFindingIds ?? []) {
+        representedFindingIds.add(physId);
+        representedLiftFindingKeys.add(`${row.elevatorId}::${physId}`);
       }
       const linkedFinding = row.linkedFindingId
         ? findingsById.get(row.linkedFindingId)

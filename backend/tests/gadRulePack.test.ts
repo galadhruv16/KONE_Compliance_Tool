@@ -40,7 +40,7 @@ describe('GH-1 Centralized Versioned GAD Rule Pack', () => {
     assert.equal(pack.gSheetSpecRules.length, 16);
     assert.equal(Object.keys(pack.gSheetBounds).length, 11);
     assert.equal(Object.keys(pack.dimBounds).length, 15);
-    assert.equal(Object.keys(pack.dimComponentMeta).length, 17);
+    assert.equal(Object.keys(pack.dimComponentMeta).length, 18);
     assert.equal(pack.descItemMatchers.length, 23);
 
     const expectedSubViewTags = [
@@ -531,5 +531,57 @@ describe('GH-1 Centralized Versioned GAD Rule Pack', () => {
     assert.ok(fl1Summary);
     assert.equal(fl1Summary.counts.slChanges, 0);
     assert.equal(fl1Summary.counts.localNotes, 1);
+  });
+
+  it('neutralizes leading-space, leading-newline, and pipe formula injection in CSV and XLSX exports while keeping negative numbers intact (REV-021)', async () => {
+    const ws: GadProjectWorkspace = {
+      projectId: 'formula-inj-test',
+      projectName: 'Formula Injection Check',
+      towerOrScope: '',
+      referenceNo: '',
+      stage: 'COMPARED',
+      createdAt: '2027-01-02T00:00:00.000Z',
+      updatedAt: '2027-01-02T00:00:00.000Z',
+      files: { slPdf: null, approvedPdf: null },
+      ms2Verdict: 'REQUIRES_REVIEW',
+      findingCounts: { supplyLineImpact: 0, localConstructionOnly: 0, requiresReview: 4 },
+    };
+    const res = {
+      version: 1,
+      comparedAt: '2027-01-02T00:00:00.000Z',
+      extractionVersion: 1,
+      redlineVersion: null,
+      ms2Verdict: 'REQUIRES_REVIEW' as const,
+      findingCounts: { supplyLineImpact: 0, localConstructionOnly: 0, requiresReview: 4 },
+      hydratedElevators: ['FL1'],
+      similarToExpansions: [],
+      floorDiffMatrices: [],
+      findings: [
+        { findingId: 'f1', layer: 'SPEC_DIMENSION_DIFF' as const, classification: 'REQUIRES_ENGINEERING_REVIEW' as const, elevatorIds: ['FL1'], sheetCategory: 'G_SHEET' as const, sheetCode: 'G-1', slPageNumber: 1, approvedPageNumber: 1, parameterKey: 'p1', title: ' =SUM(A1:A2)', slValue: ' -150 ', approvedValue: '-150', rationale: '\n=HYPERLINK("http://evil")', slCropFilename: null, approvedCropFilename: null, similarToExpanded: false, signOff: null },
+        { findingId: 'f2', layer: 'SPEC_DIMENSION_DIFF' as const, classification: 'REQUIRES_ENGINEERING_REVIEW' as const, elevatorIds: ['FL1'], sheetCategory: 'G_SHEET' as const, sheetCode: 'G-1', slPageNumber: 1, approvedPageNumber: 1, parameterKey: 'p2', title: '|cmd', slValue: '10', approvedValue: '20', rationale: 'test', slCropFilename: null, approvedCropFilename: null, similarToExpanded: false, signOff: null },
+      ],
+    };
+    const csv = buildGadChecklistCsv(ws, res);
+    assert.ok(csv.includes("' =SUM(A1:A2)"));
+    assert.ok(csv.includes("'\n=HYPERLINK"));
+    assert.ok(csv.includes("'|cmd"));
+    assert.ok(csv.includes(',-150,'));
+
+    const buf = await buildGadChecklistWorkbookBuffer(ws, res);
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.load(buf as unknown as ArrayBuffer);
+    const sheet = wb.getWorksheet('Red-Pen Findings');
+    assert.ok(sheet);
+    const vals: string[] = [];
+    sheet.eachRow((row, n) => {
+      if (n === 1) return;
+      row.eachCell((cell) => {
+        if (typeof cell.value === 'string') vals.push(cell.value);
+      });
+    });
+    assert.ok(vals.includes("' =SUM(A1:A2)"));
+    assert.ok(vals.some((v) => v.startsWith("'\n=HYPERLINK")));
+    assert.ok(vals.includes("'|cmd"));
+    assert.ok(vals.includes('-150'));
   });
 });

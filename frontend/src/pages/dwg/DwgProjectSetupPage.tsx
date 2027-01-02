@@ -1,5 +1,6 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { AppHeader } from '../../components/common/AppHeader.js';
+import { EmbeddedShellContext } from '../../components/common/EmbeddedShellContext.js';
 import { gadProjectDetailStyles as detailStyles } from '../../components/gads/project/GadProjectDetail.styles.js';
 import { createDwgProject, updateDwgDeclaredRoster } from '../../services/dwgApi.js';
 import type { DwgProjectStep, DwgProjectWorkspace, DwgSlotMetadata } from '../../types/dwg.js';
@@ -43,6 +44,7 @@ interface DwgWizardLayoutProps {
   onNavigateStep?: (step: DwgProjectStep) => void;
   onBackToWorkspaces: () => void;
   onSwitchMode: () => void;
+  embeddedShell?: boolean;
   children: React.ReactNode;
 }
 
@@ -56,8 +58,11 @@ export const DwgWizardLayout: React.FC<DwgWizardLayoutProps> = ({
   onNavigateStep,
   onBackToWorkspaces,
   onSwitchMode,
+  embeddedShell,
   children,
 }) => {
+  const ctxEmbedded = useContext(EmbeddedShellContext);
+  const isEmbedded = embeddedShell ?? ctxEmbedded;
   const errorBannerRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -96,19 +101,21 @@ export const DwgWizardLayout: React.FC<DwgWizardLayoutProps> = ({
   const isCompared = Boolean(hasResults || project.stage === 'COMPARED');
 
   return (
-    <div style={detailStyles.container}>
-      <AppHeader
-        title={project.projectName}
-        subtitle={
-          [project.towerOrScope, project.referenceNo].filter(Boolean).join(' • ') ||
-          'Isolated DWG / DXF CAD Project Workspace'
-        }
-        disabled={isBusy}
-        onSwitchMode={() => {
-          if (!isBusy) onSwitchMode();
-        }}
-        rightContent={headerRight}
-      />
+    <div style={isEmbedded ? { ...detailStyles.container, minHeight: 'auto', backgroundColor: 'transparent' } : detailStyles.container}>
+      {!isEmbedded && (
+        <AppHeader
+          title={project.projectName}
+          subtitle={
+            [project.towerOrScope, project.referenceNo].filter(Boolean).join(' • ') ||
+            'Isolated DWG / DXF CAD Project Workspace'
+          }
+          disabled={isBusy}
+          onSwitchMode={() => {
+            if (!isBusy) onSwitchMode();
+          }}
+          rightContent={headerRight}
+        />
+      )}
 
       <main style={detailStyles.main}>
         <div style={detailStyles.wrap}>

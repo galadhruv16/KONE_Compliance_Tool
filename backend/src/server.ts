@@ -1,6 +1,7 @@
 import { createApp } from './app.js';
 import { logger } from './logging/logger.js';
 import { resolveDefaultDwgWorkspacesDir } from './services/dwg/dwgWorkspace.store.js';
+import { resolveDefaultProjectsDir } from './services/projects/unifiedProject.store.js';
 import { terminateAllActiveWorkers } from './services/gads/pythonWorker.js';
 import {
   cleanupOrphanedTempArtifacts,
@@ -28,13 +29,15 @@ const server = app.listen(PORT, HOST, () => {
   Promise.all([
     cleanupOrphanedTempArtifacts(resolveDefaultWorkspacesDir()),
     cleanupOrphanedTempArtifacts(resolveDefaultDwgWorkspacesDir()),
+    cleanupOrphanedTempArtifacts(resolveDefaultProjectsDir()),
   ])
-    .then(([gadRemoved, dwgRemoved]) => {
-      if (gadRemoved > 0 || dwgRemoved > 0) {
+    .then(([gadRemoved, dwgRemoved, projectsRemoved]) => {
+      if (gadRemoved > 0 || dwgRemoved > 0 || projectsRemoved > 0) {
         logger.info('Cleaned orphaned temporary workspace artifacts on startup', {
           event: 'server.startup.temp_cleanup',
           gadRemoved,
           dwgRemoved,
+          projectsRemoved,
         });
       }
     })

@@ -183,6 +183,81 @@ export function buildLayer3MarkupAndCoverageDiffs(params: {
         signOff: null,
       });
     }
+
+    for (const vm of appPage.visualMarkups ?? []) {
+      const overlapsHunted = huntedOnPage.some((h) => rectIoU(h.rect, vm.rectNorm) >= 0.25);
+      const overlapsDigital = appPage.digitalAnnotations.some(
+        (da) => rectIoU(da.rectNorm, vm.rectNorm) >= 0.25 && da.content.trim().length > 0
+      );
+      if (overlapsHunted || overlapsDigital) continue;
+
+      const transcribed = (vm.visionTranscription || vm.revisedText || '').trim();
+      const action = (vm.markupAction ?? '').trim().toUpperCase();
+      const isNonChangeAction =
+        action === 'STAMP' || action === 'APPROVAL_TICK' || action === 'CONFIRMATION';
+      const isExplicitChangeAction =
+        action === 'OVERRIDE' || action === 'STRIKEOUT' || action === 'SWAP_LIFT';
+      const hasRevisedDiff = Boolean(
+        vm.revisedText &&
+          vm.revisedText.trim().length > 0 &&
+          vm.revisedText.trim() !== (vm.printedText ?? '').trim()
+      );
+      let cls: GadMs2Classification = 'REQUIRES_ENGINEERING_REVIEW';
+      if (transcribed) {
+        const textCls = classifyMarkupTextMs2(transcribed);
+        if (isNonChangeAction) {
+          cls = 'REQUIRES_ENGINEERING_REVIEW';
+        } else if (
+          textCls === 'SUPPLY_LINE_IMPACT' ||
+          (vm.overlappingParamKeys.length > 0 && (isExplicitChangeAction || hasRevisedDiff))
+        ) {
+          cls = 'SUPPLY_LINE_IMPACT';
+        } else if (textCls === 'LOCAL_CONSTRUCTION_ONLY' && !isExplicitChangeAction) {
+          cls = 'LOCAL_CONSTRUCTION_ONLY';
+        }
+      }
+      const inkLabel =
+        vm.inkColor === 'DIGITAL' ? 'Adobe Ink/Shape' : `${vm.inkColor} pen/ink`;
+      const summaryVal = transcribed
+        ? vm.printedText && vm.revisedText
+          ? `${vm.printedText} → ${vm.revisedText} (${transcribed})`
+          : transcribed
+        : `Unverified ${inkLabel} markup (${vm.locationLabel}) — inspect Hi-Res proof`;
+      const overlapNote =
+        vm.overlappingParamKeys.length > 0
+          ? ` Overlaps parameter(s): ${vm.overlappingParamKeys.join(', ')}.`
+          : '';
+      const targetLifts =
+        vm.affectedElevators && vm.affectedElevators.length > 0
+          ? vm.affectedElevators
+          : pageLifts && pageLifts.length > 0
+            ? pageLifts
+            : hydratedElevators;
+
+      findings.push({
+        findingId: `vmarkup-${vm.markupId}`,
+        layer: 'MARKUP_OR_COVERAGE',
+        classification: cls,
+        elevatorIds: targetLifts,
+        sheetCategory: appPage.sheetCategory,
+        sheetCode: appPage.sheetCode,
+        slPageNumber: null,
+        approvedPageNumber: appPage.pageNumber,
+        parameterKey: 'visual_markup_change',
+        title: `${inkLabel} Markup on Approved Page ${appPage.pageNumber} (${vm.locationLabel})`,
+        slValue: vm.printedText ?? (vm.overlappingParamKeys.join(', ') || null),
+        approvedValue: summaryVal,
+        rationale:
+          vm.source === 'VISION_API'
+            ? `Visual markup transcribed by hybrid Vision client (confidence ${vm.confidence.toFixed(2)}).${overlapNote} Verify on Hi-Res proof (DEC-011 / DEC-028).`
+            : `${inkLabel} visual markup detected by OpenCV gate.${overlapNote} Automatic transcription unavailable in offline mode — inspect Hi-Res proof (DEC-011 / DEC-028).`,
+        slCropFilename: null,
+        approvedCropFilename: null,
+        locationLabel: vm.locationLabel,
+        similarToExpanded: false,
+        signOff: null,
+      });
+    }
   }
 
   if (redlines) {

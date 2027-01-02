@@ -566,3 +566,33 @@ def ocr_bgr_tiled_dual_orientation(
                     merged.append(tok)
 
     return merged
+
+
+def is_garbled_text_layer(tokens: List[SpatialToken]) -> bool:
+    """
+    Detect broken ToUnicode CMap / garbled native text layers on CAD PDFs.
+    Returns True when >= 15 tokens exist and printable ASCII density is too low
+    or replacement/private-use glyphs dominate.
+    """
+    if len(tokens) < 15:
+        return False
+    total_chars = 0
+    ascii_ok = 0
+    bad_glyphs = 0
+    for tok in tokens:
+        for ch in tok.text:
+            if ch.isspace():
+                continue
+            code = ord(ch)
+            total_chars += 1
+            if 0x20 <= code <= 0x7E:
+                ascii_ok += 1
+            elif ch == "\ufffd" or 0xE000 <= code <= 0xF8FF:
+                bad_glyphs += 1
+    if total_chars < 20:
+        return False
+    if (bad_glyphs / float(total_chars)) > 0.25:
+        return True
+    if (ascii_ok / float(total_chars)) < 0.55:
+        return True
+    return False

@@ -8,7 +8,10 @@ import {
   GadProjectRedlineData,
 } from '../../types/gad.js';
 import { buildProjectActionSummary } from './comparison/actionSummaryBuilder.js';
-import { buildElevatorComparisonTables } from './comparison/elevatorTableBuilder.js';
+import {
+  buildElevatorComparisonTables,
+  recomputeTableCounts,
+} from './comparison/elevatorTableBuilder.js';
 import {
   buildFloorDiffForLift,
   selectFloorChartForLift,
@@ -19,6 +22,7 @@ import {
   classifySpecKeyMs2,
   computeVerdictFromFindings,
 } from './comparison/ms2Classifier.js';
+import { runPhysicsInvariantAudit } from './comparison/physicsAudit.js';
 import { buildLayer1SpecDiffs } from './comparison/specDiff.js';
 import { getRulePack } from './rulePack.js';
 
@@ -201,6 +205,45 @@ export function runDeterministicComparison(input: {
   }
 
   findings.push(...specDiffFindings);
+
+  const physicsAudit = runPhysicsInvariantAudit({
+    extraction,
+    elevatorTables,
+    hydratedElevators,
+    inheritanceMap,
+  });
+  if (physicsAudit.flaggedRowIds.size > 0) {
+    for (let i = 0; i < elevatorTables.length; i += 1) {
+      const tbl = elevatorTables[i]!;
+      let touched = false;
+      const updatedRows = tbl.rows.map((row) => {
+        const note = physicsAudit.flaggedRowIds.get(row.rowId);
+        if (!note || row.override) return row;
+        touched = true;
+        const physIds = physicsAudit.flaggedRowFindings.get(row.rowId) ?? [];
+        const mergedPhysIds = Array.from(
+          new Set([...(row.linkedPhysicsFindingIds ?? []), ...physIds])
+        );
+        // Preserve MISMATCH status so real differences are never downgraded to VERIFY.
+        const nextStatus: typeof row.status = row.status === 'MISMATCH' ? 'MISMATCH' : 'VERIFY';
+        return {
+          ...row,
+          status: nextStatus,
+          verificationNote: row.verificationNote ? `${row.verificationNote}; ${note}` : note,
+          linkedFindingId: row.linkedFindingId ?? mergedPhysIds[0] ?? null,
+          ...(mergedPhysIds.length > 0 ? { linkedPhysicsFindingIds: mergedPhysIds } : {}),
+        };
+      });
+      if (touched) {
+        elevatorTables[i] = {
+          ...tbl,
+          rows: updatedRows,
+          counts: recomputeTableCounts(updatedRows),
+        };
+      }
+    }
+  }
+  findings.push(...physicsAudit.findings);
 
   const layer3Findings = buildLayer3MarkupAndCoverageDiffs({
     mapping,

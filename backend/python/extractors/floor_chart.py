@@ -693,6 +693,18 @@ def parse_single_floor_chart_strip(
 
     running_mm = _recompute_cumulative_levels(stops)
 
+    token_confs = [
+        float(getattr(t, "confidence", 1.0))
+        for t in below_tokens
+        if getattr(t, "confidence", None) is not None
+    ]
+    if extraction_method == "RAPIDOCR_CROP" and token_confs:
+        sorted_confs = sorted(token_confs)
+        med_conf = sorted_confs[len(sorted_confs) // 2]
+        fc_confidence = round(max(0.0, min(0.99, med_conf)), 3)
+    else:
+        fc_confidence = 0.94 if extraction_method != "RAPIDOCR_CROP" else 0.85
+
     fc_out: Dict[str, Any] = {
         "scheduleId": f"fc-p{page_number}-{strip_idx + 1}",
         "elevatorIds": strip_lifts,
@@ -705,7 +717,7 @@ def parse_single_floor_chart_strip(
         "stops": stops,
         "travelSumMm": running_mm,
         "extractionMethod": extraction_method,
-        "confidence": 0.94 if extraction_method != "RAPIDOCR_CROP" else 0.85,
+        "confidence": fc_confidence,
     }
     if row_verify_ctx is not None:
         v_page, v_rot, v_skew, v_ocr = row_verify_ctx

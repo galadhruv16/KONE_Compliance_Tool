@@ -65,7 +65,10 @@ import {
   assertPageRangeValid,
   reconcilePairKindAndStatus,
 } from '../gads/workspace/mappingStage.js';
-import { syncElevatorTablesForFindingSignOff } from '../gads/workspace/analysisStage.js';
+import {
+  applyTableRowVerification,
+  syncElevatorTablesForFindingSignOff,
+} from '../gads/comparison/tableRowVerify.js';
 import { runDwgDeterministicComparison } from './dwgComparison.service.js';
 import type {
   DwgDiscoveryWorker,
@@ -1401,7 +1404,8 @@ export class DwgWorkspaceStore {
       const updatedTables = syncElevatorTablesForFindingSignOff(
         results.elevatorTables,
         findingId,
-        signOff
+        signOff,
+        updatedFindings
       );
 
       const baseUpdated = {
@@ -1455,19 +1459,16 @@ export class DwgWorkspaceStore {
         );
       }
 
-      const tables = results.elevatorTables ?? [];
-      let foundTableIdx = -1;
-      let foundRowIdx = -1;
-      for (let tIdx = 0; tIdx < tables.length; tIdx += 1) {
-        const rIdx = tables[tIdx]!.rows.findIndex((r) => r.rowId === rowId);
-        if (rIdx !== -1) {
-          foundTableIdx = tIdx;
-          foundRowIdx = rIdx;
-          break;
-        }
-      }
-
-      if (foundTableIdx === -1 || foundRowIdx === -1) {
+      const now = new Date().toISOString();
+      const outcome = applyTableRowVerification({
+        elevatorTables: results.elevatorTables,
+        findings: results.findings,
+        rowId,
+        input,
+        now,
+        defaultLocalComment: 'Verified match (value corrected) in Elevator Table',
+      });
+      if (!outcome.found) {
         throw new PdfValidationError(
           'TABLE_ROW_NOT_FOUND',
           `Table row "${rowId}" was not found in project "${projectId}".`,
@@ -1475,153 +1476,12 @@ export class DwgWorkspaceStore {
         );
       }
 
-      const targetTable = tables[foundTableIdx]!;
-      const targetRow = targetTable.rows[foundRowIdx]!;
-      const now = new Date().toISOString();
-      const cleanSlCorrection = input.correctedSlValue?.trim() ? input.correctedSlValue.trim() : null;
-      const cleanAppCorrection = input.correctedApprovedValue?.trim()
-        ? input.correctedApprovedValue.trim()
-        : null;
-      const trimmedComment = input.comment?.trim() ?? '';
-
-      const override: GadRowVerificationOverride = {
-        decision: input.decision,
-        correctedSlValue: cleanSlCorrection,
-        correctedApprovedValue: cleanAppCorrection,
-        comment: trimmedComment,
-        verifiedAt: now,
-      };
-
-      const nextSlValue = cleanSlCorrection ?? targetRow.slValue;
-      const nextApprovedValue = cleanAppCorrection ?? targetRow.approvedValue;
-      const nextStatus = input.decision === 'CONFIRMED_SL_IMPACT' ? 'MISMATCH' : 'MATCH';
-
-      const updatedFindings = [...results.findings];
-      let nextLinkedFindingId = targetRow.linkedFindingId;
-
-      const signOff: GadEngineerSignOff =
-        input.decision === 'CONFIRMED_SL_IMPACT'
-          ? {
-              decision: 'CONFIRMED_SL_IMPACT',
-              effectiveClassification: 'SUPPLY_LINE_IMPACT',
-              comment: trimmedComment || 'Confirmed Supply-Line impact in Elevator Table',
-              signedOffAt: now,
-            }
-          : {
-              decision: 'CONFIRMED_LOCAL_ONLY',
-              effectiveClassification: 'LOCAL_CONSTRUCTION_ONLY',
-              comment:
-                trimmedComment ||
-                (input.decision === 'CONFIRMED_MATCH_OCR_CORRECTED'
-                  ? 'Verified match (value corrected) in Elevator Table'
-                  : 'Confirmed local / non-blocking in Elevator Table'),
-              signedOffAt: now,
-            };
-
-      const findingIdx = nextLinkedFindingId
-        ? updatedFindings.findIndex((f) => f.findingId === nextLinkedFindingId)
-        : -1;
-
-      if (findingIdx !== -1) {
-        const existingFinding = updatedFindings[findingIdx]!;
-        if (existingFinding.elevatorIds.length > 1) {
-          const splitId = `${existingFinding.findingId}--${targetRow.elevatorId}`;
-          const existingSplitIdx = updatedFindings.findIndex((f) => f.findingId === splitId);
-          const remainingLifts = existingFinding.elevatorIds.filter(
-            (id) => id !== targetRow.elevatorId
-          );
-          updatedFindings[findingIdx] = {
-            ...existingFinding,
-            elevatorIds: remainingLifts,
-          };
-          const splitFinding: GadComparisonFinding = {
-            ...existingFinding,
-            findingId: splitId,
-            elevatorIds: [targetRow.elevatorId],
-            slValue: nextSlValue,
-            approvedValue: nextApprovedValue,
-            signOff,
-          };
-          if (existingSplitIdx !== -1) {
-            updatedFindings[existingSplitIdx] = splitFinding;
-          } else {
-            updatedFindings.push(splitFinding);
-          }
-          nextLinkedFindingId = splitId;
-        } else {
-          updatedFindings[findingIdx] = {
-            ...existingFinding,
-            slValue: nextSlValue,
-            approvedValue: nextApprovedValue,
-            signOff,
-          };
-        }
-      } else if (input.decision === 'CONFIRMED_SL_IMPACT') {
-        const createdFindingId = `row-${targetRow.rowId.replace(/[^a-zA-Z0-9_-]/g, '_')}`;
-        const existingCreatedIdx = updatedFindings.findIndex(
-          (f) => f.findingId === createdFindingId
-        );
-        const createdFinding: GadComparisonFinding = {
-          findingId: createdFindingId,
-          layer: 'SPEC_DIMENSION_DIFF',
-          classification: 'SUPPLY_LINE_IMPACT',
-          elevatorIds: [targetRow.elevatorId],
-          sheetCategory:
-            targetRow.section === 'G_SHEET_CORE'
-              ? 'G_SHEET'
-              : targetRow.section === 'MSL_ITEMS'
-                ? 'CAR_INTERIOR_DRAWING'
-                : 'I_SHEET',
-          sheetCode: targetRow.approvedSheetCode ?? targetRow.slSheetCode,
-          slPageNumber: targetRow.slPageNumber,
-          approvedPageNumber: targetRow.approvedPageNumber,
-          parameterKey: targetRow.parameterKey,
-          title: `${targetRow.parameterLabel} (${targetRow.component}) — Confirmed Impact`,
-          slValue: nextSlValue,
-          approvedValue: nextApprovedValue,
-          rationale: trimmedComment || 'Confirmed Supply-Line impact during table verification.',
-          slCropFilename: null,
-          approvedCropFilename: null,
-          similarToExpanded: false,
-          signOff,
-        };
-        if (existingCreatedIdx !== -1) {
-          updatedFindings[existingCreatedIdx] = createdFinding;
-        } else {
-          updatedFindings.push(createdFinding);
-        }
-        nextLinkedFindingId = createdFindingId;
-      }
-
-      const updatedRows = targetTable.rows.map((r, idx) =>
-        idx === foundRowIdx
-          ? {
-              ...targetRow,
-              slValue: nextSlValue,
-              approvedValue: nextApprovedValue,
-              status: nextStatus as typeof targetRow.status,
-              linkedFindingId: nextLinkedFindingId,
-              override,
-            }
-          : r
-      );
-      const updatedTables = tables.map((tbl, idx) =>
-        idx === foundTableIdx
-          ? {
-              ...tbl,
-              counts: recomputeTableCounts(updatedRows),
-              rows: updatedRows,
-            }
-          : tbl
-      );
-
-      const { ms2Verdict, findingCounts } = computeVerdictFromFindings(updatedFindings);
       const baseUpdated = {
         ...results,
-        ms2Verdict,
-        findingCounts,
-        findings: updatedFindings,
-        elevatorTables: updatedTables,
+        ms2Verdict: outcome.ms2Verdict,
+        findingCounts: outcome.findingCounts,
+        findings: outcome.findings,
+        elevatorTables: outcome.elevatorTables,
       };
       const updatedResults: DwgProjectComparisonResult = {
         ...baseUpdated,
@@ -1631,8 +1491,8 @@ export class DwgWorkspaceStore {
       const updatedWorkspace: DwgProjectWorkspace = {
         ...workspace,
         updatedAt: now,
-        ms2Verdict,
-        findingCounts,
+        ms2Verdict: outcome.ms2Verdict,
+        findingCounts: outcome.findingCounts,
       };
 
       await this.fsOps.writeJsonAtomic(this.fsOps.getResultsPath(projectDir), updatedResults);

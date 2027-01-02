@@ -1,5 +1,6 @@
-import React from 'react';
+import React, { useContext } from 'react';
 import { AppHeader } from '../../common/AppHeader.js';
+import { EmbeddedShellContext } from '../../common/EmbeddedShellContext.js';
 import type { GadProjectStep, GadProjectWorkspace } from '../../../types/gad.js';
 import { gadProjectDetailStyles as styles } from '../project/GadProjectDetail.styles.js';
 import { GadWorkflowStepper } from '../project/GadWorkflowStepper.js';
@@ -14,6 +15,7 @@ interface GadWizardLayoutProps {
   onNavigateStep: (step: GadProjectStep) => void;
   onBackToWorkspaces: () => void;
   onSwitchMode: () => void;
+  embeddedShell?: boolean;
   children: React.ReactNode;
 }
 
@@ -27,8 +29,11 @@ export const GadWizardLayout: React.FC<GadWizardLayoutProps> = ({
   onNavigateStep,
   onBackToWorkspaces,
   onSwitchMode,
+  embeddedShell,
   children,
 }) => {
+  const ctxEmbedded = useContext(EmbeddedShellContext);
+  const isEmbedded = embeddedShell ?? ctxEmbedded;
   const headerRight = (
     <button
       type="button"
@@ -50,17 +55,19 @@ export const GadWizardLayout: React.FC<GadWizardLayoutProps> = ({
   const isDiscovered = Boolean(project.discoverySummary);
 
   return (
-    <div style={styles.container}>
-      <AppHeader
-        title={project.projectName}
-        subtitle={
-          [project.towerOrScope, project.referenceNo].filter(Boolean).join(' • ') ||
-          'Isolated GAD Project Workspace'
-        }
-        disabled={isBusy}
-        onSwitchMode={onSwitchMode}
-        rightContent={headerRight}
-      />
+    <div style={isEmbedded ? { ...styles.container, minHeight: 'auto', backgroundColor: 'transparent' } : styles.container}>
+      {!isEmbedded && (
+        <AppHeader
+          title={project.projectName}
+          subtitle={
+            [project.towerOrScope, project.referenceNo].filter(Boolean).join(' • ') ||
+            'Isolated GAD Project Workspace'
+          }
+          disabled={isBusy}
+          onSwitchMode={onSwitchMode}
+          rightContent={headerRight}
+        />
+      )}
 
       <main style={styles.main}>
         <div style={styles.wrap}>

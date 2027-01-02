@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import express, { Express } from 'express';
+import express, { Express, Router } from 'express';
 import cors from 'cors';
 import { requestContext } from './middleware/requestContext.js';
 import { errorHandler } from './middleware/errorHandler.js';
@@ -8,6 +8,12 @@ import healthRoutes from './routes/health.routes.js';
 import { createComplianceRouter } from './routes/compliance.routes.js';
 import { createDwgWorkspacesRouter } from './routes/dwgWorkspaces.routes.js';
 import { createGadWorkspacesRouter } from './routes/gadWorkspaces.routes.js';
+import { createProjectsRouter } from './routes/projects.routes.js';
+import {
+  PdfBundleIngestWorker,
+  PythonPdfBundleIngestWorker,
+} from './services/projects/pdfBundleIngest.service.js';
+import { UnifiedProjectStore } from './services/projects/unifiedProject.store.js';
 import {
   DwgDiscoveryWorker,
   DwgExtractionWorker,
@@ -63,6 +69,9 @@ export interface CreateAppOptions {
   dwgExtractionWorker?: DwgExtractionWorker;
   dwgOverlayWorker?: DwgOverlayWorker;
   dwgRenderWorker?: DwgRenderWorker;
+  unifiedProjectStore?: UnifiedProjectStore;
+  pdfBundleIngestWorker?: PdfBundleIngestWorker;
+  branchAProjectsRouter?: Router;
   corsOrigin?: string;
   frontendDistDir?: string;
   allowNonLocalHost?: boolean;
@@ -141,6 +150,11 @@ export function createApp(options: CreateAppOptions = {}): Express {
   const dwgExtractionWorker = options.dwgExtractionWorker ?? new PythonDwgExtractionWorker();
   const dwgOverlayWorker = options.dwgOverlayWorker ?? new PythonDwgOverlayWorker();
   const dwgRenderWorker = options.dwgRenderWorker ?? new PythonDwgRenderWorker();
+  const unifiedProjectStore =
+    options.unifiedProjectStore ??
+    new UnifiedProjectStore(undefined, gadStore, dwgStore);
+  const pdfBundleIngestWorker =
+    options.pdfBundleIngestWorker ?? new PythonPdfBundleIngestWorker();
 
   const corsConfig = buildCorsConfig(options.corsOrigin);
   const allowNonLocalHost =
@@ -223,6 +237,22 @@ export function createApp(options: CreateAppOptions = {}): Express {
       dwgOverlayWorker,
       dwgRenderWorker
     )
+  );
+  app.use(
+    '/api/v1/projects',
+    createProjectsRouter({
+      store: unifiedProjectStore,
+      dwgIngestWorker,
+      dwgDiscoveryWorker,
+      dwgExtractionWorker,
+      dwgOverlayWorker,
+      dwgRenderWorker,
+      pdfBundleIngestWorker,
+      pageTriageWorker: gadTriageWorker,
+      pdfDiscoveryWorker: gadDiscoveryWorker,
+      pdfSpecWorker: gadSpecWorker,
+      branchARouter: options.branchAProjectsRouter,
+    })
   );
 
   // Optional single-port SPA hosting (enabled in production npm start & Windows desktop .exe)

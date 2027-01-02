@@ -68,6 +68,8 @@ ktoc_workspaces/
 backend/ktoc_workspaces/
 dwg_workspaces/
 backend/dwg_workspaces/
+/projects/
+/backend/projects/
 eval_corpus/
 reports/
 *.pdf

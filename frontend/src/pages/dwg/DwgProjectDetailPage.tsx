@@ -1,5 +1,6 @@
-import React, { useEffect } from 'react';
+import React, { useContext, useEffect } from 'react';
 import { AppHeader } from '../../components/common/AppHeader.js';
+import { EmbeddedShellContext } from '../../components/common/EmbeddedShellContext.js';
 import { HighResProofViewerModal } from '../../components/common/HighResProofViewerModal.js';
 import { gadProjectDetailStyles as styles } from '../../components/gads/project/GadProjectDetail.styles.js';
 import { useBeforeUnloadGuard } from '../../hooks/useBeforeUnloadGuard.js';
@@ -20,6 +21,8 @@ interface DwgProjectDetailPageProps {
   onNavigateStep?: (step: DwgProjectStep, opts?: { replace?: boolean; search?: string }) => void;
   onBackToWorkspaces: () => void;
   onSwitchMode: () => void;
+  embeddedShell?: boolean;
+  onWorkspaceMutated?: () => void;
 }
 
 export function resolveDefaultDwgStepForProject(
@@ -48,7 +51,11 @@ export const DwgProjectDetailPage: React.FC<DwgProjectDetailPageProps> = ({
   onNavigateStep,
   onBackToWorkspaces,
   onSwitchMode,
+  embeddedShell,
+  onWorkspaceMutated,
 }) => {
+  const ctxEmbedded = useContext(EmbeddedShellContext);
+  const isEmbedded = embeddedShell ?? ctxEmbedded;
   const {
     project,
     handleProjectRosterUpdated,
@@ -81,7 +88,7 @@ export const DwgProjectDetailPage: React.FC<DwgProjectDetailPageProps> = ({
     clearTransientErrors,
     signOffFinding,
     verifyTableRow,
-  } = useDwgProjectWorkspace(projectId);
+  } = useDwgProjectWorkspace(projectId, onWorkspaceMutated);
 
   const rerunRequested = new URLSearchParams(search).get('rerun') === '1';
   useBeforeUnloadGuard(isAnyActionRunning || isAnalyzing);
@@ -114,13 +121,15 @@ export const DwgProjectDetailPage: React.FC<DwgProjectDetailPageProps> = ({
 
   if (isLoading) {
     return (
-      <div style={styles.container}>
-        <AppHeader
-          title="DWG CAD GAD Comparison"
-          subtitle="Loading Project Workspace..."
-          onSwitchMode={onSwitchMode}
-          rightContent={headerRight}
-        />
+      <div style={isEmbedded ? { ...styles.container, minHeight: 'auto', backgroundColor: 'transparent' } : styles.container}>
+        {!isEmbedded && (
+          <AppHeader
+            title="DWG CAD GAD Comparison"
+            subtitle="Loading Project Workspace..."
+            onSwitchMode={onSwitchMode}
+            rightContent={headerRight}
+          />
+        )}
         <main style={styles.main}>
           <div style={styles.wrap}>
             <div style={styles.stateCard}>
@@ -135,13 +144,15 @@ export const DwgProjectDetailPage: React.FC<DwgProjectDetailPageProps> = ({
 
   if (pageError || !project) {
     return (
-      <div style={styles.container}>
-        <AppHeader
-          title="DWG CAD GAD Comparison"
-          subtitle="Workspace Unavailable"
-          onSwitchMode={onSwitchMode}
-          rightContent={headerRight}
-        />
+      <div style={isEmbedded ? { ...styles.container, minHeight: 'auto', backgroundColor: 'transparent' } : styles.container}>
+        {!isEmbedded && (
+          <AppHeader
+            title="DWG CAD GAD Comparison"
+            subtitle="Workspace Unavailable"
+            onSwitchMode={onSwitchMode}
+            rightContent={headerRight}
+          />
+        )}
         <main style={styles.main}>
           <div style={styles.wrap}>
             <div style={styles.stateCard}>
@@ -160,7 +171,7 @@ export const DwgProjectDetailPage: React.FC<DwgProjectDetailPageProps> = ({
   const cacheVersion = project.updatedAt ?? '';
   const hasLockedMapping = Boolean(mapping?.locked);
   const hasResults = Boolean(results);
-  const activeStep: DwgProjectStep = step ?? resolveDefaultDwgStepForProject(project);
+  const activeStep: DwgProjectStep = step ?? resolveDefaultDwgStepForProject(project, hasLockedMapping);
 
   const previewTitle = previewModal
     ? `${previewModal.slotKey === 'sl' ? 'Supply-Line' : 'Customer-Approved'} — Page ${previewModal.pageNumber}`

@@ -48,6 +48,7 @@ const SHORT_PARAM_LABELS: Record<string, string> = {
   car_depth_dd: 'Car Depth (DD)',
   car_internal_depth: 'Car Depth (DD)',
   shaft_width_ww: 'Shaft Width (WW)',
+  total_shaft_width_ww: 'Total Shaft Width (Group WW)',
   shaft_depth_wd: 'Shaft Depth (WD)',
   door_clear_width_ll: 'Door Width (LL)',
   door_width: 'Door Width (LL)',
@@ -298,6 +299,19 @@ export function formatDirectEmailItemLine(
   const appVal = item.approvedValue?.trim() || null;
   const refTag = includeSheetRefs ? buildCompactRefTag(item) : '';
   const refSuffix = refTag ? ` (${refTag})` : '';
+
+  if (item.parameterKey === 'visual_markup_change' || item.source === 'NATIVE_ANNOTATION') {
+    const cleanVal = normalizeEmailArrows(appVal ?? item.sentence)
+      .replace(/\s*\[[^\]]*\]/g, '')
+      .replace(/\.+$/, '')
+      .trim();
+    if (item.bucket === 'SL_CHANGE') {
+      return `Visual markup${refSuffix ? ` ${refSuffix}` : ''}: ${cleanVal}`;
+    }
+    if (item.bucket === 'NEEDS_VERIFICATION') {
+      return `Verify visual markup${refSuffix ? ` ${refSuffix}` : ''}: ${cleanVal}`;
+    }
+  }
 
   if (item.bucket === 'SL_CHANGE') {
     if (item.source === 'FLOOR_CHART') {
